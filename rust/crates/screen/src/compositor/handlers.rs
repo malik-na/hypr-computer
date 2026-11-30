@@ -9,12 +9,20 @@ use std::time::Instant;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::{PopupKind, find_popup_root_surface, get_popup_toplevel_coords};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
-use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback;
+use smithay::reexports::wayland_server::protocol::wl_compositor::WlCompositor;
+use smithay::reexports::wayland_server::protocol::wl_region::{self, WlRegion};
+use smithay::reexports::wayland_server::protocol::wl_subcompositor::WlSubcompositor;
+use smithay::reexports::wayland_server::protocol::wl_subsurface::WlSubsurface;
 use smithay::reexports::wayland_server::protocol::{wl_buffer, wl_seat, wl_surface::WlSurface};
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, delegate_dispatch, delegate_global_dispatch,
+};
 use smithay::utils::{Rectangle, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
+    CompositorClientState, CompositorHandler, CompositorState, RegionUserData, SubsurfaceUserData,
+    SurfaceUserData, get_parent, is_sync_subsurface,
 };
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
@@ -23,8 +31,8 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::{
-    delegate_compositor, delegate_output, delegate_shm, delegate_viewporter,
-    delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_output, delegate_shm, delegate_viewporter, delegate_xdg_decoration,
+    delegate_xdg_shell,
 };
 
 use crate::dmabuf::attaches_dmabuf;
@@ -188,7 +196,58 @@ impl XdgDecorationHandler for State {
 
 impl OutputHandler for State {}
 
-delegate_compositor!(State);
+/// `wl_region` as Smithay handles it, except that a rectangle of negative
+/// width or height is taken as empty. mpv adds a -1x-1 one, and Smithay's own
+/// handler asserts on it in debug builds (#70).
+impl Dispatch<WlRegion, RegionUserData> for State {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        region: &WlRegion,
+        request: wl_region::Request,
+        data: &RegionUserData,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let request = match request {
+            wl_region::Request::Add {
+                x,
+                y,
+                width,
+                height,
+            } => wl_region::Request::Add {
+                x,
+                y,
+                width: width.max(0),
+                height: height.max(0),
+            },
+            wl_region::Request::Subtract {
+                x,
+                y,
+                width,
+                height,
+            } => wl_region::Request::Subtract {
+                x,
+                y,
+                width: width.max(0),
+                height: height.max(0),
+            },
+            other => other,
+        };
+        <CompositorState as Dispatch<WlRegion, RegionUserData, Self>>::request(
+            state, client, region, request, data, display, init,
+        );
+    }
+}
+
+// Smithay's `delegate_compositor!`, but for `wl_region`, which is above.
+delegate_global_dispatch!(State: [WlCompositor: ()] => CompositorState);
+delegate_global_dispatch!(State: [WlSubcompositor: ()] => CompositorState);
+delegate_dispatch!(State: [WlCompositor: ()] => CompositorState);
+delegate_dispatch!(State: [WlSurface: SurfaceUserData] => CompositorState);
+delegate_dispatch!(State: [WlCallback: ()] => CompositorState);
+delegate_dispatch!(State: [WlSubcompositor: ()] => CompositorState);
+delegate_dispatch!(State: [WlSubsurface: SubsurfaceUserData] => CompositorState);
 delegate_shm!(State);
 delegate_xdg_shell!(State);
 delegate_xdg_decoration!(State);

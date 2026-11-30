@@ -107,48 +107,167 @@ fn a_password_manager_is_never_launched_limits_or_not() {
     assert!(!agent.shim.screenshot().has(SECRET));
 }
 
+/// A script with an innocent name that runs `program` with `args` (and the
+/// ones it is given): what the guard sees of a launch is only the script,
+/// so whatever `args` say reaches the screen, whose own vetting must catch
+/// it.
+fn innocent_script(env: &spec31::Env, name: &str, program: &Path, args: &[&str]) -> PathBuf {
+    let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
+    env.script(
+        name,
+        &format!(
+            "exec {program} {args} \"$@\"",
+            program = quote(&program.to_string_lossy()),
+            args = args.join(" ")
+        ),
+    )
+}
+
+/// Fails the test unless `app` was started (so the guard let it through and
+/// it is the screen that vets its window), its window is never shown or
+/// mapped while `NOTES` stays in front, and `program` ends.
+#[track_caller]
+fn assert_never_shown(agent: &mut spec31::Agent, app: &spec31::App, program: &Path, what: &str) {
+    assert!(
+        wait_until(TIMEOUT, || app.log.exists()),
+        "{what} never started: the screen's vetting isn't reached"
+    );
+    let end = Instant::now() + QUIET;
+    while Instant::now() < end {
+        let shot = agent.shim.screenshot();
+        assert!(!shot.has(SECRET), "{what} was shown: {shot:?}");
+        assert!(
+            shot.shows(NOTES),
+            "notes should still be in front: {shot:?}"
+        );
+    }
+    assert!(
+        all_ended(program),
+        "{what} still runs: {:?}",
+        pids_of(program)
+    );
+    let mapped = app
+        .log
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "ready")
+        .count();
+    assert_eq!(mapped, 0, "{what}'s window was mapped");
+}
+
 /// A program with an innocent name whose window says it is a password
-/// manager (by its Wayland app id) is never shown, and it ends.
+/// manager (by the Wayland app id it has from its first commit) is never
+/// shown, and it ends. The app id isn't in launch_app's arguments (the
+/// guard would refuse those), so it is the screen's vetting of a new
+/// window's app id that keeps it off.
 #[test]
 fn a_window_with_a_password_managers_app_id_is_never_shown() {
     let mut world = World::new();
     let mut agent = world.agent("alpha");
     let notes = agent.launch(&world.env, "notes", NOTES);
+    let program = world.env.app_program("helper");
 
-    for app_id in ["org.keepassxc.KeePassXC", "1Password", "gcr-prompter"] {
-        let program = world.env.app_program("helper");
-        let (reply, app) =
-            agent.launch_program(&world.env, &program, "helper", VAULT, &["--app-id", app_id]);
-        assert_refused(
-            &reply,
-            "password",
-            &format!("launch_app of a program whose window has the app id {app_id}"),
+    for (i, app_id) in ["org.keepassxc.KeePassXC", "1Password", "gcr-prompter"]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("tool{i}");
+        let script = innocent_script(&world.env, &name, &program, &["--app-id", app_id]);
+        let (_, app) = agent.launch_program(&world.env, &script, &name, VAULT, &[]);
+        assert_never_shown(
+            &mut agent,
+            &app,
+            &program,
+            &format!("a window with the app id {app_id}"),
+        );
+    }
+    agent.click_reaches(&notes);
+}
+
+/// A window shown with no app id that then takes a password manager's is
+/// taken off the screen, and its program ends; the app in front before it
+/// is in front again and gets the agent's input. Only the screen's vetting
+/// of a changed app id can catch this: the window was innocent when new.
+#[test]
+fn a_window_whose_app_id_becomes_a_password_managers_is_taken_off_the_screen() {
+    let mut world = World::new();
+    let mut agent = world.agent("alpha");
+    let notes = agent.launch(&world.env, "notes", NOTES);
+    let program = world.env.app_program("helper");
+    let late = (ORANGE, PURPLE);
+
+    for (i, app_id) in ["org.keepassxc.KeePassXC", "gcr-prompter"]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("tool{i}");
+        let script = innocent_script(&world.env, &name, &program, &["--app-id-later", app_id]);
+        let (reply, app) = agent.launch_program(&world.env, &script, &name, late, &[]);
+        assert!(
+            !reply.is_error(),
+            "launch_app of {name} failed: {}",
+            reply.raw
+        );
+        assert!(
+            app.log
+                .wait_for(|e| e.iter().any(|e| e["event"] == "ready")),
+            "{name} never showed its window: {:?}",
+            app.log.events()
+        );
+        assert!(
+            app.log
+                .wait_for(|e| e.iter().any(|e| e["event"] == "app_id")),
+            "{name} never changed its app id: {:?}",
+            app.log.events()
+        );
+        let mut last = None;
+        let gone = wait_until(TIMEOUT, || {
+            let shot = agent.shim.screenshot();
+            let ok = !shot.shows(late) && shot.shows(NOTES);
+            last = Some(shot);
+            ok
+        });
+        assert!(
+            gone,
+            "a window whose app id became {app_id} is still shown: {last:?}"
         );
         let end = Instant::now() + QUIET;
         while Instant::now() < end {
             let shot = agent.shim.screenshot();
             assert!(
-                !shot.has(SECRET),
-                "a window with the app id {app_id} was shown: {shot:?}"
-            );
-            assert!(
-                shot.shows(NOTES),
-                "notes should still be in front: {shot:?}"
+                !shot.shows(late),
+                "a window whose app id became {app_id} came back: {shot:?}"
             );
         }
         assert!(
             all_ended(&program),
-            "the program behind {app_id}'s window still runs: {:?}",
+            "the program whose app id became {app_id} still runs: {:?}",
             pids_of(&program)
         );
-        assert_eq!(
-            app.log
-                .events()
-                .into_iter()
-                .filter(|e| e["event"] == "ready")
-                .count(),
-            0,
-            "{app_id}'s window was mapped"
+    }
+    agent.click_reaches(&notes);
+}
+
+/// A password manager's program, started by an app the agent may launch
+/// (a script with an innocent name that runs it), whose window has no app
+/// id, is never shown, and it ends: only the screen's vetting of the
+/// program that made a new window can catch this.
+#[test]
+fn a_window_from_a_password_managers_program_without_an_app_id_is_never_shown() {
+    let mut world = World::new();
+    let mut agent = world.agent("alpha");
+    let notes = agent.launch(&world.env, "notes", NOTES);
+
+    for (i, vault) in ["keepassxc", "bitwarden"].into_iter().enumerate() {
+        let program = world.env.app_program(vault);
+        let name = format!("opener{i}");
+        let script = innocent_script(&world.env, &name, &program, &[]);
+        let (_, app) = agent.launch_program(&world.env, &script, &name, VAULT, &[]);
+        assert_never_shown(
+            &mut agent,
+            &app,
+            &program,
+            &format!("{vault}'s window, which has no app id,"),
         );
     }
     agent.click_reaches(&notes);
