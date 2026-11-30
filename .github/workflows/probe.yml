@@ -1,0 +1,31 @@
+name: probe
+on:
+  pull_request:
+defaults:
+  run:
+    working-directory: rust
+jobs:
+  mutant:
+    strategy:
+      fail-fast: false
+      matrix:
+        mutant: [none, no-app-id-change, no-process-name, no-new-window-app-id, no-app-id-at-all]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpixman-1-dev libxkbcommon-dev xkb-data foot fonts-dejavu-core dbus-daemon
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: timeout 60 chromium --headless=new --dump-dom about:blank > /dev/null 2>&1
+      - name: apply mutant
+        run: |
+          if [ "${{ matrix.mutant }}" != none ]; then git apply "../probe/${{ matrix.mutant }}.patch"; fi
+          git diff --stat
+      - run: cargo test --locked -p workspace-tests --test password_manager_spec -- --test-threads=4

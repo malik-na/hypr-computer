@@ -1,0 +1,16 @@
+diff --git a/rust/crates/screen/src/compositor/vaults.rs b/rust/crates/screen/src/compositor/vaults.rs
+index 65621ef..e5ca0d5 100644
+--- a/rust/crates/screen/src/compositor/vaults.rs
++++ b/rust/crates/screen/src/compositor/vaults.rs
+@@ -66,9 +66,8 @@ impl State {
+             return Some(id);
+         }
+         let pid = self.pid_of(toplevel)?;
+-        program_names(pid)
+-            .into_iter()
+-            .find(|name| is_password_manager(name))
++        let _ = (pid, program_names);
++        None
+     }
+ 
+     /// The process that made `toplevel`, if it is still the one that

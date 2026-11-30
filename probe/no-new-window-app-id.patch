@@ -1,0 +1,14 @@
+diff --git a/rust/crates/screen/src/compositor/vaults.rs b/rust/crates/screen/src/compositor/vaults.rs
+index 65621ef..91fcded 100644
+--- a/rust/crates/screen/src/compositor/vaults.rs
++++ b/rust/crates/screen/src/compositor/vaults.rs
+@@ -62,9 +62,6 @@ impl State {
+     /// What says `toplevel` is a password manager's window, if anything
+     /// does: its app id, or the name of the program that made it.
+     fn password_manager(&self, toplevel: &ToplevelSurface) -> Option<String> {
+-        if let Some(id) = app_id(toplevel).filter(|id| is_password_manager(id)) {
+-            return Some(id);
+-        }
+         let pid = self.pid_of(toplevel)?;
+         program_names(pid)
+             .into_iter()
