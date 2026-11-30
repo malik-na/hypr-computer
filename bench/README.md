@@ -64,7 +64,9 @@ python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
   stops the bench's server. The runner starts `hypr-computer-daemon` if nothing
   answers on `$XDG_RUNTIME_DIR/hypr-computer/daemon.sock`, and stops it at the
   end. If a daemon, or its systemd socket, is already there, that one is used,
-  and the runner says so. Its system prompt names no desktop or tool.
+  and the runner says so. The daemon it starts is headless: no live view or
+  notice on your desktop. Its system prompt names no desktop or tool; give v0.8
+  the same one with `--prompt neutral` to compare the two.
   `server_ms` there is each call's time from reaching the daemon (the action
   log's `time`) to its result reaching the runner, so it includes the trip back;
   the target's clock is matched to the runner's at the start.

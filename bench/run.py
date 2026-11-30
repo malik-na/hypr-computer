@@ -110,7 +110,9 @@ def start_daemon(host: str, bins: str) -> bool:
     r = remote(host, f"""
 for b in {" ".join(RUST_BINS)}; do [ -x {q}/$b ] || {{ echo "no $b in {bins}" >&2; exit 1; }}; done
 if {ANSWERS}; then echo running; exit 0; fi
-nohup {q}/hypr-computer-daemon </dev/null >$B/daemon.log 2>&1 & echo $! > $B/daemon.pid
+# Headless: no live view or notice on the user's desktop, which the bench never touches.
+env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS=unix:path=$B/no-bus \
+  nohup {q}/hypr-computer-daemon </dev/null >$B/daemon.log 2>&1 & echo $! > $B/daemon.pid
 for i in $(seq 1 100); do {ANSWERS} && {{ echo started; exit 0; }}; sleep 0.1; done
 cat $B/daemon.log >&2; exit 1
 """)
@@ -152,6 +154,13 @@ def rust_server_time(log_jsonl: str, result_at: list[float], offset: float) -> d
                   for c in calls)
     spent = sum(done - (start - offset) for start, done in zip(came, sorted(result_at)))
     return {"server_ms": round(spent * 1000), "log_calls": len(calls)}
+
+
+def system_prompt(target: str, server_name: str, prompt: str) -> str:
+    """The Rust agent always gets the neutral prompt; v0.8 gets it with prompt="neutral", else its own."""
+    if target == "rust" or prompt == "neutral":
+        return NEUTRAL_SYSTEM_PROMPT
+    return SYSTEM_PROMPT if server_name == "hypr-computer" else GENERIC_SYSTEM_PROMPT
 
 
 def agent_command(prompt: str, cfg: str, name: str, system_prompt: str, max_turns: int,
@@ -260,6 +269,8 @@ def main() -> int:
     ap.add_argument("--rust-bin", help="dir on the target with the Rust binaries (" + ", ".join(RUST_BINS) + ")")
     ap.add_argument("--sync", type=Path, help="local repo dir whose server.py (v0.8) is copied to the target and "
                     "used, or whose rust/ (rust) is copied there and built")
+    ap.add_argument("--prompt", choices=("own", "neutral"), default="own",
+                    help="v0.8's own system prompt, or the neutral one the Rust agent always gets")
     ap.add_argument("--without", default="", help="comma list of the server's tools the agent may not use, "
                     "e.g. batch,wait_for (passed as --disallowedTools mcp__<server>__<tool>)")
     ap.add_argument("--mcp-command", help="benchmark another MCP server: command run on the target, "
@@ -283,7 +294,7 @@ def main() -> int:
 
     server, offset, started = None, 0.0, False
     if rust:
-        prep, teardown, system_prompt = FIXTURES, STOP_FIXTURES, NEUTRAL_SYSTEM_PROMPT
+        prep, teardown = FIXTURES, STOP_FIXTURES
         if not args.setup_only:  # no agent, so no daemon
             bins = args.rust_bin or build_rust(args.host, args.sync)
             args.mcp_command = f"{shlex.quote(bins)}/hypr-computer-shim"
@@ -292,9 +303,9 @@ def main() -> int:
     else:
         server = sync_server(args.host, args.sync, args.label) if args.sync else args.server
         prep, teardown = FIXTURES + DESKTOP_PREP, TEARDOWN
-        system_prompt = SYSTEM_PROMPT if args.server_name == "hypr-computer" else GENERIC_SYSTEM_PROMPT
     try:
-        return run_tasks(args, rust, without, prep, teardown, system_prompt, server, offset)
+        prompt = system_prompt(args.target, args.server_name, args.prompt)
+        return run_tasks(args, rust, without, prep, teardown, prompt, server, offset)
     finally:
         if started:
             remote(args.host, "kill $(cat $B/daemon.pid) 2>/dev/null || true")
@@ -349,7 +360,7 @@ def run_tasks(args, rust: bool, without: list[str], prep: str, teardown: str, sy
             finally:
                 remote(args.host, teardown)
             row = {"task": task.id, "rep": rep + 1, "success": ok, "label": args.label, "target": args.target,
-                   "without": without, **stats}
+                   "without": without, "prompt": "neutral" if rust else args.prompt, **stats}
             rows.append(row)
             with summary.open("a") as f:
                 f.write(json.dumps(row) + "\n")
