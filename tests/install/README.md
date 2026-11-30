@@ -242,8 +242,9 @@ On top of what it does today (and #36's live-run gate):
 - It bumps the version in `.claude-plugin/plugin.json`, in
   `[workspace.package] version` in `rust/Cargo.toml`, and in `rust/Cargo.lock`
   for every workspace member (packages with no `source`), all to the same
-  `X.Y.Z`, in the release commit. Nothing else in `Cargo.lock` changes. In
-  the repo these three versions are always equal.
+  `X.Y.Z`, in the release commit. Nothing else in `Cargo.lock` changes, and
+  it edits these files itself (it runs no `cargo`). In the repo these three
+  versions are always equal, so `hypr-computer version` tells the truth.
 - After CI passes on the release commit and before it tags: it downloads that
   commit's `binaries` artifacts (`gh run list ... --workflow binaries ...`,
   `gh run download <run> ...`, laid out as `tests/release/check_artifacts.sh
@@ -260,5 +261,16 @@ On top of what it does today (and #36's live-run gate):
 The repo has no `server.py`, `server.py.lock`, `atspi_helper.py`,
 `wl_input.py`, `bin/hypr-computer`, or Python test suite for them.
 `.mcp.json` (the Claude Code plugin) starts the shim, not `uv`/`server.py`.
-`README.md`, `AGENTS.md` and `docs/` no longer mention `server.py` or
-`uv run`. (`bench/` stays.)
+`README.md`, `AGENTS.md`, `docs/clients.md`, `docs/reference.md` and
+`docs/how-it-works.md` no longer mention `server.py` or `uv run`
+(`docs/design.md` may, as history). No `.py` file is left outside `bench/`
+and `tests/`. `bench/` and `tests/test_bench.py` stay: the benchmark still
+runs v0.8 as its baseline, which it can take from the tag `v0.8.0`.
+
+## Running them
+
+- Layer 1: `uv run --no-project --with pytest --with 'mcp<2' --with pillow pytest -q tests/test_install_profiles.py`
+- Layers 2–6: `cargo test -p workspace-tests --test <name>` from `rust/`, as in CI.
+- Layer 4's end-to-end: `bash tests/e2e/update.sh` (or with
+  `HC_BINARIES=<dir of release binaries>`). It needs no Hyprland session any
+  more, only Linux, git, curl, tar, python3 and the tag `v0.8.0`.
