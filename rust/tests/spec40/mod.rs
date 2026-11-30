@@ -119,7 +119,9 @@ impl Lab {
         fs::create_dir(lab.fakebin()).unwrap();
         fs::create_dir(lab.state()).unwrap();
         lab.fake("systemctl", "systemctl");
-        for name in ["sudo", "pacman", "python3", "python", "pip", "cargo", "rustc", "rustup"] {
+        for name in [
+            "sudo", "pacman", "python3", "python", "pip", "cargo", "rustc", "rustup",
+        ] {
             lab.fake(name, "forbidden");
         }
         lab
