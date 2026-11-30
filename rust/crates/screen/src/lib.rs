@@ -10,6 +10,7 @@ mod apps;
 mod browser;
 mod devtools;
 mod launch;
+mod passwords;
 mod process;
 pub mod protocol;
 mod settle;
