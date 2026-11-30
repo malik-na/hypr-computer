@@ -181,6 +181,10 @@ path = "action_log_privacy_spec.rs"
 name = "action_log_retention_spec"
 path = "action_log_retention_spec.rs"
 
+[[test]]
+name = "action_log_screenshots_spec"
+path = "action_log_screenshots_spec.rs"
+
 # #29, written from the spec by an independent test agent; helpers in spec29/.
 [[test]]
 name = "notice_shown_spec"
