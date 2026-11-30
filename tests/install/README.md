@@ -385,7 +385,9 @@ Also (added after the verifier's review):
 - **A Ctrl-C while the cutover removes v0.8** (after the self-check and the
   re-pointing) leaves one working version, never neither: v1.0 whole (its
   binaries, the command, the socket, the clients on the shim) with only
-  v0.8's saved profiles left of v0.8, or v0.8 back as it was. The installer
+  v0.8's saved profiles left of v0.8 (files of the v1.0.0 tree v0.8 handed
+  over may stay in `<dir>` when the removal is cut short), or v0.8 back as it
+  was. The installer
   says `restored` only in the second case.
 
 How the tests interrupt it, which the installer must allow:
