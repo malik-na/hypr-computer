@@ -20,7 +20,14 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use spec30::probe::Event;
 use spec30::{TIMEOUT, WAITS, World, inputs};
+
+/// Whether `e` is the user's pointer, which `World::take_over` moves to
+/// (640 ± 1, 400) to see the take-over take effect.
+fn users_hover(e: &Event) -> bool {
+    matches!(e, Event::Motion { x, y } if (x - 640.0).abs() <= 1.0 && (y - 400.0).abs() <= 1.0)
+}
 
 /// The tools `tools/list` gives an agent, asked by an agent of its own.
 fn tool_names(w: &World) -> Vec<String> {
@@ -84,10 +91,15 @@ fn during_a_take_over_every_tool_waits_and_runs_after_give() {
         } else {
             w.take_over(&agent, 640.0, 400.0);
         }
+        // The user's own pointer, moved to take over, may still be arriving.
+        thread::sleep(Duration::from_millis(300));
         let mark = agent.probe().mark();
         let id = agent.begin(tool, args.clone());
         agent.assert_waits(id, WAITS, &format!("{tool} {args}"));
-        let got = inputs(&agent.probe().since(mark));
+        let got: Vec<Event> = inputs(&agent.probe().since(mark))
+            .into_iter()
+            .filter(|e| !users_hover(e))
+            .collect();
         assert!(
             got.is_empty(),
             "{tool} {args} gave the screen input while the user had it: {got:?}"
