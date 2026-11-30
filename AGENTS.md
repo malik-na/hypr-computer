@@ -4,7 +4,7 @@
 
 If you're an agent asked to set up computer use on this machine:
 
-1. **Check support.** Run `hyprctl version | head -1`. You need **Hyprland 0.55 or newer**. If `hyprctl` is missing or older, stop and tell the user that other compositors aren't supported. Running over SSH, with a `tty` or empty `$XDG_SESSION_TYPE`, is fine.
+1. **Check support.** Run `hyprctl version | head -1`. hypr-computer is tested on Hyprland 0.57.2. If `hyprctl` is missing, stop and tell the user that other compositors aren't supported. Running over SSH, with a `tty` or empty `$XDG_SESSION_TYPE`, is fine.
 2. **Ask the user first.** Tell them what will be installed and wait for their OK: the prebuilt binaries in `~/.local/lib/hypr-computer`, a systemd user socket, and their agents' registrations. It uses no `sudo`. To show them the exact plan, run the command below with `--dry-run` first.
 3. **Install.** Replace `<client>` with the agent you're running in: `claude`, `codex`, `opencode`, `gemini` or `cursor`.
    ```bash
@@ -12,7 +12,7 @@ If you're an agent asked to set up computer use on this machine:
    ```
 4. **Read the output.** The self-check prints one PASS, WARN or FAIL line per check and ends with `hypr-computer is ready.` Each FAIL line names its fix. A WARN line doesn't stop the install.
 5. **Other clients.** For VS Code, Zed, Goose, Cline or Windsurf, add the matching snippet from [Connecting your agent](docs/clients.md), with the absolute path `/home/<user>/.local/lib/hypr-computer/hypr-computer-shim`.
-6. **Restart, then smoke test.** Ask the user to restart the agent. Then call `list_windows` and `screenshot`. If you can see the screenshot, setup is done. The screenshot shows your own screen, the agent display. Tell the user they can watch it with Super+0 or `hypr-computer watch`. Don't click or type during the test unless the user asks.
+6. **Restart, then smoke test.** Ask the user to restart the agent. Then call `screenshot`. If you can see the screenshot, setup is done. It shows your own screen, not the user's. Tell the user they can watch it with Super+0 or `hypr-computer watch`. Don't click or type during the test unless the user asks.
 
 ## Working on the code
 
