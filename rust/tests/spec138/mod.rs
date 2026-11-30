@@ -123,6 +123,7 @@ pub mod spec34;
 
 pub mod result;
 
+#[allow(unused_imports)]
 pub use result::{ACTIONS, MAX_STEPS};
 #[allow(unused_imports)]
 pub use spec34::{Record, World, assert_nowhere, assert_stopped, probe, wait_until};
