@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tools::{Admit, Call, Refusal};
 use tracing::info;
 
+use crate::landing::Landing;
 use crate::limits::LimitsFile;
 use crate::log::{ActionLog, SessionLog};
 
@@ -299,7 +300,8 @@ impl Admit for Gate {
             self.tx
                 .send(Msg::ToolCall(self.id, reply))
                 .map_err(|_| stopping())?;
-            answer.await.map_err(|_| stopping())?
+            let screen = answer.await.map_err(|_| stopping())??;
+            Ok(Arc::new(Landing::new(screen, self.limits.clone())) as Arc<dyn Screen>)
         })
     }
 

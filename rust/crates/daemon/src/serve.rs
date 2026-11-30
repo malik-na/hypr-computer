@@ -26,7 +26,7 @@ use crate::owner::{NOTICES_GRACE, Owner};
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// What the daemon is wired to: its clock, its adapters for the world, the
-/// action log and the user's limits.
+/// action log, the user's limits and the socket of the browser's proxy.
 pub struct Wiring {
     pub clock: Arc<dyn Clock>,
     pub screens: Arc<dyn Screens>,
@@ -34,6 +34,7 @@ pub struct Wiring {
     pub log: Arc<ActionLog>,
     pub notifications: Arc<dyn Notifications>,
     pub limits: Arc<LimitsFile>,
+    pub proxy: std::net::TcpListener,
 }
 
 /// Runs until `stop` is cancelled, which `watch_signals` does on SIGTERM or
@@ -50,6 +51,7 @@ pub async fn run(
         log,
         notifications,
         limits,
+        proxy,
     } = wiring;
     let Listening {
         listener,
@@ -60,6 +62,11 @@ pub async fn run(
     } = listening;
     let listener = into_tokio(listener)?;
     let control = into_tokio(control)?;
+    let proxy = proxy
+        .set_nonblocking(true)
+        .and_then(|()| tokio::net::TcpListener::from_std(proxy))
+        .map_err(|e| format!("can't use the proxy's socket: {e}"))?;
+    let proxy = tokio::spawn(crate::proxy::serve(proxy, limits.clone()));
 
     let (owner, owner_task) = Owner::spawn(clock, screens, desktop, notifications, limits);
     let registry = Arc::new(Registry::builtin());
@@ -87,6 +94,7 @@ pub async fn run(
     info!("stopping");
     drop(listener);
     commands.abort();
+    proxy.abort();
     for path in owned_path.iter().chain([&control_path]) {
         if let Err(e) = std::fs::remove_file(path) {
             warn!("can't remove {}: {e}", path.display());
