@@ -50,12 +50,24 @@ claude plugin install hypr-computer@hypr-computer
 hypr-computer update
 ```
 
-It runs the installer that came with your install, as `bash install.sh --update`, and installs the newest tagged release. Then restart your agents: each keeps the daemon and shim it started with. If the new version fails its self-check, everything it changed is put back as it was, and the command fails.
+It runs the installer that came with your install, as `bash install.sh --update`, and installs the newest tagged release. Then restart your agents: each keeps the daemon and shim it started with. If the new version fails its self-check, or the update stops partway (a failed copy, Ctrl-C, the terminal closed), everything it changed is put back as it was, and the command fails. An interrupted first install leaves nothing behind.
 
 - **Already current.** If the release's files are identical to the installed ones, nothing changes.
 - **Your agents' settings are kept.** `update` registers no new agents. It points the agents that already have a `hypr-computer` entry at the shim, and leaves other servers and the entry's own settings, such as `env`, as they are.
 - **The Claude Code plugin** is updated too, if you use it.
 - **Another release.** Arguments go to the installer, so `hypr-computer update --ref=v1.0.1` installs that release. This is also how you go back to an earlier one.
+
+## Uninstalling
+
+```bash
+hypr-computer uninstall
+```
+
+It runs `bash install.sh --uninstall` from your install. Without the command, run `curl -fsSL malik-na.github.io/hypr-computer | bash -s -- --uninstall`. It lists what it will remove and asks first. `--yes` skips the question, and `--dry-run` only lists.
+
+- **Removed:** the socket and the service, their units, `~/.local/lib/hypr-computer`, the `~/.local/bin/hypr-computer` link, the daemon's runtime directory, and the `hypr-computer` server of each agent (Claude Code at user scope, Codex, opencode, Gemini CLI, Cursor). Other servers and settings in those files stay.
+- **Kept:** your saved browser profiles in `~/.local/share/hypr-computer/profiles` (`$XDG_DATA_HOME`), the action log, and your settings. Nothing deletes saved profiles. The uninstall says where they are, so you can delete that folder yourself.
+- **A file it can't edit safely**, such as JSON with comments, is left as it is and named. Remove the entry by hand. The uninstall then exits 1.
 
 ## The agent's screen
 
@@ -143,7 +155,8 @@ Each result also says what happened in words, such as `Clicked at (640, 400).`. 
 | `hypr-computer profile new\|list\|delete` | Manage saved browser profiles. See [Saved profiles](#saved-profiles) |
 | `hypr-computer check` | Run the self-check |
 | `hypr-computer update [ARGS]` | Install the latest release. See [Updating](#updating-and-rolling-back) |
-| `hypr-computer register [--registered] CLIENT...` | Point `codex`, `opencode`, `gemini` or `cursor` at this install's shim. The installer runs it. With `--registered`, only clients that already have a `hypr-computer` entry. Claude Code is registered by the installer through its own CLI |
+| `hypr-computer uninstall [--yes] [--dry-run]` | Remove this install. See [Uninstalling](#uninstalling) |
+| `hypr-computer register [--registered\|--remove] CLIENT...` | Point `codex`, `opencode`, `gemini` or `cursor` at this install's shim. The installer runs it. With `--registered`, only clients that already have a `hypr-computer` entry. With `--remove`, take the entry out (the uninstall runs it). Claude Code is registered by the installer through its own CLI |
 | `hypr-computer version` | Print the installed version |
 | `hypr-computer help` | Print the usage |
 

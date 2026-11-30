@@ -31,6 +31,7 @@ Using another agent, such as VS Code, Zed or Cline? See [Connecting your agent](
 | `hypr-computer log <agent>` | See what an agent did |
 | `hypr-computer update` | Install the latest release, then restart your agents |
 | `hypr-computer check` | Check that everything works |
+| `hypr-computer uninstall` | Remove hypr-computer. Your saved browser profiles stay |
 
 Updates install tested releases only, and roll back on their own if something goes wrong. [The reference](docs/reference.md#the-hypr-computer-command) lists every command.
 
