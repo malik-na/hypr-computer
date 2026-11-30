@@ -9,12 +9,18 @@
 //! resolves the name only after the check. Anything else gets an error and
 //! connects nowhere. A refused request gets 403 and a page saying so.
 //!
+//! It is the daemon's one way onto the network (#139): its listener on
+//! 127.0.0.1, the connections accepted on it, and the lookups and
+//! connections for the sites it lets through are the only inet sockets the
+//! daemon makes, and they are all made here.
+//!
 //! Written by hand on tokio, not with an HTTP library: it only needs the
 //! request line and the headers, and keeping the parsing small and strict
 //! keeps what decides where a request goes easy to read.
 
 mod request;
 
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -22,6 +28,7 @@ use std::time::{Duration, SystemTime};
 use domain::limits::Refusal;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, copy, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream, lookup_host};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
@@ -35,8 +42,38 @@ const HEAD_TIME: Duration = Duration::from_secs(30);
 /// How long connecting to a site may take.
 const CONNECT_TIME: Duration = Duration::from_secs(30);
 
-/// Serves the proxy on `listener` until the task is dropped.
-pub async fn serve(listener: TcpListener, limits: Arc<LimitsFile>) {
+/// The proxy's socket: a TCP listener on 127.0.0.1, made before the
+/// runtime starts so that its address can be handed to the screens.
+pub struct Listener {
+    socket: std::net::TcpListener,
+    address: SocketAddr,
+}
+
+impl Listener {
+    /// Listens on 127.0.0.1, on a port of the system's choosing.
+    pub fn bind() -> io::Result<Self> {
+        let socket = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let address = socket.local_addr()?;
+        Ok(Self { socket, address })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+/// Starts serving the proxy on `listener`; it serves until the task is
+/// aborted.
+pub fn start(listener: Listener, limits: Arc<LimitsFile>) -> Result<JoinHandle<()>, String> {
+    let listener = listener
+        .socket
+        .set_nonblocking(true)
+        .and_then(|()| TcpListener::from_std(listener.socket))
+        .map_err(|e| format!("can't use the proxy's socket: {e}"))?;
+    Ok(tokio::spawn(serve(listener, limits)))
+}
+
+async fn serve(listener: TcpListener, limits: Arc<LimitsFile>) {
     let own = match listener.local_addr() {
         Ok(own) => own,
         Err(e) => {
