@@ -3,6 +3,7 @@
 #
 #   scripts/dev-install.sh             # the latest binaries built on main, for this machine (needs gh)
 #   scripts/dev-install.sh --from=DIR  # the binaries in DIR: rust/target/release or a downloaded artifact
+#   scripts/dev-install.sh --uninstall # stop the daemon and remove all of it
 #
 # It puts hypr-computer, -daemon, -shim and -screen in ~/.local/lib/hypr-computer/
 # and the systemd user units hypr-computer.socket and hypr-computer.service in
@@ -34,11 +35,12 @@ case "${HOME:-}" in /*) ;; *) die "HOME isn't set to an absolute path" ;; esac
 LIB="$HOME/.local/lib/hypr-computer"
 UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 
-from=
+from= uninstall=0
 while [ $# -gt 0 ]; do
   case $1 in
     --from=*) from=${1#--from=} ;;
     --from) [ $# -ge 2 ] || die "--from needs a directory"; from=$2; shift ;;
+    --uninstall) uninstall=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown argument: $1" ;;
   esac
@@ -175,4 +177,33 @@ install() {
   fi
 }
 
-install
+# Stops the socket and the daemon, then removes the units and what install()
+# put in $LIB. Safe to run with nothing installed.
+uninstall() {
+  if [ -e "$UNITS/hypr-computer.socket" ] || [ -e "$UNITS/hypr-computer.service" ]; then
+    systemctl --user disable --now hypr-computer.socket \
+      || say "Warning: can't disable and stop hypr-computer.socket" >&2
+    systemctl --user stop hypr-computer.service \
+      || say "Warning: can't stop hypr-computer.service" >&2
+    rm -f "$UNITS/hypr-computer.socket" "$UNITS/hypr-computer.service"
+    systemctl --user daemon-reload || say "Warning: can't reload your systemd user manager" >&2
+    say "Stopped and removed hypr-computer.socket and hypr-computer.service"
+  fi
+  if [ -d "$LIB" ]; then
+    local bin
+    for bin in "${BINARIES[@]}" mcp.json; do
+      rm -f "$LIB/$bin"
+    done
+    # Temp files left by an install that was interrupted.
+    find "$LIB" -maxdepth 1 -type f -name '.*.??????' -delete
+    rmdir "$LIB" 2>/dev/null || die "removed the install, but $LIB holds other files; remove them yourself"
+    say "Removed $LIB"
+  fi
+}
+
+if [ "$uninstall" = 1 ]; then
+  [ -z "$from" ] || die "--uninstall takes no --from"
+  uninstall
+else
+  install
+fi
