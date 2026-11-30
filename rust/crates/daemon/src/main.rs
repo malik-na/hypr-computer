@@ -122,16 +122,15 @@ fn main() -> ExitCode {
         runtime_dir.as_deref(),
     ));
 
-    match runtime.block_on(serve::run(
-        listening,
-        Arc::new(SystemClock),
+    let wiring = serve::Wiring {
+        clock: Arc::new(SystemClock),
         screens,
-        stop,
         desktop,
         notifications,
         limits,
-        proxy.0,
-    )) {
+        proxy: proxy.0,
+    };
+    match runtime.block_on(serve::run(listening, stop, wiring)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hypr-computer-daemon: {e}");
