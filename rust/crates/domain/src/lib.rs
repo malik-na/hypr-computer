@@ -8,6 +8,8 @@
 pub mod control;
 pub mod lifecycle;
 pub mod limits;
+
+pub mod notice;
 pub mod paths;
 pub mod session;
 pub mod stop;
