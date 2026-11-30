@@ -312,7 +312,10 @@ finish() {
   # Every step of putting back is tried, whatever an earlier one did.
   set +e
   if [ "$rc" != 0 ] && [ "$TXN" = committed ]; then
-    printf '    %s\n' "hypr-computer $("$LIB/hypr-computer" version 2>/dev/null) is installed, but removing the Python version in $OLD was cut short; delete what is left there yourself, but keep $OLD/profiles (your saved browser profiles)." >&2
+    # Past the point of no return: the new version stays, so the Python one
+    # goes all the way, keeping only the saved profiles.
+    [ "$PYTHON" = 1 ] && remove_python >/dev/null
+    printf '    %s\n' "hypr-computer $("$LIB/hypr-computer" version 2>/dev/null) is installed; it was stopped only after that." >&2
   elif [ "$rc" != 0 ] && [ "$TXN" = open ]; then
     roll_back
     if [ "$REMEMBERED" = new ]; then
