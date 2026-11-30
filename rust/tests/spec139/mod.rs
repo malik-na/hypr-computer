@@ -245,7 +245,11 @@ pub fn daemon_pid(env: &Env) -> u32 {
         });
         found.is_some()
     });
-    assert!(ok, "can't find the daemon of {}", env.runtime_dir().display());
+    assert!(
+        ok,
+        "can't find the daemon of {}",
+        env.runtime_dir().display()
+    );
     found.unwrap()
 }
 
@@ -323,8 +327,7 @@ pub fn port_of(proxy: &str) -> u16 {
 
 /// The proxy's listener: a TCP socket listening on 127.0.0.1 at `port`.
 pub fn is_proxy_listener(sock: &Sock, port: u16) -> bool {
-    sock.is_listener()
-        && sock.local == SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+    sock.is_listener() && sock.local == SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
 }
 
 /// Watches the walled-off processes' sockets from a thread, every few
@@ -394,13 +397,15 @@ pub fn network_ip() -> IpAddr {
         let text = String::from_utf8_lossy(&out.stdout);
         // "2: wlan0    inet 192.168.1.10/24 brd ... scope global ..."
         for line in text.lines() {
-            let mut words = line.split_whitespace();
-            if let Some(addr) = words.find(|w| *w == "inet" || *w == "inet6").and(words.next()) {
-                if let Ok(ip) = addr.split('/').next().unwrap_or("").parse::<IpAddr>() {
-                    if !ip.is_loopback() {
-                        return ip;
-                    }
-                }
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let ip = words
+                .iter()
+                .position(|w| *w == "inet" || *w == "inet6")
+                .and_then(|i| words.get(i + 1))
+                .and_then(|a| a.split('/').next())
+                .and_then(|a| a.parse::<IpAddr>().ok());
+            if let Some(ip) = ip.filter(|ip| !ip.is_loopback()) {
+                return ip;
             }
         }
     }
@@ -413,18 +418,21 @@ pub fn network_ip() -> IpAddr {
 /// A listener on [`network_ip`] that notes every connection made to it from
 /// this machine (a connection from elsewhere on the network is not ours, so
 /// it isn't counted), and what it was sent first.
+/// Each connection's peer, and the bytes it sent first.
+type Connections = Arc<Mutex<Vec<(SocketAddr, Vec<u8>)>>>;
+
 pub struct Outside {
     pub addr: SocketAddr,
-    got: Arc<Mutex<Vec<(SocketAddr, Vec<u8>)>>>,
+    got: Connections,
 }
 
 impl Outside {
     pub fn start() -> Self {
         let ip = network_ip();
-        let listener = TcpListener::bind((ip, 0))
-            .unwrap_or_else(|e| panic!("can't listen on {ip}: {e}"));
+        let listener =
+            TcpListener::bind((ip, 0)).unwrap_or_else(|e| panic!("can't listen on {ip}: {e}"));
         let addr = listener.local_addr().unwrap();
-        let got = Arc::new(Mutex::new(Vec::new()));
+        let got: Connections = Arc::new(Mutex::new(Vec::new()));
         let shared = got.clone();
         thread::spawn(move || {
             for conn in listener.incoming() {

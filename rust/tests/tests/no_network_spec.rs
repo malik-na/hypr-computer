@@ -13,9 +13,9 @@ use std::path::Path;
 
 use serde_json::json;
 use spec139::{
-    Daemon, Env, GREEN, Held, BLUE, Outside, Page, Proxied, QUIET, Shim, Site, TIMEOUT, Watch,
-    Web, World, arguments, daemon_pid, give_it_time, held, is_proxy_listener, network_ip,
-    port_of, screens, wait_until,
+    BLUE, Daemon, Env, GREEN, Held, Outside, Page, Proxied, QUIET, Shim, Site, TIMEOUT, Watch, Web,
+    World, arguments, daemon_pid, give_it_time, held, is_proxy_listener, network_ip, port_of,
+    screens, wait_until,
 };
 
 #[track_caller]
@@ -179,14 +179,20 @@ fn a_page_on_the_network_goes_out_only_through_the_proxy() {
     site.page("/page", Page::solid("page", GREEN, ""));
     // The browser starts with the first page, so the proxy is known after.
     let warm = web.open(&site.url("/warm"));
-    assert!(!warm.is_error(), "open_url of the first page failed: {}", warm.raw);
+    assert!(
+        !warm.is_error(),
+        "open_url of the first page failed: {}",
+        warm.raw
+    );
     let port = port_of(&web.proxy());
     let daemon = daemon_pid(&web.world.env);
     let now = held(daemon);
     let proxy_pid = now
         .iter()
         .find(|h| is_proxy_listener(&h.sock, port))
-        .unwrap_or_else(|| panic!("no process of the daemon's listens on 127.0.0.1:{port}: {now:#?}"))
+        .unwrap_or_else(|| {
+            panic!("no process of the daemon's listens on 127.0.0.1:{port}: {now:#?}")
+        })
         .pid;
     let watch = Watch::start(daemon, move |h| {
         let s = &h.sock;
@@ -197,8 +203,15 @@ fn a_page_on_the_network_goes_out_only_through_the_proxy() {
     });
 
     let reply = web.open(&site.url("/page"));
-    assert!(!reply.is_error(), "open_url of the page failed: {}", reply.raw);
-    assert!(site.wait_for("/page"), "the page's site never got the request");
+    assert!(
+        !reply.is_error(),
+        "open_url of the page failed: {}",
+        reply.raw
+    );
+    assert!(
+        site.wait_for("/page"),
+        "the page's site never got the request"
+    );
     assert!(web.screen_shows(GREEN), "the page never showed");
     for _ in 0..3 {
         web.agent.shim.screenshot();
