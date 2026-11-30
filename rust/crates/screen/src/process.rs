@@ -384,7 +384,7 @@ impl Screen for ScreenChild {
     }
 
     fn open_page(&self, page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
-        Box::pin(self.open_web_page(page))
+        Box::pin(self.open_web_page(page, &Open))
     }
 
     fn front_app(&self) -> BoxFuture<'_, Option<String>> {
@@ -457,6 +457,14 @@ impl ScreenProcess for ScreenChild {
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<(), ScreenError>> {
         Box::pin(self.act_and_settle(action, gate))
+    }
+
+    fn open_page_gated(
+        &self,
+        page: WebPage,
+        gate: Arc<dyn InputGate>,
+    ) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
+        Box::pin(async move { self.open_web_page(page, gate.as_ref()).await })
     }
 
     fn user_input(&self) -> BoxFuture<'_, Option<UserInput>> {

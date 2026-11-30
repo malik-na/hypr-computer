@@ -260,6 +260,13 @@ pub trait ScreenProcess: Screen {
         action: Action,
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<(), ScreenError>>;
+    /// `Screen::open_page`, which opens nothing once `gate` says the call was
+    /// stopped, even if the browser is still starting then.
+    fn open_page_gated(
+        &self,
+        page: WebPage,
+        gate: Arc<dyn InputGate>,
+    ) -> BoxFuture<'_, Result<OpenedPage, ScreenError>>;
     /// `Effect::Teardown`: kills the screen and everything it started, waits
     /// until they are gone, and removes the files they leave. Needs nothing
     /// from the screen itself.

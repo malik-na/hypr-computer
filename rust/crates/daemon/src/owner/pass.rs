@@ -84,9 +84,10 @@ impl Pass {
     }
 
     /// Runs `work` until it is done or the user stops the call. Stopped, the
-    /// call ends at once and `work` finishes on its own: it gives no input
-    /// (it starts an app or opens a page, and then only waits), and cut off
-    /// halfway it would leave the screen's pipe mid-answer.
+    /// call ends at once and `work` finishes on its own, giving no input (an
+    /// app it started was started before the stop; a page opens only if the
+    /// stop comes after): cut off halfway, it would leave the screen's pipe
+    /// mid-answer.
     async fn unless_stopped<T: Send + 'static>(
         &self,
         work: impl Future<Output = Result<T, ScreenError>> + Send + 'static,
@@ -191,7 +192,8 @@ impl Screen for Pass {
                 return Err(self.refused());
             }
             let screen = self.screen.clone();
-            self.unless_stopped(async move { screen.open_page(page).await })
+            let gate = Arc::new(Stop(self.stop.clone()));
+            self.unless_stopped(async move { screen.open_page_gated(page, gate).await })
                 .await
         })
     }
@@ -217,6 +219,24 @@ impl Screen for Pass {
 
     fn note(&self) -> Option<String> {
         self.took_over.then(|| TOOK_OVER.to_owned())
+    }
+}
+
+/// The gate of work a stopped call left to finish on its own: it gives no
+/// more input.
+struct Stop(CancellationToken);
+
+impl InputGate for Stop {
+    fn ask(&self, _holds: bool) -> BoxFuture<'_, bool> {
+        Box::pin(async move { !self.0.is_cancelled() })
+    }
+
+    fn released(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.is_cancelled()
     }
 }
 
