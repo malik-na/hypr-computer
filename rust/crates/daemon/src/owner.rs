@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use domain::control::Reply;
 use domain::lifecycle::{Effect, Event, SessionState};
+use domain::limits::{Action, Refusal as LimitRefusal};
 use domain::notice::Notices;
 use domain::stop::{self, Stops};
 use domain::takeover::TakeOvers;
@@ -25,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tools::{Admit, Call, Refusal};
 use tracing::info;
 
+use crate::limits::LimitsFile;
 use crate::log::{ActionLog, SessionLog};
 
 mod notices;
@@ -128,6 +130,8 @@ struct Live {
 #[derive(Clone, Debug)]
 pub struct Owner {
     tx: mpsc::UnboundedSender<Msg>,
+    /// The user's limits, which every session's calls go by.
+    limits: Arc<LimitsFile>,
 }
 
 impl Owner {
@@ -138,6 +142,7 @@ impl Owner {
         screens: Arc<dyn Screens>,
         desktop: Arc<dyn Desktop>,
         notifications: Arc<dyn Notifications>,
+        limits: Arc<LimitsFile>,
     ) -> (Owner, JoinHandle<()>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let hearing = tokio::spawn(hear(notifications.clone(), tx.clone()));
@@ -160,7 +165,7 @@ impl Owner {
             // "Done" for the sessions that just ended, before the daemon exits.
             let _ = tokio::time::timeout(FLUSH_GRACE, notifications.flush()).await;
         });
-        (Owner { tx }, owner)
+        (Owner { tx, limits }, owner)
     }
 
     /// Opens a session for a new connection, which `connection` closes;
@@ -173,6 +178,7 @@ impl Owner {
             id,
             reason: EndReason::Disconnected,
             tx: self.tx.clone(),
+            limits: self.limits.clone(),
         })
     }
 
@@ -234,6 +240,7 @@ pub struct Ticket {
     id: SessionId,
     reason: EndReason,
     tx: mpsc::UnboundedSender<Msg>,
+    limits: Arc<LimitsFile>,
 }
 
 impl Ticket {
@@ -243,6 +250,7 @@ impl Ticket {
         Gate {
             id: self.id,
             tx: self.tx.clone(),
+            limits: self.limits.clone(),
             log: log.session(self.id),
         }
     }
@@ -261,11 +269,12 @@ impl Drop for Ticket {
     }
 }
 
-/// Lets one session's tool calls through, as its lifecycle allows, and
-/// logs them.
+/// Lets one session's tool calls through, as its lifecycle and the user's
+/// limits allow, and logs them.
 pub struct Gate {
     id: SessionId,
     tx: mpsc::UnboundedSender<Msg>,
+    limits: Arc<LimitsFile>,
     log: SessionLog,
 }
 
@@ -296,6 +305,10 @@ impl Admit for Gate {
 
     fn log(&self, call: &Call<'_>) {
         self.log.record(call);
+    }
+
+    fn allows(&self, action: Action<'_>) -> Result<(), LimitRefusal> {
+        self.limits.check(action)
     }
 }
 

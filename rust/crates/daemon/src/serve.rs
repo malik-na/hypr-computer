@@ -16,6 +16,7 @@ use tools::Registry;
 use tracing::{info, warn};
 
 use crate::control;
+use crate::limits::LimitsFile;
 use crate::listen::Listening;
 use crate::log::ActionLog;
 use crate::mcp::SessionServer;
@@ -24,17 +25,32 @@ use crate::owner::{NOTICES_GRACE, Owner};
 /// How long sessions get to wind down once the daemon is told to stop.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// What the daemon is wired to: its clock, its adapters for the world, the
+/// action log and the user's limits.
+pub struct Wiring {
+    pub clock: Arc<dyn Clock>,
+    pub screens: Arc<dyn Screens>,
+    pub desktop: Arc<dyn Desktop>,
+    pub log: Arc<ActionLog>,
+    pub notifications: Arc<dyn Notifications>,
+    pub limits: Arc<LimitsFile>,
+}
+
 /// Runs until `stop` is cancelled, which `watch_signals` does on SIGTERM or
 /// SIGINT.
 pub async fn run(
     listening: Listening,
-    clock: Arc<dyn Clock>,
-    screens: Arc<dyn Screens>,
     stop: CancellationToken,
-    desktop: Arc<dyn Desktop>,
-    log: Arc<ActionLog>,
-    notifications: Arc<dyn Notifications>,
+    wiring: Wiring,
 ) -> Result<(), String> {
+    let Wiring {
+        clock,
+        screens,
+        desktop,
+        log,
+        notifications,
+        limits,
+    } = wiring;
     let Listening {
         listener,
         owned_path,
@@ -45,7 +61,7 @@ pub async fn run(
     let listener = into_tokio(listener)?;
     let control = into_tokio(control)?;
 
-    let (owner, owner_task) = Owner::spawn(clock, screens, desktop, notifications);
+    let (owner, owner_task) = Owner::spawn(clock, screens, desktop, notifications, limits);
     let registry = Arc::new(Registry::builtin());
     let sessions = TaskTracker::new();
     let commands = tokio::spawn(control::serve(control, owner.clone(), log.clone()));

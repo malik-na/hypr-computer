@@ -4,6 +4,7 @@
 
 mod config;
 mod control;
+mod limits;
 mod listen;
 mod log;
 mod mcp;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use adapters::SystemClock;
 use config::Settings;
 use domain::paths;
+use limits::LimitsFile;
 use listenfd::ListenFd;
 use log::ActionLog;
 use screen::ScreenProcesses;
@@ -92,6 +94,7 @@ fn main() -> ExitCode {
         }
     };
     info!("{}", listening.describe());
+    let limits = Arc::new(LimitsFile::new(listening.dir.join(paths::LIMITS_NAME)));
     let desktop = paths::desktop_socket(
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         runtime_dir.as_deref(),
@@ -114,15 +117,15 @@ fn main() -> ExitCode {
         runtime_dir.as_deref(),
     ));
 
-    match runtime.block_on(serve::run(
-        listening,
-        Arc::new(SystemClock),
+    let wiring = serve::Wiring {
+        clock: Arc::new(SystemClock),
         screens,
-        stop,
         desktop,
         log,
         notifications,
-    )) {
+        limits,
+    };
+    match runtime.block_on(serve::run(listening, stop, wiring)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hypr-computer-daemon: {e}");
