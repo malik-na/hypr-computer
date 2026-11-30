@@ -24,7 +24,10 @@ impl Tool for Click {
         ToolSpec {
             name: "click",
             description: "Click at (x, y) on your screen. Returns once the app has drawn its \
-                          response, so your next screenshot shows it.",
+                          response. With `screenshot: true`, the result also has a screenshot \
+                          taken after it, so you see the result without another call. For several \
+                          actions in a row, such as filling in a form, use `batch`: one call for \
+                          all of them.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }

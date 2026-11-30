@@ -23,8 +23,11 @@ impl Tool for Drag {
         });
         ToolSpec {
             name: "drag",
-            description: "Press the left button at (x1, y1) on your screen, move to (x2, y2) \
-                          and release: to select text, move a slider, or drag something.",
+            description: "Press the left button at (x1, y1) on your screen, move to (x2, y2) and \
+                          release: to select text, move a slider, or drag something. With \
+                          `screenshot: true`, the result also has a screenshot taken after it, so \
+                          you see the result without another call. For several actions in a row, \
+                          such as filling in a form, use `batch`: one call for all of them.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }
