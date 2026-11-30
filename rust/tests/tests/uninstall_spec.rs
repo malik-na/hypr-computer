@@ -54,6 +54,9 @@ fn uninstalling_removes_the_install_and_leaves_the_rest_of_the_home_as_before() 
         .filter(|l| {
             !(l.starts_with("new: ")
                 && (l.ends_with("(dir 755)")
+                    // .cache itself too: the GPU screen makes it 0700 for
+                    // Mesa's shader cache.
+                    || l.starts_with("new: .cache ")
                     || l.starts_with("new: .cache/")
                     || l.starts_with("new: .local/state/")))
         })
@@ -142,6 +145,7 @@ fn profiles_logs_and_settings_in_xdg_dirs_are_kept_and_the_profiles_named() {
     spec40::install::make_profiles(&data.join("hypr-computer/profiles"));
     fs::create_dir_all(state.join("hypr-computer/log")).unwrap();
     fs::write(state.join("hypr-computer/log/s.jsonl"), "{}\n").unwrap();
+    spec170::private_log(&state.join("hypr-computer"));
     user_data(&lab);
     let before = snapshot(
         &lab.home(),
