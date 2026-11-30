@@ -142,6 +142,7 @@ fn profiles_logs_and_settings_in_xdg_dirs_are_kept_and_the_profiles_named() {
     spec40::install::make_profiles(&data.join("hypr-computer/profiles"));
     fs::create_dir_all(state.join("hypr-computer/log")).unwrap();
     fs::write(state.join("hypr-computer/log/s.jsonl"), "{}\n").unwrap();
+    spec170::private_log(&state.join("hypr-computer"));
     user_data(&lab);
     let before = snapshot(
         &lab.home(),
