@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use spec26::web::Page;
-use spec26::{Agent, BLUE, CYAN, GREEN, MAGENTA, ORANGE, centre, css};
+use spec26::{Agent, BLUE, CYAN, GREEN, Image, MAGENTA, ORANGE, centre, close, css};
 
 /// The page's colour for each option of its `<select>`.
 const CHOICES: [[u8; 3]; 4] = [MAGENTA, ORANGE, BLUE, CYAN];
@@ -87,6 +87,14 @@ fn a_select_dropdown_opens_above_the_page_and_takes_a_click() {
     );
 }
 
+/// How many pixels of `shot` from row `top` down differ from `page`.
+fn changed_below(shot: &Image, page: &Image, top: u32) -> usize {
+    (top..shot.height)
+        .flat_map(|y| (0..shot.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| !close(shot.pixel(x, y), page.pixel(x, y)))
+        .count()
+}
+
 #[test]
 fn a_right_click_menu_opens_above_the_page_and_a_click_outside_closes_it() {
     let mut a = Agent::start();
@@ -103,13 +111,16 @@ fn a_right_click_menu_opens_above_the_page_and_a_click_outside_closes_it() {
 
     a.shim
         .ok("click", json!({"x": x, "y": y, "button": "right"}));
-    let nowhere = (0, 0, 0, 0);
+    // Only the page's area counts: the browser's own bar above it may change
+    // meanwhile (its reload button once the page has loaded, say), which
+    // isn't the menu.
+    let above = (0, 0, u32::MAX, t.saturating_sub(1));
     let (opened, menu) = a.shim.screenshot_until(Duration::from_secs(5), |shot| {
-        shot.changed_box(&page, nowhere)
+        shot.changed_box(&page, above)
             .is_some_and(|(ml, mt, mr, mb)| mr - ml > 100 && mb - mt > 100)
     });
     assert!(opened, "a right click on the page showed no menu: {menu:?}");
-    let (ml, mt, mr, mb) = menu.changed_box(&page, nowhere).unwrap();
+    let (ml, mt, mr, mb) = menu.changed_box(&page, above).unwrap();
     assert!(
         ml <= x + 20 && mt <= y + 20 && ml + 40 >= x.saturating_sub(40),
         "the menu ({ml},{mt}-{mr},{mb}) didn't open at the click ({x},{y})"
@@ -120,11 +131,11 @@ fn a_right_click_menu_opens_above_the_page_and_a_click_outside_closes_it() {
     assert!(cx > mr || cy > mb, "no room outside the menu to click");
     a.shim.ok("click", json!({"x": cx, "y": cy}));
     let (closed, shot) = a.shim.screenshot_until(Duration::from_secs(5), |shot| {
-        shot.changed_pixels(&page) < 200
+        changed_below(shot, &page, t) < 200
     });
     assert!(
         closed,
         "the menu didn't close on a click outside it: {} pixels still differ from the page",
-        shot.changed_pixels(&page)
+        changed_below(&shot, &page, t)
     );
 }
