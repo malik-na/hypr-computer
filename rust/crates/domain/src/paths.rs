@@ -87,6 +87,13 @@ fn xdg_dir(xdg: Option<&OsStr>, home: Option<&OsStr>, default: &str) -> Option<P
 /// The action log's dir, inside [`state_dir`].
 pub const LOG_NAME: &str = "log";
 
+/// The folder that holds the saved browser profiles:
+/// `$XDG_DATA_HOME/hypr-computer/profiles`, or
+/// `~/.local/share/hypr-computer/profiles`.
+pub fn profiles_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    Some(xdg_dir(xdg_data_home, home, ".local/share")?.join("profiles"))
+}
+
 /// The user's desktop's Wayland socket, given the values of
 /// `$WAYLAND_DISPLAY` and `$XDG_RUNTIME_DIR`, as Wayland apps find it:
 /// `$WAYLAND_DISPLAY` if it is absolute, otherwise inside the runtime dir.

@@ -1,11 +1,13 @@
 //! Real implementations of the traits in `ports`: the system clock and the
-//! user's desktop, and its notification service.
+//! user's desktop, and its notification service; and the saved browser
+//! profiles on disk.
 #![forbid(unsafe_code)]
 
 mod clock;
 mod desktop;
 mod hyprland;
 mod notifications;
+pub mod profiles;
 
 pub use clock::SystemClock;
 pub use desktop::desktop;
