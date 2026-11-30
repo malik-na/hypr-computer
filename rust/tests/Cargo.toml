@@ -16,6 +16,8 @@ name = "hc-test-app"
 path = "app/main.rs"
 
 [dependencies]
+# GPU buffers for `hc-test-app --dmabuf`; the version Smithay's GBM backend uses.
+gbm = { version = "=0.18.0", default-features = false }
 serde_json.workspace = true
 tempfile = "3.27.0"
 wayland-client = "0.31.15"
