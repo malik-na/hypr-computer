@@ -185,8 +185,10 @@ if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer";
   agent claude plugin update hypr-computer@hypr-computer | sed 's/^/    /' || warn "can't update the Claude Code plugin"
 fi
 
-[ "$PYTHON" = 1 ] && remove_python
+# The new version passed its self-check and every client points at it: from
+# here on it stays, even if removing the Python version is cut short.
 TXN=committed
+[ "$PYTHON" = 1 ] && remove_python
 
 step "Done"
 info "hypr-computer $("$LIB/hypr-computer" version) in $LIB. Update any time with: hypr-computer update"
@@ -316,7 +318,11 @@ interrupted() {
 finish() {
   local rc=$1
   trap '' INT TERM HUP
-  if [ "$rc" != 0 ] && [ "$TXN" = open ]; then
+  # Every step of putting back is tried, whatever an earlier one did.
+  set +e
+  if [ "$rc" != 0 ] && [ "$TXN" = committed ]; then
+    printf '    %s\n' "hypr-computer $("$LIB/hypr-computer" version 2>/dev/null) is installed, but removing the Python version in $OLD was cut short; delete what is left there yourself, but keep $OLD/profiles (your saved browser profiles)." >&2
+  elif [ "$rc" != 0 ] && [ "$TXN" = open ]; then
     roll_back
     if [ "$REMEMBERED" = new ]; then
       printf '    %s\n' "Nothing of hypr-computer was left installed." >&2
@@ -390,34 +396,43 @@ roll_back() {
     systemctl --user disable --now hypr-computer.socket >/dev/null 2>&1 || true
     systemctl --user stop hypr-computer.service >/dev/null 2>&1 || true
   fi
-  # Through a rename: a file being run can't be written over.
   for f in "${KEPT[@]}"; do
     if [ -e "$TMP/before/$(basename "$f")" ]; then
-      cmp -s "$TMP/before/$(basename "$f")" "$f" && continue
-      cp -p "$TMP/before/$(basename "$f")" "$f.hypr-computer-restore" && mv -f "$f.hypr-computer-restore" "$f" ||
-        warn "can't put back $f"
-    else rm -f "$f"; fi
+      put_back "$TMP/before/$(basename "$f")" "$f"
+    else rm -f "$f" || warn "can't remove $f"; fi
   done
   # A copy cut short.
   rm -f "$LIB"/.*.hypr-computer-new
+  # The command. The link this install made goes before the user's own file
+  # comes back, so nothing is written through it.
   case "$LINK" in
-    none) [ -L "$BIN/hypr-computer" ] && rm -f "$BIN/hypr-computer" ;;
-    link:*) ln -sfn "${LINK#link:}" "$BIN/hypr-computer" ;;
-    file) cp -p "$TMP/before/command" "$BIN/hypr-computer" ;;
+    link:*) ln -sfn "${LINK#link:}" "$BIN/hypr-computer" || warn "can't put back the link $BIN/hypr-computer" ;;
+    *) if [ -L "$BIN/hypr-computer" ]; then rm -f "$BIN/hypr-computer" || warn "can't remove $BIN/hypr-computer"; fi
+       [ "$LINK" = file ] && put_back "$TMP/before/command" "$BIN/hypr-computer" ;;
   esac
-  for d in "${MADE[@]}"; do rm -rf "$d"; done
+  for d in "${MADE[@]}"; do rm -rf "$d" || warn "can't remove $d"; done
   restore_claude
+  # A client file that is a link is put back where it leads, as register wrote it.
   for c in codex opencode gemini cursor; do
     f=$(client_file "$c")
     if [ -f "$TMP/before/client-$c" ]; then
-      cmp -s "$TMP/before/client-$c" "$f" && continue
-      cp -p "$TMP/before/client-$c" "$f.hypr-computer-restore" && mv -f "$f.hypr-computer-restore" "$f" ||
-        warn "can't put back $f"
-    elif [ -f "$f" ]; then rm -f "$f"; fi
+      put_back "$TMP/before/client-$c" "$(readlink -f "$f" 2>/dev/null || echo "$f")"
+    elif [ -f "$f" ]; then rm -f "$f" || warn "can't remove $f"; fi
   done
-  systemctl --user daemon-reload >/dev/null 2>&1 || true
-  [ "$RUNTIME" = 0 ] && rm -rf "$XDG_RUNTIME_DIR/hypr-computer"
+  systemctl --user daemon-reload >/dev/null 2>&1
+  if [ "$RUNTIME" = 0 ]; then rm -rf "$XDG_RUNTIME_DIR/hypr-computer" || warn "can't remove $XDG_RUNTIME_DIR/hypr-computer"; fi
   [ -n "$FROM" ] && restore_python
+  return 0
+}
+
+# Puts the kept copy `$1` back at `$2`, unless it is already the same: a
+# copy beside it, then a rename, so a file being run isn't written over and
+# nothing is left half written. Says so if it can't.
+put_back() {
+  [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2" && return 0
+  if cp -p "$1" "$2.hypr-computer-restore" && mv -f "$2.hypr-computer-restore" "$2"; then return 0; fi
+  rm -f "$2.hypr-computer-restore"
+  warn "can't put back $2"
   return 0
 }
 
@@ -426,7 +441,7 @@ restore_python() {
   if [ "$FROM" = prev-dir ]; then
     [ -d "$OLD.prev" ] || return 0
     keep_profiles "$OLD" "$OLD.prev"
-    rm -rf "$OLD" && mv "$OLD.prev" "$OLD"
+    rm -rf "$OLD" && mv "$OLD.prev" "$OLD" || warn "can't put $OLD.prev back at $OLD"
   else
     git -C "$OLD" -c advice.detachedHead=false checkout --quiet --force "$FROM" || warn "can't check out $FROM in $OLD again"
   fi
@@ -531,7 +546,7 @@ register() {
 # Points client `$1`'s hypr-computer server at the shim, if it has one.
 repoint() {
   case "$1" in
-    claude) has_agent claude && [ "$CLAUDE_HAD" = 1 ] || return 0; point_claude ;;
+    claude) has_agent claude && [ "$CLAUDE_HAD" != 0 ] || return 0; point_claude ;;
     *) "$LIB/hypr-computer" register --registered "$1" 2>&1 | sed 's/^/    /' ;;
   esac
 }
@@ -545,10 +560,11 @@ had_server() {
 }
 
 # claude's hypr-computer server as it was (`claude mcp get`, before any
-# change): CLAUDE_HAD, its scope, command and arguments.
+# change): CLAUDE_HAD (0 none, 1 a command, 2 one this can't read back, such
+# as an http server), its scope, command and arguments.
 read_claude() {
   local out line scope
-  CLAUDE_HAD=0 CLAUDE_SCOPE=user CLAUDE_CMD="" CLAUDE_ARGS=() CLAUDE_CHANGED=0
+  CLAUDE_HAD=0 CLAUDE_SCOPE=user CLAUDE_CMD="" CLAUDE_ARGS=() CLAUDE_ADDED=0 CLAUDE_REMOVED=0
   has_agent claude || return 0
   out=$(agent claude mcp get hypr-computer 2>/dev/null) || return 0
   while IFS= read -r line; do
@@ -560,33 +576,46 @@ read_claude() {
       Args:*) read -r -a CLAUDE_ARGS <<<"${line#Args:}" ;;
     esac
   done <<<"$out"
-  [ -n "$CLAUDE_CMD" ] && CLAUDE_HAD=1
+  if [ -n "$CLAUDE_CMD" ]; then CLAUDE_HAD=1; else CLAUDE_HAD=2; fi
   return 0
 }
 
 # claude's CLI changes a server only by removing and adding it again. If the
-# add fails, the server it had is added back as it was.
+# add fails, the server it had is added back as it was. A server it couldn't
+# add back the same is never removed.
 point_claude() {
   local shim="$LIB/hypr-computer-shim"
+  if [ "$CLAUDE_HAD" = 2 ]; then
+    warn "claude's hypr-computer server isn't a command this can read back (an http or sse server?), so it was left as it is"
+    return 1
+  fi
   if [ "$CLAUDE_HAD" = 1 ] && [ "$CLAUDE_SCOPE" = user ] && [ "$CLAUDE_CMD" = "$shim" ] && [ "${#CLAUDE_ARGS[@]}" = 0 ]; then
     info "claude: already registered"; return 0
   fi
-  CLAUDE_CHANGED=1
-  [ "$CLAUDE_HAD" = 1 ] && { agent claude mcp remove --scope "$CLAUDE_SCOPE" hypr-computer >/dev/null 2>&1 || true; }
-  if agent claude mcp add --scope user hypr-computer -- "$shim" 2>&1 | sed 's/^/    /'; then return 0; fi
+  if [ "$CLAUDE_HAD" = 1 ]; then
+    agent claude mcp remove --scope "$CLAUDE_SCOPE" hypr-computer >/dev/null 2>&1 || {
+      warn "can't remove claude's hypr-computer server to point it at this install"; return 1; }
+    CLAUDE_REMOVED=1
+  fi
+  if agent claude mcp add --scope user hypr-computer -- "$shim" 2>&1 | sed 's/^/    /'; then
+    CLAUDE_ADDED=1; return 0
+  fi
   restore_claude
   return 1
 }
 
-# Puts claude's hypr-computer server back as read_claude() found it.
+# Undoes what point_claude() did, and only that: removes the server it
+# added, and adds back the one it removed, as read_claude() found it.
 restore_claude() {
-  [ "$CLAUDE_CHANGED" = 1 ] || return 0
-  agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 || true
-  if [ "$CLAUDE_HAD" = 1 ]; then
-    agent claude mcp add --scope "$CLAUDE_SCOPE" hypr-computer -- "$CLAUDE_CMD" "${CLAUDE_ARGS[@]}" >/dev/null 2>&1 ||
-      warn "can't put back claude's hypr-computer server ($CLAUDE_CMD ${CLAUDE_ARGS[*]})"
+  if [ "$CLAUDE_ADDED" = 1 ]; then
+    if agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1; then CLAUDE_ADDED=0
+    else warn "can't remove the hypr-computer server this install gave claude"; fi
   fi
-  CLAUDE_CHANGED=0
+  if [ "$CLAUDE_REMOVED" = 1 ]; then
+    if agent claude mcp add --scope "$CLAUDE_SCOPE" hypr-computer -- "$CLAUDE_CMD" "${CLAUDE_ARGS[@]}" >/dev/null 2>&1; then CLAUDE_REMOVED=0
+    else warn "can't put back claude's hypr-computer server ($CLAUDE_CMD ${CLAUDE_ARGS[*]})"; fi
+  fi
+  return 0
 }
 
 main "$@"
