@@ -1,7 +1,10 @@
 //! Accepting connections and running one MCP session on each, until SIGTERM
 //! or SIGINT.
 
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use adapters::profiles::ProfileStore;
@@ -9,6 +12,7 @@ use domain::EndReason;
 use ports::{Clock, Desktop, Notifications, Screens};
 use rmcp::ServiceExt;
 use rmcp::service::QuitReason;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
@@ -176,6 +180,11 @@ async fn session(
         return;
     };
     let server = SessionServer::new(Arc::new(ticket.gate(&log)), registry);
+    let hung_up = CancellationToken::new();
+    let stream = Hangup {
+        stream,
+        hung_up: hung_up.clone(),
+    };
     let served = async {
         match server.serve_with_ct(stream, connection).await {
             Ok(running) => match running.waiting().await {
@@ -201,6 +210,53 @@ async fn session(
     let reason = tokio::select! {
         reason = served => reason,
         () = cut_off => EndReason::DaemonStopping,
+        // The agent has gone, so no answer can reach it: the session ends
+        // now, not once rmcp has waited for the calls still running.
+        () = hung_up.cancelled() => EndReason::Disconnected,
     };
     ticket.end(reason);
+}
+
+/// An agent's connection, which cancels `hung_up` once the agent has closed
+/// it or it broke: the shim exits as soon as its agent goes.
+struct Hangup {
+    stream: UnixStream,
+    hung_up: CancellationToken,
+}
+
+impl AsyncRead for Hangup {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.stream).poll_read(cx, buf);
+        match &read {
+            Poll::Ready(Ok(())) if buf.filled().len() == before && buf.remaining() > 0 => {
+                self.hung_up.cancel();
+            }
+            Poll::Ready(Err(_)) => self.hung_up.cancel(),
+            _ => {}
+        }
+        read
+    }
+}
+
+impl AsyncWrite for Hangup {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }

@@ -105,6 +105,7 @@ impl Screens for ScreenProcesses {
             .ok_or_else(|| failed(format!("the screen got an impossible pid, {pid}")))?;
 
         let (gone, exited) = watch::channel(false);
+        let (ending, _) = watch::channel(false);
         tokio::spawn(async move {
             let _ = child.wait().await;
             gone.send_replace(true);
@@ -118,6 +119,7 @@ impl Screens for ScreenProcesses {
                 stdout: BufReader::new(stdout),
             })),
             exited,
+            ending,
             browser_program: self.browser.clone(),
             profiles: self.profiles.clone(),
             browser: Mutex::new(None),
@@ -149,6 +151,8 @@ pub(crate) struct ScreenChild {
     /// pipe may be out of step, so nothing more is asked of it.
     pipe: Mutex<Option<Pipe>>,
     exited: watch::Receiver<bool>,
+    /// Set once its teardown begins, which ends the pages still loading.
+    ending: watch::Sender<bool>,
     /// The browser to start, if the daemon was told one.
     pub(crate) browser_program: Option<PathBuf>,
     /// The folder of the saved profiles.
@@ -357,6 +361,20 @@ impl ScreenChild {
         self.kill_group();
     }
 
+    /// Runs `call`, unless the teardown begins first.
+    async fn until_teardown<T>(
+        &self,
+        call: impl Future<Output = Result<T, ScreenError>>,
+    ) -> Result<T, ScreenError> {
+        let mut ending = self.ending.subscribe();
+        tokio::select! {
+            done = call => done,
+            _ = ending.wait_for(|ending| *ending) => {
+                Err(ScreenError("the session is ending".to_owned()))
+            }
+        }
+    }
+
     /// Sends SIGKILL to the screen's group; `false` once nothing in it is
     /// left that may be signalled. Until the screen is reaped, the group is
     /// surely its own. After that, it is only while something is still in it.
@@ -384,7 +402,7 @@ impl Screen for ScreenChild {
     }
 
     fn open_page(&self, page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
-        Box::pin(self.open_web_page(page, &Open))
+        Box::pin(self.until_teardown(self.open_web_page(page, &Open)))
     }
 
     fn front_app(&self) -> BoxFuture<'_, Option<String>> {
@@ -464,7 +482,10 @@ impl ScreenProcess for ScreenChild {
         page: WebPage,
         gate: Arc<dyn InputGate>,
     ) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
-        Box::pin(async move { self.open_web_page(page, gate.as_ref()).await })
+        Box::pin(async move {
+            self.until_teardown(self.open_web_page(page, gate.as_ref()))
+                .await
+        })
     }
 
     fn user_input(&self) -> BoxFuture<'_, Option<UserInput>> {
@@ -492,6 +513,8 @@ impl ScreenProcess for ScreenChild {
 
     fn teardown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            // A page still loading holds the browser, which is closed next.
+            self.ending.send_replace(true);
             // A browser on a saved profile writes its cookies as it closes.
             self.close_saved_browser().await;
             // Until the screen is reaped and nothing it started is left, in
