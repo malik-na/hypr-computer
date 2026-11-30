@@ -101,12 +101,16 @@ impl Tool for Batch {
                     return Ok(ToolOutput::error(lines.join("\n")));
                 }
             }
-            let output = ToolOutput::text(lines.join("\n"));
-            Ok(if screenshot {
-                guard.then_screenshot(screen, output).await
-            } else {
-                output
-            })
+            let mut output = ToolOutput::text(lines.join("\n"));
+            if screenshot {
+                let shot = match guard.call("screenshot", Map::new()).await {
+                    Ok(shot) => shot,
+                    Err(e) => ToolOutput::error(e.to_string()),
+                };
+                output.is_error = shot.is_error;
+                output.content.extend(shot.content);
+            }
+            Ok(output)
         })
     }
 

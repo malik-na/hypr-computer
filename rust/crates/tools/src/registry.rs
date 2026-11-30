@@ -45,33 +45,28 @@ pub(crate) trait Tool: Send + Sync {
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>>;
     /// Whether the tool takes `screenshot`: true ends a call that worked with
-    /// a screenshot taken after it, made through the guard as a call of its
-    /// own. Its schema says so with [`crate::args::screenshot_schema`].
+    /// a screenshot taken after it, by the guard, as a call of its own. Its
+    /// schema says so with [`crate::args::screenshot_schema`].
     fn takes_screenshot(&self) -> bool {
         false
     }
     /// Runs the call the guard let through on `screen`. A tool made of other
     /// tools' calls overrides this to make each of them through `guard`, as
-    /// a call of its own; the default is [`Tool::call`], then the screenshot
-    /// a tool that [takes one](Tool::takes_screenshot) was asked for.
+    /// a call of its own; the default is [`Tool::call`], without the
+    /// `screenshot` of a tool that [takes one](Tool::takes_screenshot).
     fn call_guarded<'a>(
         &'a self,
         screen: &'a dyn Screen,
         guard: &'a Guard<'a>,
         mut args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
+        let _ = guard;
         Box::pin(async move {
-            if !self.takes_screenshot() {
-                return self.call(screen, args).await;
+            if self.takes_screenshot() {
+                args::flag(&args, "screenshot")?;
+                args.remove("screenshot");
             }
-            let shot = args::flag(&args, "screenshot")?;
-            args.remove("screenshot");
-            let output = self.call(screen, args).await?;
-            Ok(if shot {
-                guard.then_screenshot(screen, output).await
-            } else {
-                output
-            })
+            self.call(screen, args).await
         })
     }
     /// The call's arguments as the action log keeps them: anything that can
@@ -267,7 +262,8 @@ impl Registry {
     /// its result; otherwise [`Screen::note`] is added to it. Every call,
     /// whatever became of it, goes in the session's action log before the
     /// agent has its answer; one whose agent went away before it ended, as an
-    /// error.
+    /// error. A call that worked and asked for `screenshot` is followed by
+    /// one, a call of its own, whose image ends the answer.
     pub async fn call(
         &self,
         session: &dyn Admit,
@@ -290,6 +286,9 @@ impl Registry {
         args: Map<String, Value>,
     ) -> (Result<ToolOutput, CallError>, Outcome) {
         let tool = self.tool(name);
+        // A screenshot after the call, which the tool checks it may take.
+        let shot = tool.is_some_and(|t| t.takes_screenshot())
+            && args.get("screenshot") == Some(&Value::Bool(true));
         let mut record = Record {
             session,
             call: Call {
@@ -315,7 +314,32 @@ impl Registry {
             }),
             _ => None,
         };
-        (answer, result)
+        drop(record);
+        match answer {
+            Ok(output) if shot && result == Outcome::Ok => {
+                (Ok(self.then_screenshot(session, output).await), result)
+            }
+            answer => (answer, result),
+        }
+    }
+
+    /// `output`, of a call that worked and asked for a screenshot after it,
+    /// with that screenshot: a call of its own, through the guard, once the
+    /// call is over and logged.
+    fn then_screenshot<'a>(
+        &'a self,
+        session: &'a dyn Admit,
+        mut output: ToolOutput,
+    ) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            let shot = match self.call_logged(session, "screenshot", Map::new()).await.0 {
+                Ok(shot) => shot,
+                Err(e) => ToolOutput::error(e.to_string()),
+            };
+            output.is_error = shot.is_error;
+            output.content.extend(shot.content);
+            output
+        })
     }
 }
 
@@ -347,29 +371,6 @@ impl Guard<'_> {
     /// The tool called `name`.
     pub(crate) fn tool(&self, name: &str) -> Option<&'static dyn Tool> {
         self.registry.tool(name)
-    }
-
-    /// `output`, of a call on `screen` that asked for a screenshot after it,
-    /// with that screenshot: the call's turn ends, and the screenshot is a
-    /// call of its own. A call that failed gets none.
-    pub(crate) async fn then_screenshot(
-        &self,
-        screen: &dyn Screen,
-        mut output: ToolOutput,
-    ) -> ToolOutput {
-        if output.is_error {
-            return output;
-        }
-        if let Some(why) = screen.end_call().await {
-            return ToolOutput::error(why);
-        }
-        let shot = match self.call("screenshot", Map::new()).await {
-            Ok(shot) => shot,
-            Err(e) => ToolOutput::error(e.to_string()),
-        };
-        output.is_error = shot.is_error;
-        output.content.extend(shot.content);
-        output
     }
 }
 
