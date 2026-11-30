@@ -5,15 +5,22 @@
 //! object per line.
 //!
 //! `hc-test-app [--top RRGGBB] [--bottom RRGGBB] [--log PATH] [--dnd] [--app-id ID]
-//! [--app-id-later ID] [--bad-region]`
+//! [--app-id-later ID] [--bad-region] [--dmabuf NODE]`
 //!
 //! `--app-id` gives the window that Wayland app id (by default it sets none).
 //! `--app-id-later` changes its app id to that one a second after its window
 //! is shown (logging `app_id` as it does), as an app that names itself late does.
 //! `--bad-region` gives the window, before its first picture, an opaque region
 //! made of a -1x-1 rectangle, added and subtracted, as mpv does (#70).
+//! `--dmabuf` draws the window in GPU buffers made on the render node NODE
+//! and shared over linux-dmabuf, as GPU-accelerated apps do (see `dmabuf.rs`).
+//! It logs `{"event": "dmabuf", "advertised": false}` and exits with a failure
+//! if the screen doesn't offer linux-dmabuf; else, once it has drawn its first
+//! picture, `{"event": "dmabuf", "advertised": true, "modifier": M, "offered": [..]}`
+//! (the buffer's modifier, and the screen's for XRGB8888).
 #![forbid(unsafe_code)]
 
+mod dmabuf;
 mod dnd;
 mod keyboard;
 mod log;
@@ -34,6 +41,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_seat;
 use wayland_client::{Connection, QueueHandle};
 
+use crate::dmabuf::Dmabuf;
 use crate::dnd::Dnd;
 use crate::keyboard::Keyboard;
 use crate::log::Log;
@@ -61,6 +69,8 @@ pub struct App {
     pub pointer: Pointer,
     pub keyboard: Keyboard,
     pub dnd: Dnd,
+    /// With `--dmabuf`: the GPU buffers the window is drawn in.
+    pub dmabuf: Option<Dmabuf>,
 }
 
 impl App {
@@ -86,7 +96,22 @@ impl App {
     fn paint(&mut self, qh: &QueueHandle<App>) -> Result<(), Box<dyn Error>> {
         self.dirty = false;
         let (top, bottom) = self.colours;
-        self.window.paint(qh, top, bottom)?;
+        match &mut self.dmabuf {
+            Some(dmabuf) => {
+                let size = self.window.size().ok_or("the screen gave no size")?;
+                let modifier = dmabuf.paint(&self.window.surface, size, top, bottom, qh)?;
+                if !self.drawn {
+                    let offered = dmabuf.modifiers.clone();
+                    self.note(&json!({
+                        "event": "dmabuf",
+                        "advertised": true,
+                        "modifier": modifier,
+                        "offered": offered,
+                    }));
+                }
+            }
+            None => self.window.paint(qh, top, bottom)?,
+        }
         self.drawn = true;
         Ok(())
     }
@@ -100,6 +125,7 @@ struct Args {
     app_id: Option<String>,
     app_id_later: Option<String>,
     bad_region: bool,
+    dmabuf: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -130,7 +156,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         pointer: Pointer::default(),
         keyboard: Keyboard::default(),
         dnd: Dnd::new(args.dnd),
+        dmabuf: None,
     };
+    if let Some(node) = &args.dmabuf {
+        app.dmabuf = Dmabuf::bind(&globals, &qh, node)?;
+        if app.dmabuf.is_none() {
+            app.note(&json!({"event": "dmabuf", "advertised": false}));
+            return Err("the screen doesn't offer linux-dmabuf".into());
+        }
+    }
     // Optional: with no seat, the app just shows its colours. Like most apps,
     // it takes the keyboard and pointer before it opens its window.
     app.wl_seat = globals.bind(&qh, 5..=9, ()).ok();
@@ -179,6 +213,7 @@ fn parse_args() -> Result<Args, String> {
         app_id: None,
         app_id_later: None,
         bad_region: false,
+        dmabuf: None,
     };
     let mut given = env::args().skip(1);
     while let Some(flag) = given.next() {
@@ -199,6 +234,7 @@ fn parse_args() -> Result<Args, String> {
             "--log" => args.log = Some(PathBuf::from(value)),
             "--app-id" => args.app_id = Some(value),
             "--app-id-later" => args.app_id_later = Some(value),
+            "--dmabuf" => args.dmabuf = Some(PathBuf::from(value)),
             _ => return Err(format!("unknown argument {flag:?}")),
         }
     }

@@ -1,6 +1,7 @@
 //! hypr-computer-screen: one agent's screen.
 //!
-//! A headless Wayland compositor built on Smithay, rendering in software. The
+//! A headless Wayland compositor built on Smithay, rendering with the GPU
+//! when it can and in software when not (`backend.rs`). The
 //! agent's apps connect to the Wayland socket given as the first argument;
 //! the daemon reads the screen and drives its pointer and keyboard over stdin
 //! and stdout (see `screen::protocol`). There is no input device: the user's
@@ -11,9 +12,11 @@
 #![forbid(unsafe_code)]
 
 mod activation;
+mod backend;
 mod banner;
 mod capture;
 mod clipboard;
+mod dmabuf;
 mod handlers;
 mod keyboard;
 mod keymap;
