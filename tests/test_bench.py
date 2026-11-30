@@ -164,10 +164,7 @@ def test_teardown_closes_only_new_windows_and_never_signals_a_group_or_itself(tm
     old, new = app(), app()
     try:
         ws = lambda name: {"name": name, "type": "special" if name.startswith("special:") else "normal"}  # noqa: E731
-        windows = [{"pid": old, "workspace": ws("9")}, {"pid": 0, "workspace": ws("9")},
-                   {"pid": 1, "workspace": ws("special:hypr-computer")}, {"pid": os.getpid(), "workspace": ws("9")},
-                   {"pid": os.getpgrp(), "workspace": ws("9")}]
-        (tmp_path / "windows.json").write_text(json.dumps(windows))
+        (tmp_path / "windows.json").write_text(json.dumps([{"pid": old, "workspace": ws("9")}]))
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         (bin_dir / "hyprctl").write_text(FAKE_HYPRCTL.format(python=sys.executable,
@@ -178,7 +175,11 @@ def test_teardown_closes_only_new_windows_and_never_signals_a_group_or_itself(tm
         before = run("windows")
         assert before.returncode == 0
         (tmp_path / "before").write_text(before.stdout)
-        (tmp_path / "windows.json").write_text(json.dumps(windows + [{"pid": new, "workspace": ws("9")}]))
+        # Opened since prep: the agent's app, and windows no teardown may signal.
+        opened = [{"pid": old, "workspace": ws("9")}, {"pid": new, "workspace": ws("9")}, {"pid": 0, "workspace": ws("9")},
+                  {"pid": 1, "workspace": ws("special:hypr-computer")}, {"pid": os.getpid(), "workspace": ws("9")},
+                  {"pid": os.getpgrp(), "workspace": ws("9")}]
+        (tmp_path / "windows.json").write_text(json.dumps(opened))
         closed = run("close-windows", str(tmp_path / "before"), "9", "special:hypr-computer")
         assert closed.returncode == 0, closed.stderr
         assert not alive(new)  # the new window's process was ended
