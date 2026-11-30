@@ -96,7 +96,7 @@ impl State {
         loop_handle: LoopHandle<'static, State>,
         desktop: Option<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
-        let backend = Backend::pixman()?;
+        let backend = Backend::from_env()?;
 
         let output = Output::new(
             "hypr-computer".to_owned(),

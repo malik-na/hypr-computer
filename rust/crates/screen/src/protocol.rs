@@ -224,6 +224,34 @@ pub struct Status {
     /// How many windows were refused as password managers' or password
     /// prompts', and their apps ended.
     pub refused: u64,
+    /// What the screen renders with.
+    pub renderer: Renderer,
+}
+
+/// What a screen renders with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renderer {
+    /// OpenGL ES, on the GPU.
+    Gles,
+    /// Pixman, in software.
+    Pixman,
+}
+
+impl Renderer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Renderer::Gles => "gles",
+            Renderer::Pixman => "pixman",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "gles" => Some(Renderer::Gles),
+            "pixman" => Some(Renderer::Pixman),
+            _ => None,
+        }
+    }
 }
 
 /// The line that starts a reply.
@@ -253,11 +281,13 @@ impl Reply {
                 unread,
                 front,
                 refused,
+                renderer,
             }) => format!(
-                "status {windows} {commits} {} {} {} {refused}\n",
+                "status {windows} {commits} {} {} {} {refused} {}\n",
                 idle.as_millis(),
                 u8::from(*unread),
-                front.unwrap_or(0)
+                front.unwrap_or(0),
+                renderer.name()
             ),
             Reply::Done(commits) => format!("done {commits}\n"),
             Reply::Json(len) => format!("json {len}\n"),
@@ -271,7 +301,7 @@ impl Reply {
         match word {
             "png" => rest.parse().ok().map(Reply::Png),
             "status" => {
-                let [windows, commits, idle, unread, front, refused] = words(rest)?;
+                let [windows, commits, idle, unread, front, refused, renderer] = words(rest)?;
                 Some(Reply::Status(Status {
                     windows: windows.parse().ok()?,
                     commits: commits.parse().ok()?,
@@ -279,6 +309,7 @@ impl Reply {
                     unread: unread == "1",
                     front: Some(front.parse().ok()?).filter(|pid| *pid != 0),
                     refused: refused.parse().ok()?,
+                    renderer: Renderer::parse(renderer)?,
                 }))
             }
             "done" => rest.parse().ok().map(Reply::Done),
