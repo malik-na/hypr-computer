@@ -4,6 +4,7 @@
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{Bind, ExportMem, ImportAll, Renderer, Texture};
 use smithay::desktop::space::render_output;
 use smithay::desktop::{Space, Window};
@@ -38,6 +39,13 @@ impl State {
             Backend::Pixman { renderer, target } => {
                 render_into(renderer, target, output, space, damage)?
             }
+            Backend::Gles { gpus, node, target } => {
+                let mut multi = gpus
+                    .single_renderer(node)
+                    .map_err(|e| format!("can't render: {e}"))?;
+                let renderer: &mut GlesRenderer = multi.as_mut();
+                render_into(renderer, target, output, space, damage)?
+            }
         };
         if changed {
             self.frame += 1;
@@ -49,6 +57,13 @@ impl State {
     pub fn pixels(&mut self, format: Fourcc) -> Result<Vec<u8>, String> {
         match &mut self.backend {
             Backend::Pixman { renderer, target } => read_back(renderer, target, format),
+            Backend::Gles { gpus, node, target } => {
+                let mut multi = gpus
+                    .single_renderer(node)
+                    .map_err(|e| format!("can't read the screen: {e}"))?;
+                let renderer: &mut GlesRenderer = multi.as_mut();
+                read_back(renderer, target, format)
+            }
         }
     }
 }
@@ -84,7 +99,9 @@ where
     Ok(rendered.damage.is_some_and(|d| !d.is_empty()))
 }
 
-/// `target`'s pixels in `format`, top row first.
+/// `target`'s pixels in `format`, top row first. GLES marks every read-back
+/// flipped, but an offscreen target's rows come back top first, as pixman's
+/// do (the tests check both).
 fn read_back<R, T>(renderer: &mut R, target: &mut T, format: Fourcc) -> Result<Vec<u8>, String>
 where
     R: ExportMem + Bind<T>,
