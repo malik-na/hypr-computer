@@ -150,6 +150,11 @@ expect_invariant Notice           CloseOnEnd                   NoNoticeOutlivesI
 expect_invariant Notice           ForgetLateAnswer             NoNoticeOutlivesItsSession
 expect_liveness  Notice           WaitForever                  UserIsTold
 expect_invariant Notice           StopStopsAll                 StopOnlyItsOwn
+expect_pass      Profiles
+expect_invariant Profiles         TwoSessionsBothAcquire       OneBrowserPerProfile
+expect_invariant Profiles         ReleaseAtDisconnect          OneBrowserPerProfile
+expect_invariant Profiles         LockNotHeldByBrowser         NoBrowserOnDeletedProfile
+expect_invariant Profiles         DeleteInUse                  NoBrowserOnDeletedProfile
 
 heading "Summary"
 printf '%s' "$summary"
