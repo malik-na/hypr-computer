@@ -155,19 +155,28 @@ ln -sfn "$LIB/hypr-computer" "$BIN/hypr-computer"
 info "$BIN/hypr-computer (update, uninstall, check, watch, stop, resume, take, give, allow, profile, log, version)"
 case ":$PATH:" in *":$BIN:"*) ;; *) warn "$BIN is not on your PATH; add it to use the command" ;; esac
 
-FAILED=()
+FAILED=() STRANDED=()
 IFS=, read -r -a named <<<"$CLIENTS"
 for c in "${ALL_CLIENTS[@]}"; do
   if [[ ",$CLIENTS," == *",$c,"* ]]; then
     step "Registering with $c"
-    register "$c" || { warn "could not register with $c; add the snippet from $DOCS by hand"; FAILED+=("$c"); }
+    register "$c" && continue
+    warn "could not register with $c; it keeps the registration it had. Add the snippet from $DOCS by hand"
   else
-    repoint "$c" || { warn "could not point $c at this install; add the snippet from $DOCS by hand"; FAILED+=("$c"); }
+    repoint "$c" && continue
+    warn "could not point $c at this install; it keeps the registration it had. Add the snippet from $DOCS by hand"
   fi
+  FAILED+=("$c")
+  had_server "$c" && STRANDED+=("$c")
 done
 for c in "${named[@]}"; do
   case " ${ALL_CLIENTS[*]} " in *" $c "*) ;; *) warn "unknown client '$c'; see $DOCS"; FAILED+=("$c") ;; esac
 done
+# The cutover deletes the Python server: a client still registered to it
+# would be left pointing at nothing, so the whole cutover goes back.
+if [ "$PYTHON" = 1 ] && [ "${#STRANDED[@]}" -gt 0 ]; then
+  die "could not point ${STRANDED[*]} at the new version, and the Python version it uses can't be removed under it. Needs manual setup: ${STRANDED[*]} (see $DOCS)"
+fi
 
 # Claude Code plugin installs keep their own copy; bring it up to date too.
 if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer"; then
@@ -343,7 +352,7 @@ same_files() {
 # whether the socket was enabled. REMEMBERED is `new` when nothing of
 # hypr-computer's was there (a fresh install stays, for the user to fix).
 remember() {
-  local f d
+  local f d c
   mkdir -p "$TMP/before"
   KEPT=() MADE=() REMEMBERED=new
   for f in "${BINARIES[@]/#/$LIB/}" "$LIB/install.sh" "$UNITS/hypr-computer.socket" "$UNITS/hypr-computer.service"; do
@@ -360,6 +369,12 @@ remember() {
   LINK=none
   if [ -L "$BIN/hypr-computer" ]; then LINK="link:$(readlink "$BIN/hypr-computer")"
   elif [ -e "$BIN/hypr-computer" ]; then LINK=file; cp -p "$BIN/hypr-computer" "$TMP/before/command"; fi
+  # The clients, as registering them changes them.
+  for c in codex opencode gemini cursor; do
+    f=$(client_file "$c")
+    [ -f "$f" ] && cp -p "$f" "$TMP/before/client-$c"
+  done
+  read_claude
   ENABLED=0; systemctl --user is-enabled --quiet hypr-computer.socket 2>/dev/null && ENABLED=1
   RUNTIME=0; [ -e "$XDG_RUNTIME_DIR/hypr-computer" ] && RUNTIME=1
   [ "$PYTHON" = 1 ] && REMEMBERED=update
@@ -369,7 +384,7 @@ remember() {
 
 # Puts back what remember() kept, then v0.8's folder if it handed over.
 roll_back() {
-  local f d
+  local f d c
   step "Restoring the previous version"
   if [ "$ENABLED" = 0 ]; then
     systemctl --user disable --now hypr-computer.socket >/dev/null 2>&1 || true
@@ -391,6 +406,15 @@ roll_back() {
     file) cp -p "$TMP/before/command" "$BIN/hypr-computer" ;;
   esac
   for d in "${MADE[@]}"; do rm -rf "$d"; done
+  restore_claude
+  for c in codex opencode gemini cursor; do
+    f=$(client_file "$c")
+    if [ -f "$TMP/before/client-$c" ]; then
+      cmp -s "$TMP/before/client-$c" "$f" && continue
+      cp -p "$TMP/before/client-$c" "$f.hypr-computer-restore" && mv -f "$f.hypr-computer-restore" "$f" ||
+        warn "can't put back $f"
+    elif [ -f "$f" ]; then rm -f "$f"; fi
+  done
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   [ "$RUNTIME" = 0 ] && rm -rf "$XDG_RUNTIME_DIR/hypr-computer"
   [ -n "$FROM" ] && restore_python
@@ -492,15 +516,14 @@ has_agent() {
 }
 agent() { has_agent "$1" || return 127; "$@"; }
 
-# Registers the shim with client `$1`.
+# Registers the shim with client `$1`. A file client's file is written
+# through a temp file and a rename (`hypr-computer register`), so a failed
+# write leaves it as it was.
 register() {
   case "$1" in
     claude)
       has_agent claude || { warn "claude is not installed; skipped (install it, then re-run this command)"; return 0; }
-      # Re-adding is the one way the CLI offers to change a server, and it
-      # never connects to it (`mcp list` and `get` would start a session).
-      agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 || true
-      agent claude mcp add --scope user hypr-computer -- "$LIB/hypr-computer-shim" | sed 's/^/    /' ;;
+      point_claude ;;
     *) "$LIB/hypr-computer" register "$1" 2>&1 | sed 's/^/    /' ;;
   esac
 }
@@ -508,12 +531,62 @@ register() {
 # Points client `$1`'s hypr-computer server at the shim, if it has one.
 repoint() {
   case "$1" in
-    claude)
-      has_agent claude || return 0
-      agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 || return 0
-      agent claude mcp add --scope user hypr-computer -- "$LIB/hypr-computer-shim" >/dev/null ;;
+    claude) has_agent claude && [ "$CLAUDE_HAD" = 1 ] || return 0; point_claude ;;
     *) "$LIB/hypr-computer" register --registered "$1" 2>&1 | sed 's/^/    /' ;;
   esac
+}
+
+# Whether client `$1` had a hypr-computer server before this install.
+had_server() {
+  case "$1" in
+    claude) [ "$CLAUDE_HAD" = 1 ] ;;
+    *) [ -f "$TMP/before/client-$1" ] && has_entry "$TMP/before/client-$1" ;;
+  esac
+}
+
+# claude's hypr-computer server as it was (`claude mcp get`, before any
+# change): CLAUDE_HAD, its scope, command and arguments.
+read_claude() {
+  local out line scope
+  CLAUDE_HAD=0 CLAUDE_SCOPE=user CLAUDE_CMD="" CLAUDE_ARGS=() CLAUDE_CHANGED=0
+  has_agent claude || return 0
+  out=$(agent claude mcp get hypr-computer 2>/dev/null) || return 0
+  while IFS= read -r line; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in
+      Scope:*) scope=${line#Scope:}; read -r scope _ <<<"$scope"; scope=${scope,,}
+               case "$scope" in user|local|project) CLAUDE_SCOPE=$scope ;; esac ;;
+      Command:*) CLAUDE_CMD=${line#Command:}; CLAUDE_CMD=${CLAUDE_CMD# } ;;
+      Args:*) read -r -a CLAUDE_ARGS <<<"${line#Args:}" ;;
+    esac
+  done <<<"$out"
+  [ -n "$CLAUDE_CMD" ] && CLAUDE_HAD=1
+  return 0
+}
+
+# claude's CLI changes a server only by removing and adding it again. If the
+# add fails, the server it had is added back as it was.
+point_claude() {
+  local shim="$LIB/hypr-computer-shim"
+  if [ "$CLAUDE_HAD" = 1 ] && [ "$CLAUDE_SCOPE" = user ] && [ "$CLAUDE_CMD" = "$shim" ] && [ "${#CLAUDE_ARGS[@]}" = 0 ]; then
+    info "claude: already registered"; return 0
+  fi
+  CLAUDE_CHANGED=1
+  [ "$CLAUDE_HAD" = 1 ] && { agent claude mcp remove --scope "$CLAUDE_SCOPE" hypr-computer >/dev/null 2>&1 || true; }
+  if agent claude mcp add --scope user hypr-computer -- "$shim" 2>&1 | sed 's/^/    /'; then return 0; fi
+  restore_claude
+  return 1
+}
+
+# Puts claude's hypr-computer server back as read_claude() found it.
+restore_claude() {
+  [ "$CLAUDE_CHANGED" = 1 ] || return 0
+  agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 || true
+  if [ "$CLAUDE_HAD" = 1 ]; then
+    agent claude mcp add --scope "$CLAUDE_SCOPE" hypr-computer -- "$CLAUDE_CMD" "${CLAUDE_ARGS[@]}" >/dev/null 2>&1 ||
+      warn "can't put back claude's hypr-computer server ($CLAUDE_CMD ${CLAUDE_ARGS[*]})"
+  fi
+  CLAUDE_CHANGED=0
 }
 
 main "$@"
