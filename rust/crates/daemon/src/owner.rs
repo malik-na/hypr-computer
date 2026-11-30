@@ -5,12 +5,12 @@
 //! A connection holds a [`Ticket`] that ends its session when dropped, so a
 //! session ends however its connection ends: closed, broken, or a panic.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use adapters::profiles::ProfileStore;
+use adapters::profiles::{ProfileLock, ProfileStore};
 use domain::control::Reply;
 use domain::lifecycle::{Effect, Event, SessionState};
 use domain::limits::{Action, Refusal as LimitRefusal};
@@ -171,6 +171,7 @@ impl Owner {
             notifications: notifications.clone(),
             profiles: Profiles::new(),
             store,
+            locks: BTreeMap::new(),
         };
         let owner = tokio::spawn(async move {
             run(rx, state).await;
@@ -347,6 +348,9 @@ struct State {
     profiles: Profiles<SessionId>,
     /// The saved profiles on disk; `None` without a home to keep them in.
     store: Option<ProfileStore>,
+    /// The lock of each session's saved profile, from when it takes it until
+    /// its teardown is done.
+    locks: BTreeMap<SessionId, ProfileLock>,
 }
 
 /// Passes on what the notification service does, in order.

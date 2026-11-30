@@ -148,7 +148,11 @@ impl Screen for Pass {
     /// for as one.
     fn open_page(&self, mut page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
         Box::pin(async move {
-            page.profile = self.profile(page.profile).await.map_err(ScreenError)?;
+            (page.profile, page.lock) = match self.profile(page.profile).await {
+                Ok(Some((name, lock))) => (Some(name), Some(lock)),
+                Ok(None) => (None, None),
+                Err(why) => return Err(ScreenError(why)),
+            };
             if !self.ask(false).await {
                 self.abort().await;
                 return Err(self.refused());

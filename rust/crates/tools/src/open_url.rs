@@ -70,6 +70,7 @@ impl Tool for OpenUrl {
                 url: url.clone(),
                 private,
                 profile: profile(&args)?,
+                lock: None,
             };
             Ok(match screen.open_page(page).await {
                 Ok(page) if page.loaded => ToolOutput::text(format!(

@@ -3,16 +3,27 @@
 //! `open_url` fixes its profile, named or fresh, until its teardown is done,
 //! and no two sessions have the same one. Refusals name only the profile the
 //! agent asked for, never the others.
+//!
+//! The table is backed by each profile's OS lock: the session takes it with
+//! the profile, its browser inherits a copy, and the session drops its own
+//! once its teardown is done, when the browser is gone. A browser of a
+//! daemon that died still holds its copy, so the profile is in use until it
+//! exits.
 
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
+
+use adapters::profiles::{ProfileLock, StoreError};
 use domain::SessionId;
 use domain::profiles::{Choice, Effect, Event, ProfileName, Refusal};
 use tracing::info;
 
 use super::State;
 
-/// What the owner answers an `open_url`: the profile its browser starts on
-/// (`None`: fresh), or why the page can't open, in words for the agent.
-pub(super) type Browse = Result<Option<ProfileName>, String>;
+/// What the owner answers an `open_url`: the profile its browser starts on,
+/// with a copy of its lock for the browser (`None`: fresh), or why the page
+/// can't open, in words for the agent.
+pub(super) type Browse = Result<Option<(ProfileName, Arc<OwnedFd>)>, String>;
 
 impl State {
     pub(super) fn profile_connect(&mut self, id: SessionId) {
@@ -30,6 +41,7 @@ impl State {
         self.profile_ending(id);
         for effect in self.profiles.step(Event::TeardownDone(id)) {
             if let Effect::Release(_, name) = effect {
+                self.locks.remove(&id);
                 info!("{id}: profile {name} is free");
             }
         }
@@ -46,14 +58,36 @@ impl State {
             profile,
             on_disk,
         });
-        // Nothing else steps between taking the profile and having it.
+        // Taking the lock doesn't wait, so nothing else steps meanwhile.
         if let [Effect::Acquire(_, name)] = effects.as_slice() {
-            info!("{id}: takes profile {name}");
-            effects = self.profiles.step(Event::Acquired(id));
+            let locked = match &self.store {
+                Some(store) => store.lock(name),
+                None => Err(StoreError::Missing(name.clone())),
+            };
+            effects = match locked {
+                Ok(lock) => {
+                    info!("{id}: takes profile {name}");
+                    self.locks.insert(id, lock);
+                    self.profiles.step(Event::Acquired(id))
+                }
+                Err(e) => {
+                    info!("{id}: can't take profile {name}: {e}");
+                    self.profiles.step(Event::Busy(id))
+                }
+            };
         }
         match effects.into_iter().next() {
             Some(Effect::Browse(_, Choice::Fresh)) => Ok(None),
-            Some(Effect::Browse(_, Choice::Named(name))) => Ok(Some(name)),
+            Some(Effect::Browse(_, Choice::Named(name))) => {
+                let lock = self
+                    .locks
+                    .get(&id)
+                    .map(ProfileLock::share)
+                    .transpose()
+                    .map_err(|e| format!("Can't hand the browser profile {name}'s lock: {e}"))?
+                    .ok_or_else(|| format!("Profile {name} isn't locked for your session."))?;
+                Ok(Some((name, Arc::new(lock))))
+            }
             Some(Effect::Refuse(_, refusal)) => Err(refused(&refusal)),
             _ => Err("Your session is ending, so it opens no more pages.".to_owned()),
         }
