@@ -27,6 +27,9 @@
 #[path = "../spec25/probe.rs"]
 pub mod probe;
 
+#[path = "../spec38/renderer.rs"]
+mod renderer;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -173,6 +176,7 @@ impl Env {
             .env("XDG_RUNTIME_DIR", self.runtime_dir())
             .env("LANG", "C.UTF-8")
             .env("RUST_BACKTRACE", "1");
+        renderer::apply(&mut cmd);
         cmd
     }
 }
@@ -181,19 +185,26 @@ impl Env {
 pub struct Daemon {
     child: Child,
     log: PathBuf,
+    /// What its real screens must say they render with (#38).
+    renderer: renderer::Check,
 }
 
 impl Daemon {
     pub fn start(env: &Env) -> Self {
         let log = env.path("daemon.log");
-        let child = env
-            .command(&bin("hypr-computer-daemon"))
+        let mut cmd = env.command(&bin("hypr-computer-daemon"));
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let mut daemon = Daemon { child, log };
+        let renderer = renderer::Check::of(&cmd);
+        let mut daemon = Daemon {
+            child,
+            log,
+            renderer,
+        };
         let ok = wait_until(TIMEOUT, || {
             daemon.log().contains("listening on") || !daemon.is_running()
         });
@@ -238,6 +249,7 @@ impl Drop for Daemon {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        self.renderer.verify(&self.log());
     }
 }
 

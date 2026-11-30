@@ -37,7 +37,7 @@ jobs:
         with:
           workspaces: rust
       # The screen links pixman and libxkbcommon.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpixman-1-dev libxkbcommon-dev
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpixman-1-dev libgbm-dev libxkbcommon-dev
       - run: cargo build --release --locked --bin hypr-computer --bin hypr-computer-daemon --bin hypr-computer-shim --bin hypr-computer-screen
       - id: stage
         run: |
