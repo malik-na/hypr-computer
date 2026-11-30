@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Fake Claude Code CLI, with state: its MCP servers live in
+# $HC_FAKE_STATE/claude/<name> (line 1 the scope, line 2 the command, then one
+# argument per line). Every call is in $HC_FAKE_STATE/claude.log.
+#   claude mcp add [--transport T] [--scope S] [--env K=V] NAME [--] CMD [ARGS...]
+#   claude mcp remove NAME [--scope S]
+#   claude mcp list | claude mcp get NAME
+#   claude plugin list          (no plugins)
+# Like the real one, `mcp add` refuses a name that exists, and `remove` one
+# that doesn't. Anything else is recorded in forbidden.log and fails.
+s=${HC_FAKE_STATE:?the install fakes need HC_FAKE_STATE}
+printf '%s\n' "$*" >> "$s/claude.log"
+d="$s/claude"; mkdir -p "$d"
+case "${1:-} ${2:-}" in
+  "mcp add")
+    shift 2; scope=local name="" cmd=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --) shift; [ -n "$name" ] || { name=$1; shift; }; cmd+=("$@"); break ;;
+        -s|--scope) scope=$2; shift ;;
+        --scope=*) scope=${1#*=} ;;
+        -t|--transport|-e|--env|-H|--header) shift ;;
+        --transport=*|--env=*|--header=*) ;;
+        -*) echo "error: unknown option '$1'" >&2; exit 1 ;;
+        *) if [ -z "$name" ]; then name=$1; else cmd+=("$@"); break; fi ;;
+      esac
+      shift
+    done
+    [ -n "$name" ] && [ ${#cmd[@]} -gt 0 ] || { echo "error: missing name or command" >&2; exit 1; }
+    [ -e "$d/$name" ] && { echo "MCP server $name already exists in $scope config" >&2; exit 1; }
+    { echo "$scope"; printf '%s\n' "${cmd[@]}"; } > "$d/$name"
+    echo "Added stdio MCP server $name with command: ${cmd[*]} to $scope config"; exit 0 ;;
+  "mcp remove")
+    shift 2; name=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -s|--scope) shift ;; -*) ;; *) name=$1 ;; esac; shift
+    done
+    [ -e "$d/$name" ] || { echo "No MCP server found with name: $name" >&2; exit 1; }
+    rm -f "$d/$name"; echo "Removed MCP server $name"; exit 0 ;;
+  "mcp list")
+    for f in "$d"/*; do
+      [ -e "$f" ] || continue
+      echo "$(basename "$f"): $(tail -n +2 "$f" | paste -sd' ' -) - ✓ Connected"
+    done
+    exit 0 ;;
+  "mcp get")
+    f="$d/${3:-}"
+    [ -e "$f" ] || { echo "No MCP server found with name: ${3:-}" >&2; exit 1; }
+    echo "${3}:"; echo "  Scope: $(head -1 "$f")"; echo "  Type: stdio"
+    echo "  Command: $(sed -n 2p "$f")"; echo "  Args: $(tail -n +3 "$f" | paste -sd' ' -)"; exit 0 ;;
+  "plugin list") exit 0 ;;
+  "--version "*) echo "2.1.0 (Claude Code)"; exit 0 ;;
+esac
+printf 'claude %s\n' "$*" >> "$s/forbidden.log"
+exit 1
