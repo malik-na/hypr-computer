@@ -267,7 +267,8 @@ world; publish v1.0.0 broken latest; install_v08
 head_before=$(git -C "$DIR" rev-parse HEAD); before=$(snap_all); no_uv
 rc=0; as_user hypr-computer update --no-system || rc=$?
 rolled_back_checks
-check "the checkout is at v0.8.0, unchanged" '[ "$(git -C "$DIR" rev-parse HEAD)" = "$head_before" ] && [ -z "$(git -C "$DIR" status --porcelain)" ]'
+# Tracked files only: profiles/ is untracked in v0.8.0, and snap_all above already checks every file.
+check "the checkout is at v0.8.0, unchanged" '[ "$(git -C "$DIR" rev-parse HEAD)" = "$head_before" ] && [ -z "$(git -C "$DIR" status --porcelain --untracked-files=no)" ]'
 
 echo "## cutover: v0.8.0 (download fallback, no git checkout) updates to v1.0.0"
 world; publish v1.0.0 latest; install_v08; as_tarball_install
