@@ -50,7 +50,7 @@ claude plugin install hypr-computer@hypr-computer
 hypr-computer update
 ```
 
-It runs the installer that came with your install, as `bash install.sh --update`, and installs the newest tagged release. Then restart your agents: each keeps the daemon and shim it started with. If the new version fails its self-check, everything it changed is put back as it was, and the command fails.
+It runs the installer that came with your install, as `bash install.sh --update`, and installs the newest tagged release. Then restart your agents: each keeps the daemon and shim it started with. If the new version fails its self-check, or the update stops partway (a failed copy, Ctrl-C, the terminal closed), everything it changed is put back as it was, and the command fails. An interrupted first install leaves nothing behind.
 
 - **Already current.** If the release's files are identical to the installed ones, nothing changes.
 - **Your agents' settings are kept.** `update` registers no new agents. It points the agents that already have a `hypr-computer` entry at the shim, and leaves other servers and the entry's own settings, such as `env`, as they are.
