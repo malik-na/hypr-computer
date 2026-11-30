@@ -10,6 +10,7 @@ pub mod lifecycle;
 pub mod limits;
 pub mod notice;
 pub mod paths;
+pub mod profiles;
 pub mod session;
 pub mod stop;
 pub mod takeover;

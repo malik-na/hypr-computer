@@ -156,6 +156,12 @@ expect_invariant Limits           ExpiredLimitStillApplies     RefusedOnlyIfForb
 expect_invariant Limits           LimitsReadAtConnect          CallsKeepToLimits
 expect_invariant Limits           CheckOnlyRequestedUrl        OnlyListedSitesReached
 
+expect_pass      Profiles
+expect_invariant Profiles         TwoSessionsBothAcquire       OneBrowserPerProfile
+expect_invariant Profiles         ReleaseAtDisconnect          OneBrowserPerProfile
+expect_invariant Profiles         LockNotHeldByBrowser         NoBrowserOnDeletedProfile
+expect_invariant Profiles         DeleteInUse                  NoBrowserOnDeletedProfile
+
 heading "Summary"
 printf '%s' "$summary"
 if [ "$failures" -gt 0 ]; then
