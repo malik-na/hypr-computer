@@ -36,13 +36,14 @@ impl Tool for OpenUrl {
         });
         ToolSpec {
             name: "open_url",
-            description: "Open a web page in the browser on your screen. Returns once the page \
-                          has loaded and is in front, so your next screenshot shows it. The \
-                          browser starts the first time, with a fresh profile of your session's \
-                          own: cookies last until your session ends. With `profile`, it starts \
-                          on a profile the user saved instead, and what you sign in to is kept \
-                          there. With `private`, the page opens in a private window, which has \
-                          none of them.",
+            description: "Open a web page in the browser on your screen. Returns once the page has \
+                          loaded and is in front. With `screenshot: true`, the result also has a \
+                          screenshot of the page, so you see it without another call. The browser \
+                          starts the first time, with a fresh profile of your session's own: \
+                          cookies last until your session ends. With `profile`, it starts on a \
+                          profile the user saved instead, and what you sign in to is kept there. \
+                          With `private`, the page opens in a private window, which has none of \
+                          them.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }

@@ -49,10 +49,14 @@ impl Tool for Batch {
         });
         ToolSpec {
             name: "batch",
-            description: "Do several actions on your screen in one call, in order: click, \
-                          move, type, key, scroll or drag, each with its tool's own arguments. \
-                          Stops at the first that fails and says which. Use it for steps whose \
-                          outcome you can predict, such as filling in a form.",
+            description: "Do several actions on your screen in one call, in order: click, move, \
+                          type, key, scroll or drag, each step with its tool's own arguments. Use \
+                          it whenever you know the next steps without looking in between: filling \
+                          in a form (click a field, type, Tab, type, Return), typing then pressing \
+                          a key, or going through a menu. One batch takes one turn instead of one \
+                          per step. Stops at the first step that fails and says which. With \
+                          `screenshot: true`, it ends with a screenshot of your screen after the \
+                          last step, so one call does the steps and shows you the result.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }

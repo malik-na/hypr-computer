@@ -21,8 +21,11 @@ impl Tool for Move {
         });
         ToolSpec {
             name: "move",
-            description: "Move the pointer to (x, y) on your screen without clicking, e.g. \
-                          to hover over something.",
+            description: "Move the pointer to (x, y) on your screen without clicking, e.g. to \
+                          hover over something. With `screenshot: true`, the result also has a \
+                          screenshot taken after it, so you see the result without another call. \
+                          For several actions in a row, such as filling in a form, use `batch`: \
+                          one call for all of them.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }
