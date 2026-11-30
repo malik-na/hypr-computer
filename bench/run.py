@@ -358,7 +358,10 @@ def run_tasks(args, rust: bool, without: list[str], prep: str, teardown: str, sy
                         stats |= server_time(args.host, record_dir) if record_dir else {"server_ms": None}
                     ok = remote(args.host, task.check).returncode == 0
             finally:
-                remote(args.host, teardown)
+                down = remote(args.host, teardown)
+                if down.returncode != 0:
+                    raise SystemExit(f"teardown failed for {task.id}, so the next task would start among its "
+                                     f"windows:\n{down.stderr}")
             row = {"task": task.id, "rep": rep + 1, "success": ok, "label": args.label, "target": args.target,
                    "without": without, "prompt": "neutral" if rust else args.prompt, **stats}
             rows.append(row)
