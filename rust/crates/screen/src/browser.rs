@@ -30,19 +30,11 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use domain::limits::BROWSER;
+use domain::limits::{BROWSER, CHROMIUM_PROGRAMS as NAMES};
 
 use crate::devtools::{CLOSED, DevTools, Event};
 use crate::process::ScreenChild;
 
-/// The names a Chromium-family browser goes by, looked for on `PATH` when
-/// the daemon isn't told which browser to start.
-const NAMES: &[&str] = &[
-    "chromium",
-    "chromium-browser",
-    "google-chrome-stable",
-    "google-chrome",
-];
 /// Where the user's own files and settings are, which the browser's home
 /// stands in for.
 const USERS_DIRS: &[&str] = &[
