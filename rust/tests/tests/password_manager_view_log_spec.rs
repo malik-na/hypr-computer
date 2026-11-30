@@ -126,7 +126,7 @@ fn the_live_view_and_saved_screenshots_never_show_a_password_manager() {
                 desk.report(&daemon)
             );
         }
-        if *views % 4 == 0 {
+        if views.is_multiple_of(4) {
             let shot: Image = agent.screenshot();
             *shots += 1;
             let seen = secret_pixels(shot.width, shot.height, |x, y| shot.pixel(x, y));
