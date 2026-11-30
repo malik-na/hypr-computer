@@ -170,19 +170,15 @@ fn edit(client: Client, file: &Path, shim: &str) -> Result<String, String> {
                 doc.entry("$schema")
                     .or_insert_with(|| json!("https://opencode.ai/config.json"));
                 let mcp = object(doc.entry("mcp").or_insert_with(|| json!({})))?;
-                // v0.8 put it under mcp.servers; opencode reads mcp.<name>.
-                let old = mcp
-                    .get_mut("servers")
-                    .and_then(Value::as_object_mut)
-                    .and_then(|servers| servers.remove(NAME));
-                if mcp
-                    .get("servers")
-                    .and_then(Value::as_object)
-                    .is_some_and(Map::is_empty)
-                {
-                    mcp.remove("servers");
-                }
-                let entry = mcp.entry(NAME).or_insert(old.unwrap_or_else(|| json!({})));
+                // opencode reads mcp.servers.<name>; a server its older
+                // releases read at mcp.<name> is changed where it is.
+                let entry = if mcp.contains_key(NAME) {
+                    mcp.entry(NAME).or_insert_with(|| json!({}))
+                } else {
+                    object(mcp.entry("servers").or_insert_with(|| json!({})))?
+                        .entry(NAME)
+                        .or_insert_with(|| json!({}))
+                };
                 let entry = object(entry)?;
                 entry.insert("type".to_owned(), json!("local"));
                 entry.insert("command".to_owned(), json!([shim]));
