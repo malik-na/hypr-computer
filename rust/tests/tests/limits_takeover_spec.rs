@@ -48,7 +48,11 @@ fn during_a_take_over_the_users_input_reaches_an_app_the_limits_keep_from_agents
         let mut w = World::new();
         let agent = w.agent("limited-agent");
         let out = w.hypr_computer(limit);
-        assert!(out.status.success(), "`hypr-computer {}` failed", limit.join(" "));
+        assert!(
+            out.status.success(),
+            "`hypr-computer {}` failed",
+            limit.join(" ")
+        );
 
         w.take_over(&agent, 640.0, 400.0);
         let probe = agent.probe();
@@ -80,7 +84,11 @@ fn the_agents_call_waits_during_a_take_over_and_the_limits_apply_after_give() {
         let mut w = World::new();
         let mut agent = w.agent("limited-agent");
         let out = w.hypr_computer(limit);
-        assert!(out.status.success(), "`hypr-computer {}` failed", limit.join(" "));
+        assert!(
+            out.status.success(),
+            "`hypr-computer {}` failed",
+            limit.join(" ")
+        );
         let what = format!("under `{}`, the agent's click", limit.join(" "));
         let reply = agent.call("click", json!({"x": 100, "y": 100}));
         assert_refused(&reply, word, &format!("{what} before the take-over"));
@@ -92,7 +100,11 @@ fn the_agents_call_waits_during_a_take_over_and_the_limits_apply_after_give() {
 
         w.user_gives();
         let reply = agent.finish(id, TIMEOUT);
-        assert_refused(&reply, word, &format!("{what} that waited, after the hand-back"));
+        assert_refused(
+            &reply,
+            word,
+            &format!("{what} that waited, after the hand-back"),
+        );
         let got = agent.probe().settle(mark);
         assert!(
             presses(&got).is_empty(),
