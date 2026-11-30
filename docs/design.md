@@ -27,6 +27,18 @@ hypr-computer is being rewritten in Rust with a new architecture. The Python ser
 - A stop and a notification per agent, plus stop-all.
 - Every action is logged. Screenshots in the log are opt-in.
 
+### No network
+
+The daemon and its screens are cut off from the network, apart from the website proxy (#139). This is enforced in the code, not by the OS.
+
+- **The proxy is the one way out.** The daemon's only inet sockets are the proxy's: its listener on 127.0.0.1, the connections accepted on it, and the name lookups and connections for the sites a browser asks for and the limits allow. All of them are made in `crates/daemon/src/proxy.rs`. Nothing else in the daemon listens, looks up a name or connects anywhere.
+- **A screen holds no inet socket.** It talks to the daemon, the user's desktop and its apps over path sockets and pipes, and drives the browser over its DevTools pipe.
+- **`open_url` fetches nothing itself.** The browser fetches the page, through the proxy.
+- **The bus is local only.** A `DBUS_SESSION_BUS_ADDRESS` with any transport but `unix:` (`tcp:`, `nonce-tcp:`, ...) isn't connected to. The daemon logs why, and the notice falls back as it does with no notification service.
+- **It holds however the daemon is started**, by the socket unit, by hand or by the tests, because it lives in the binary.
+- **Not walled off:** the proxy reaches every site the limits allow, and with no limits, every site. The agent's apps (the browser, `launch_app` programs and whatever they start) keep the network, as the user's own programs have it; only the browser goes through the proxy.
+- **No OS wall yet.** There is no network namespace, seccomp or systemd address filter, so a dependency that opened a socket on its own wouldn't be stopped; `no_network_spec` would catch it. Moving the proxy to a process of its own and walling off the daemon is later hardening.
+
 ### Limits
 
 `hypr-computer allow` sets the limits every agent works within (`domain::limits`, specs/Limits.tla). Each `allow` replaces the limits before it; `--for 30m` ends them after that long, and then nothing is limited; `--off` ends them at once; `--list` shows them.

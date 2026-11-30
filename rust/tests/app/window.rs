@@ -55,6 +55,11 @@ impl Window {
         self.xdg = Some((xdg, toplevel));
     }
 
+    /// The size the screen asked for, once it did.
+    pub fn size(&self) -> Option<(i32, i32)> {
+        self.size
+    }
+
     /// Gives the open window app id `id`.
     pub fn set_app_id(&self, id: String) {
         if let Some((_, toplevel)) = &self.xdg {
