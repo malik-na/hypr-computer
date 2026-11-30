@@ -5,11 +5,13 @@
 //! object per line.
 //!
 //! `hc-test-app [--top RRGGBB] [--bottom RRGGBB] [--log PATH] [--dnd] [--app-id ID]
-//! [--app-id-later ID]`
+//! [--app-id-later ID] [--bad-region]`
 //!
 //! `--app-id` gives the window that Wayland app id (by default it sets none).
 //! `--app-id-later` changes its app id to that one a second after its window
 //! is shown (logging `app_id` as it does), as an app that names itself late does.
+//! `--bad-region` gives the window, before its first picture, an opaque region
+//! made of a -1x-1 rectangle, added and subtracted, as mpv does (#70).
 #![forbid(unsafe_code)]
 
 mod dnd;
@@ -97,6 +99,7 @@ struct Args {
     dnd: bool,
     app_id: Option<String>,
     app_id_later: Option<String>,
+    bad_region: bool,
 }
 
 fn main() -> ExitCode {
@@ -138,6 +141,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     while !app.window.configured() {
         queue.blocking_dispatch(&mut app)?;
     }
+    if args.bad_region {
+        app.window.bad_region(&qh);
+    }
     app.paint(&qh)?;
     // Once the screen answers this, it has the picture.
     queue.roundtrip(&mut app)?;
@@ -172,11 +178,16 @@ fn parse_args() -> Result<Args, String> {
         dnd: false,
         app_id: None,
         app_id_later: None,
+        bad_region: false,
     };
     let mut given = env::args().skip(1);
     while let Some(flag) = given.next() {
         if flag == "--dnd" {
             args.dnd = true;
+            continue;
+        }
+        if flag == "--bad-region" {
+            args.bad_region = true;
             continue;
         }
         let value = given
