@@ -4,7 +4,8 @@
 //! `HYPR_COMPUTER_RENDERER` picks the renderer when the screen starts:
 //! `pixman` renders in software; `gles` with OpenGL ES on the render node,
 //! and the screen doesn't start if it can't; `auto` (or unset, or empty)
-//! with GLES if it can, else in software. The render node is
+//! with GLES if it can (it sets up and renders and reads back a test
+//! frame), else in software. The render node is
 //! `HYPR_COMPUTER_RENDER_NODE`, or else the first `/dev/dri/renderD*` by
 //! name. Before it is ready, the screen says on stderr which renderer it
 //! uses, and if that is pixman, why.
@@ -18,13 +19,13 @@ use screen::protocol::Renderer;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::drm::{DrmDeviceFd, DrmNode};
-use smithay::backend::renderer::Offscreen;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::multigpu::GpuManager;
 use smithay::backend::renderer::multigpu::gbm::GbmGlesBackend;
 use smithay::backend::renderer::pixman::PixmanRenderer;
+use smithay::backend::renderer::{Bind, ExportMem, Frame, Offscreen, Renderer};
 use smithay::reexports::pixman;
-use smithay::utils::DeviceFd;
+use smithay::utils::{DeviceFd, Rectangle, Transform};
 
 use crate::state::{HEIGHT, WIDTH};
 
@@ -113,6 +114,7 @@ impl Backend {
         let target = {
             let mut multi = gpus.single_renderer(&node)?;
             let renderer: &mut GlesRenderer = multi.as_mut();
+            probe(renderer)?;
             renderer.create_buffer(Fourcc::Abgr8888, (WIDTH, HEIGHT).into())?
         };
         Ok(Backend::Gles { gpus, node, target })
@@ -125,6 +127,38 @@ impl Backend {
             Backend::Gles { .. } => Renderer::Gles,
         }
     }
+}
+
+/// Renders a tiny red frame and reads it back as the live view does
+/// (Argb8888): a node can set up GLES and still not render or read back.
+fn probe(renderer: &mut GlesRenderer) -> Result<(), Box<dyn Error>> {
+    let size = (4, 4);
+    let mut buffer: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size.into())?;
+    let mut framebuffer = renderer.bind(&mut buffer)?;
+    let mut frame = renderer.render(&mut framebuffer, size.into(), Transform::Normal)?;
+    frame.clear(
+        [1.0, 0.0, 0.0, 1.0].into(),
+        &[Rectangle::from_size(size.into())],
+    )?;
+    let sync = frame.finish()?;
+    renderer.wait(&sync)?;
+    let mapping = renderer.copy_framebuffer(
+        &framebuffer,
+        Rectangle::from_size(size.into()),
+        Fourcc::Argb8888,
+    )?;
+    let pixels = renderer.map_texture(&mapping)?;
+    // Argb8888 is B, G, R, A in memory.
+    if pixels.len() != 4 * 4 * 4
+        || pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| *px != [0, 0, 0xff, 0xff])
+    {
+        return Err("a test frame read back wrong".into());
+    }
+    Ok(())
 }
 
 fn report_gles(node: &Path) {
