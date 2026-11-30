@@ -11,6 +11,10 @@
 # registered, and the Python install is left alone. Run it again to update; a
 # running daemon keeps the old binaries until it stops.
 #
+# For an agent to use it, load ~/.local/lib/hypr-computer/mcp.json by hand, e.g.
+# `claude --mcp-config ~/.local/lib/hypr-computer/mcp.json`: its server,
+# hypr-computer-rust, is the installed shim.
+#
 # The daemon takes WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE (for live
 # views) from the systemd user manager's environment, which Hyprland fills
 # when it starts (unless HYPRLAND_NO_SD_VARS is set), as uwsm does. The
@@ -116,6 +120,14 @@ ExecStart=%h/.local/lib/hypr-computer/hypr-computer-daemon
 Restart=on-failure
 '
 
+# Its argument as a JSON string.
+json_string() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
 install() {
   [ -n "$from" ] || download
   [ -d "$from" ] || die "$from is not a directory"
@@ -132,6 +144,16 @@ install() {
     if put_binary "$from/$bin" "$LIB/$bin"; then updated=$((updated | had)); fi
   done
   say "Installed the binaries in $LIB"
+  put "$LIB/mcp.json" 0644 "{
+  \"mcpServers\": {
+    \"hypr-computer-rust\": {
+      \"type\": \"stdio\",
+      \"command\": $(json_string "$LIB/hypr-computer-shim"),
+      \"args\": []
+    }
+  }
+}
+" || true
   put "$UNITS/hypr-computer.socket" 0644 "$SOCKET_UNIT" || true
   put "$UNITS/hypr-computer.service" 0644 "$SERVICE_UNIT" || true
 
@@ -146,6 +168,7 @@ install() {
       "so a daemon started now has no live view. Hyprland sets them when it starts (unless" \
       "HYPRLAND_NO_SD_VARS is set); otherwise run: systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE"
   fi
+  say "For an agent: claude --mcp-config $LIB/mcp.json (server hypr-computer-rust)"
   if [ "$updated" = 1 ]; then
     say "A daemon already running keeps the old binaries until it stops:" \
       "systemctl --user stop hypr-computer.service, and the next agent connection starts the new ones"
