@@ -2,9 +2,11 @@
 //! its socket is one agent session speaking MCP. See docs/design.md.
 #![forbid(unsafe_code)]
 
+mod config;
 mod control;
 mod limits;
 mod listen;
+mod log;
 mod mcp;
 mod owner;
 mod serve;
@@ -15,9 +17,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use adapters::SystemClock;
+use config::Settings;
 use domain::paths;
 use limits::LimitsFile;
 use listenfd::ListenFd;
+use log::ActionLog;
 use screen::ScreenProcesses;
 use tracing::{Level, info};
 use tracing_subscriber::filter::Targets;
@@ -33,9 +37,11 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    // rmcp's warnings quote requests and error replies, which hold what
+    // agents type and the URLs they open: the journal mustn't.
     let filter = Targets::new()
         .with_default(Level::INFO)
-        .with_target("rmcp", Level::WARN);
+        .with_target("rmcp", Level::ERROR);
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
@@ -48,6 +54,13 @@ fn main() -> ExitCode {
 
     let program = match screen_program() {
         Ok(program) => program,
+        Err(e) => {
+            eprintln!("hypr-computer-daemon: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let log = match action_log() {
+        Ok(log) => Arc::new(log),
         Err(e) => {
             eprintln!("hypr-computer-daemon: {e}");
             return ExitCode::FAILURE;
@@ -110,6 +123,7 @@ fn main() -> ExitCode {
         screens,
         stop,
         desktop,
+        log,
         notifications,
         limits,
     )) {
@@ -119,6 +133,25 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The action log, as the user's settings say. Every action is logged, so
+/// without one the daemon doesn't start.
+fn action_log() -> Result<ActionLog, String> {
+    let home = std::env::var_os("HOME");
+    let settings = paths::config_file(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        home.as_deref(),
+    )
+    .map(|file| Settings::read(&file))
+    .unwrap_or_default();
+    let state = paths::state_dir(
+        std::env::var_os("XDG_STATE_HOME").as_deref(),
+        home.as_deref(),
+    )
+    .ok_or("there is nowhere to keep the action log: neither HOME nor XDG_STATE_HOME is set")?;
+    ActionLog::open(state.clone(), &settings)
+        .map_err(|e| format!("can't make the action log in {}: {e}", state.display()))
 }
 
 /// The screen program: `$HYPR_COMPUTER_SCREEN` if set, otherwise
