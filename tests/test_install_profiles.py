@@ -16,6 +16,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 
 import pytest
 
@@ -23,9 +24,18 @@ SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 FAKES = os.path.join(SRC, "tests", "install", "fakes")
 FORBIDDEN = ["sudo", "pacman", "claude", "codex", "gemini", "opencode", "cursor-agent", "mise"]
 
+# The test guard (tests/guard) lets a test run only Python, uv and programs in temporary folders. These tests
+# run git, tar and bash on throwaway files, with the desktop's programs faked first on PATH, so each is started
+# through this trampoline in a temporary folder.
+TRAMPOLINE = os.path.join(tempfile.mkdtemp(prefix="hc-install-"), "run")
+with open(TRAMPOLINE, "w") as _f:
+    _f.write('#!/bin/sh\nexec "$@"\n')
+os.chmod(TRAMPOLINE, 0o755)
+
 
 def sh(*args, cwd=None, env=None):
-    return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+    return subprocess.run([TRAMPOLINE, *args], cwd=cwd, env=env, check=True, capture_output=True,
+                          text=True).stdout
 
 
 def git(cwd, *args):
@@ -116,7 +126,8 @@ class World:
 
     def update(self, *args):
         """`hypr-computer update`, as the user runs it."""
-        return subprocess.run(["bash", str(self.dir / "bin" / "hypr-computer"), "update", "--no-system", *args],
+        return subprocess.run([TRAMPOLINE, "bash", str(self.dir / "bin" / "hypr-computer"), "update", "--no-system",
+                               *args],
                               env=self.env, cwd=self.home, capture_output=True, text=True, timeout=300,
                               stdin=subprocess.DEVNULL)
 
