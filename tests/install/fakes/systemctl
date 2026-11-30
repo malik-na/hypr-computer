@@ -21,6 +21,9 @@
 #   WORD, if given: `check` for the self-check) removes the file and sends
 #   SIGNAL to its own process group (as a terminal's Ctrl-C does), then dies
 #   of it.
+#   Just before, it notes the inode of each file in ~/.local/lib/hypr-computer
+#   in $HC_FAKE_STATE/interrupt-inodes ("INODE NAME" lines), so a test can
+#   tell a file put back by replacing it from one written over in place.
 s=${HC_FAKE_STATE:?the install fakes need HC_FAKE_STATE}
 printf '%s\n' "$*" >> "$s/systemctl.log"
 d="$s/systemd"; mkdir -p "$d/enabled" "$d/active"
@@ -40,6 +43,9 @@ if [ -e "$s/systemctl-interrupt" ]; then
   parent=$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null || true)
   if [ "$iverb" = "$verb" ] && { [ -z "${iword:-}" ] || [[ " $parent " == *" $iword "* ]]; }; then
     rm -f "$s/systemctl-interrupt"
+    for f in "$HOME/.local/lib/hypr-computer"/* "$HOME/.local/lib/hypr-computer"/.[!.]*; do
+      [ -f "$f" ] && printf '%s %s\n' "$(stat -c %i "$f")" "${f##*/}"
+    done > "$s/interrupt-inodes"
     printf 'interrupt %s at %s\n' "$isig" "$verb" >> "$s/interrupts.log"
     kill -s "$isig" 0
     # A signal bash ignores here (none by default) still ends this call.
