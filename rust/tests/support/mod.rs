@@ -358,8 +358,12 @@ pub struct Shim {
 
 impl Shim {
     pub fn start(env: &Env) -> Self {
-        let mut child = env
-            .command(&shim_bin())
+        Self::spawn(env.command(&shim_bin()))
+    }
+
+    /// Starts `cmd` as the shim, as an agent starts its MCP server.
+    pub fn spawn(mut cmd: Command) -> Self {
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -464,6 +468,10 @@ impl Shim {
         assert!(resp.get("error").is_none(), "initialize failed: {resp}");
         self.notify("notifications/initialized");
         resp["result"].clone()
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     pub fn kill(&mut self) {
