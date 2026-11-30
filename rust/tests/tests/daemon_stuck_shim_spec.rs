@@ -13,7 +13,9 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+use std::fs;
 use std::io::{BufWriter, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,12 +28,10 @@ use support::{Daemon, Env, TIMEOUT};
 /// How soon after SIGTERM the daemon must have exited.
 const EXIT_BOUND: Duration = Duration::from_secs(1);
 
-/// How many requests the stuck agent tries to send: far more answers than
-/// the pipes and the socket hold, so the daemon is sure to block on it.
-const REQUESTS: usize = 200_000;
-
-/// The writer is taken to be blocked once it has sent nothing for this long.
-const STALLED: Duration = Duration::from_secs(1);
+/// How many requests the stuck agent sends: `tools/list`, whose answers are
+/// over 3 KB each, so their answers (over 6 MB) are far more than the
+/// shim's stdout pipe and the daemon's socket hold.
+const REQUESTS: usize = 2000;
 
 /// A shim whose agent sends requests and never reads a byte of what comes
 /// back. Its stdout is a pipe nobody reads; its stdin is written by a thread
@@ -67,7 +67,7 @@ impl StuckShim {
             for id in 1..=REQUESTS {
                 let request =
                     json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}});
-                // Blocks once nothing reads; fails once the shim is gone.
+                // May block if the daemon stops reading; fails once the shim is gone.
                 if writeln!(stdin, "{request}")
                     .and_then(|()| stdin.flush())
                     .is_err()
@@ -80,35 +80,46 @@ impl StuckShim {
         StuckShim { child, sent }
     }
 
-    /// Waits until the agent's writes have stopped getting through: every
-    /// buffer between it and the daemon is full, and the daemon is blocked
-    /// writing answers to it. Returns how many requests got through.
+    /// What each of the shim's threads waits in, as the kernel names it.
+    fn waits(&self) -> Vec<String> {
+        let tasks = Path::new("/proc")
+            .join(self.child.id().to_string())
+            .join("task");
+        fs::read_dir(tasks)
+            .map(|dir| {
+                dir.filter_map(|t| fs::read_to_string(t.ok()?.path().join("wchan")).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Waits until the shim is blocked writing to its full stdout pipe, so it
+    /// no longer reads the daemon's socket, and every request has been sent:
+    /// the daemon has far more answers for it than the socket holds, and is
+    /// stuck writing them. Returns how many requests got through.
     fn wait_until_stuck(&self, daemon: &mut Daemon) -> usize {
         let end = Instant::now() + 3 * TIMEOUT;
-        let mut last = (self.sent.load(Ordering::SeqCst), Instant::now());
         loop {
-            thread::sleep(Duration::from_millis(50));
             assert!(
                 daemon.is_running(),
                 "the daemon died while the agent wasn't reading:\n{}",
                 daemon.log()
             );
             let sent = self.sent.load(Ordering::SeqCst);
-            assert!(
-                sent < REQUESTS,
-                "all {REQUESTS} requests got through with nobody reading the answers: the daemon \
-                 never blocked writing to the shim, so this test can't check what it is for"
-            );
-            if sent != last.0 {
-                last = (sent, Instant::now());
-            } else if sent > 0 && last.1.elapsed() >= STALLED {
+            let stuck = self.waits().iter().any(|w| w.contains("pipe_write"));
+            if stuck && sent == REQUESTS {
+                // Time for the daemon to fill the socket with what it has.
+                thread::sleep(Duration::from_millis(500));
                 return sent;
             }
             assert!(
                 Instant::now() < end,
-                "the agent's requests never stopped getting through ({sent} sent):\n{}",
+                "the shim never got stuck on its full stdout ({sent} of {REQUESTS} requests sent; \
+                 its threads wait in {:?}):\n{}",
+                self.waits(),
                 daemon.log()
             );
+            thread::sleep(Duration::from_millis(20));
         }
     }
 }
