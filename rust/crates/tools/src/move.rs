@@ -15,6 +15,7 @@ impl Tool for Move {
             "properties": {
                 "x": {"type": "integer", "description": "Pixels from the left of your screen."},
                 "y": {"type": "integer", "description": "Pixels from the top of your screen."},
+                "screenshot": args::screenshot_schema(),
             },
             "required": ["x", "y"],
         });
@@ -24,6 +25,10 @@ impl Tool for Move {
                           to hover over something.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    fn takes_screenshot(&self) -> bool {
+        true
     }
 
     fn call<'a>(

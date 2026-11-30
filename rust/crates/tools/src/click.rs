@@ -17,6 +17,7 @@ impl Tool for Click {
                 "y": {"type": "integer", "description": "Pixels from the top of your screen."},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Default left."},
                 "count": {"type": "integer", "minimum": 1, "maximum": 3, "description": "2 for a double click, 3 for a triple click. Default 1."},
+                "screenshot": args::screenshot_schema(),
             },
             "required": ["x", "y"],
         });
@@ -26,6 +27,10 @@ impl Tool for Click {
                           response, so your next screenshot shows it.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    fn takes_screenshot(&self) -> bool {
+        true
     }
 
     fn call<'a>(

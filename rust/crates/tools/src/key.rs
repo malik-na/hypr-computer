@@ -19,6 +19,7 @@ impl Tool for Key {
                                     of together: Return, Escape, Tab, BackSpace, Delete, Up, \
                                     Page_Down, F5, ctrl+l, ctrl+shift+t, alt+Left, super+Return.",
                 },
+                "screenshot": args::screenshot_schema(),
             },
             "required": ["keys"],
         });
@@ -27,6 +28,10 @@ impl Tool for Key {
             description: "Press a key or key combination in the app on your screen.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    fn takes_screenshot(&self) -> bool {
+        true
     }
 
     fn call<'a>(

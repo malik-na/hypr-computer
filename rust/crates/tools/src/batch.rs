@@ -77,15 +77,7 @@ impl Tool for Batch {
             for (n, step) in (1..).zip(&steps) {
                 check(guard, n, step).await?;
             }
-            let screenshot = match args.get("screenshot") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(b)) => *b,
-                Some(other) => {
-                    return Err(CallError::InvalidArguments(format!(
-                        "`screenshot` must be true or false, not {other}"
-                    )));
-                }
-            };
+            let screenshot = args::flag(&args, "screenshot")?;
             // The batch gives no input itself: its turn ends here, so that
             // each step takes one of its own.
             if let Some(why) = screen.end_call().await {
@@ -195,6 +187,11 @@ fn parse(step: &Value) -> Result<Step, String> {
             })?,
         None => return Err("`action` is required".to_owned()),
     };
+    if step.contains_key("screenshot") {
+        return Err("a step doesn't take `screenshot`: give the batch's own \
+                    `screenshot` to see the screen after the last step"
+            .to_owned());
+    }
     let mut args = step.clone();
     args.remove("action");
     Ok(Step { action, args })

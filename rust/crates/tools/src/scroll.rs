@@ -25,6 +25,7 @@ impl Tool for Scroll {
                 "y": {"type": "integer", "description": "Pixels from the top of your screen."},
                 "direction": {"type": "string", "enum": ["down", "up", "left", "right"], "description": "Default down."},
                 "amount": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Wheel notches. Default 3."},
+                "screenshot": args::screenshot_schema(),
             },
             "required": ["x", "y"],
         });
@@ -33,6 +34,10 @@ impl Tool for Scroll {
             description: "Scroll with the mouse wheel over (x, y) on your screen.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    fn takes_screenshot(&self) -> bool {
+        true
     }
 
     fn call<'a>(
