@@ -8,8 +8,8 @@
 
 mod allow;
 mod check;
-mod profile;
 mod installer;
+mod profile;
 mod register;
 
 use std::io::{self, BufRead, BufReader, Write};
@@ -72,7 +72,9 @@ fn main() -> ExitCode {
             println!("{}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        [word, rest @ ..] if word == "update" => return installer::run(installer::Job::Update, rest),
+        [word, rest @ ..] if word == "update" => {
+            return installer::run(installer::Job::Update, rest);
+        }
         [word, rest @ ..] if word == "uninstall" => {
             return installer::run(installer::Job::Uninstall, rest);
         }

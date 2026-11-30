@@ -239,28 +239,32 @@ fn edit(client: Client, file: &Path, shim: &str) -> Result<String, String> {
             json_file(
                 file,
                 |doc| {
-                doc.entry("$schema")
-                    .or_insert_with(|| json!("https://opencode.ai/config.json"));
-                let mcp = object(doc.entry("mcp").or_insert_with(|| json!({})))?;
-                // opencode reads mcp.servers.<name>; a server its older
-                // releases read at mcp.<name> is changed where it is.
-                let entry = if mcp.contains_key(NAME) {
-                    mcp.entry(NAME).or_insert_with(|| json!({}))
-                } else {
-                    object(mcp.entry("servers").or_insert_with(|| json!({})))?
-                        .entry(NAME)
-                        .or_insert_with(|| json!({}))
-                };
-                let entry = object(entry)?;
-                entry.insert("type".to_owned(), json!("local"));
-                entry.insert("command".to_owned(), json!([shim]));
-                entry.remove("args");
-                Ok(())
+                    doc.entry("$schema")
+                        .or_insert_with(|| json!("https://opencode.ai/config.json"));
+                    let mcp = object(doc.entry("mcp").or_insert_with(|| json!({})))?;
+                    // opencode reads mcp.servers.<name>; a server its older
+                    // releases read at mcp.<name> is changed where it is.
+                    let entry = if mcp.contains_key(NAME) {
+                        mcp.entry(NAME).or_insert_with(|| json!({}))
+                    } else {
+                        object(mcp.entry("servers").or_insert_with(|| json!({})))?
+                            .entry(NAME)
+                            .or_insert_with(|| json!({}))
+                    };
+                    let entry = object(entry)?;
+                    entry.insert("type".to_owned(), json!("local"));
+                    entry.insert("command".to_owned(), json!([shim]));
+                    entry.remove("args");
+                    Ok(())
                 },
                 &format!("registered {NAME}"),
             )
         }
-        Client::Gemini => json_file(file, |doc| server(doc, shim, None), &format!("registered {NAME}")),
+        Client::Gemini => json_file(
+            file,
+            |doc| server(doc, shim, None),
+            &format!("registered {NAME}"),
+        ),
         Client::Cursor => json_file(
             file,
             |doc| server(doc, shim, Some("stdio")),
@@ -402,11 +406,12 @@ fn codex_without(text: &str) -> Result<String, String> {
         .map_err(|e| format!("isn't valid TOML ({e})"))?;
     let ours = |line: &str| {
         let line = line.trim();
-        [format!("mcp_servers.{NAME}"), format!("mcp_servers.\"{NAME}\"")]
-            .iter()
-            .any(|key| {
-                line == format!("[{key}]") || line.starts_with(&format!("[{key}."))
-            })
+        [
+            format!("mcp_servers.{NAME}"),
+            format!("mcp_servers.\"{NAME}\""),
+        ]
+        .iter()
+        .any(|key| line == format!("[{key}]") || line.starts_with(&format!("[{key}.")))
     };
     let mut lines = Vec::new();
     let mut skipping = false;
@@ -441,7 +446,9 @@ fn codex_without(text: &str) -> Result<String, String> {
     let after: toml::Table = out
         .parse()
         .map_err(|_| "its layout is one this can't edit".to_owned())?;
-    if unmade(after.clone()) != unmade(doc) || after.get("mcp_servers").and_then(|s| s.get(NAME)).is_some() {
+    if unmade(after.clone()) != unmade(doc)
+        || after.get("mcp_servers").and_then(|s| s.get(NAME)).is_some()
+    {
         return Err("its layout is one this can't edit".to_owned());
     }
     Ok(out)
