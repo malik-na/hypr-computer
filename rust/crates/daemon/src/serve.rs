@@ -18,6 +18,7 @@ use tracing::{info, warn};
 use crate::control;
 use crate::limits::LimitsFile;
 use crate::listen::Listening;
+use crate::log::ActionLog;
 use crate::mcp::SessionServer;
 use crate::owner::{NOTICES_GRACE, Owner};
 
@@ -25,11 +26,12 @@ use crate::owner::{NOTICES_GRACE, Owner};
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// What the daemon is wired to: its clock, its adapters for the world, the
-/// user's limits and the socket of the browser's proxy.
+/// action log, the user's limits and the socket of the browser's proxy.
 pub struct Wiring {
     pub clock: Arc<dyn Clock>,
     pub screens: Arc<dyn Screens>,
     pub desktop: Arc<dyn Desktop>,
+    pub log: Arc<ActionLog>,
     pub notifications: Arc<dyn Notifications>,
     pub limits: Arc<LimitsFile>,
     pub proxy: std::net::TcpListener,
@@ -46,6 +48,7 @@ pub async fn run(
         clock,
         screens,
         desktop,
+        log,
         notifications,
         limits,
         proxy,
@@ -68,14 +71,16 @@ pub async fn run(
     let (owner, owner_task) = Owner::spawn(clock, screens, desktop, notifications, limits);
     let registry = Arc::new(Registry::builtin());
     let sessions = TaskTracker::new();
-    let commands = tokio::spawn(control::serve(control, owner.clone()));
+    let commands = tokio::spawn(control::serve(control, owner.clone(), log.clone()));
 
     loop {
         tokio::select! {
             () = stop.cancelled() => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    sessions.spawn(session(stream, owner.clone(), registry.clone(), stop.child_token()));
+                    let sweeping = log.clone();
+                    tokio::task::spawn_blocking(move || sweeping.sweep());
+                    sessions.spawn(session(stream, owner.clone(), registry.clone(), log.clone(), stop.child_token()));
                 }
                 Err(e) => {
                     // Usually out of file descriptors; don't spin.
@@ -157,13 +162,14 @@ async fn session(
     stream: UnixStream,
     owner: Owner,
     registry: Arc<Registry>,
+    log: Arc<ActionLog>,
     stop: CancellationToken,
 ) {
     let connection = stop.child_token();
     let Some(ticket) = owner.open(connection.clone()).await else {
         return;
     };
-    let server = SessionServer::new(Arc::new(ticket.gate()), registry);
+    let server = SessionServer::new(Arc::new(ticket.gate(&log)), registry);
     let reason = match server.serve_with_ct(stream, connection).await {
         Ok(running) => match running.waiting().await {
             Ok(QuitReason::Closed) => EndReason::Disconnected,
