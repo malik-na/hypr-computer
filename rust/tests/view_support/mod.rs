@@ -101,6 +101,7 @@ impl Desktop {
         cmd.env_clear()
             .envs(desktop_env(&self.env, &self.fake_bin))
             .env("RUST_BACKTRACE", "1");
+        crate::support::renderer::apply(&mut cmd);
         cmd
     }
 

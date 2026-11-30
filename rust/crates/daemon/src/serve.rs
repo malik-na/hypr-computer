@@ -40,7 +40,7 @@ pub struct Wiring {
     pub log: Arc<ActionLog>,
     pub notifications: Arc<dyn Notifications>,
     pub limits: Arc<LimitsFile>,
-    pub proxy: std::net::TcpListener,
+    pub proxy: crate::proxy::Listener,
     /// The saved browser profiles; `None` without a home to keep them in.
     pub profiles: Option<ProfileStore>,
 }
@@ -71,11 +71,7 @@ pub async fn run(
     } = listening;
     let listener = into_tokio(listener)?;
     let control = into_tokio(control)?;
-    let proxy = proxy
-        .set_nonblocking(true)
-        .and_then(|()| tokio::net::TcpListener::from_std(proxy))
-        .map_err(|e| format!("can't use the proxy's socket: {e}"))?;
-    let proxy = tokio::spawn(crate::proxy::serve(proxy, limits.clone()));
+    let proxy = crate::proxy::start(proxy, limits.clone())?;
 
     let (owner, owner_task) =
         Owner::spawn(clock, screens, desktop, notifications, limits, profiles);
