@@ -1,0 +1,4 @@
+# The Hyprland versions (major.minor) a release needs a passing live run on, one per line:
+# tests/live/gate.sh checks each. The v1.0 bar: both supported versions.
+0.56
+0.57
