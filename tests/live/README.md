@@ -66,3 +66,7 @@ Copy `summary` back the same way (`cat` it) before recording it.
 | `live_suite_limits.rs` | #31/#32: `allow --read-only` lets the agent only look; `allow <app>` lets it start and use only that app (and no browser); `allow --sites` keeps its browser to those sites, after a redirect too, and the server of an unlisted site is never reached; each refusal tells it to ask the user |
 | `live_suite_password_managers.rs` | #31: with no limits, a password manager is refused by its name, and one behind an innocent program name is never shown and is ended |
 | `live_suite_profiles.rs` | #33: a login (a cookie) made in a saved profile is there in the next session that names it, and not in a session that names none |
+| `live_suite_takeover.rs` | #30: a click into the agent's view on the test desktop takes over; its calls wait; Escape twice hands back and the waiting call says the user took over. The same with `hypr-computer take` and `give` |
+| `live_suite_notice.rs` | #29: the agent's notice names it, says where to watch it, has OK and Stop, and stays; Stop stops it until `resume`; when the agent ends its notice says it is done |
+| `live_suite_view.rs` | #27: the view opens labelled with the agent, on workspace 10, without moving the user's windows, workspace or focus, and closes when the agent ends |
+| `live_suite_agents.rs` | #24: an agent killed with `kill -9` leaves no app, screen or view behind, and the daemon serves the next; two agents at once each get a screen, and each app gets only its agent's typing |
