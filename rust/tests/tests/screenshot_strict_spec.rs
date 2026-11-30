@@ -3,16 +3,13 @@
 //! "no image" or as "image" by guessing (a diagnosis run saw
 //! `"screenshot": "true"` silently give no image). Written from the spec
 //! alone; spec178/ says what interface it assumes. The test that needs a
-//! browser passes with a SKIPPED note where none is installed (and fails on
-//! CI), as open_url_spec's do.
+//! browser is in screenshot_strict_open_url_spec.
 #![forbid(unsafe_code)]
 
 #[path = "../spec138/mod.rs"]
 mod spec138;
 #[path = "../spec178/mod.rs"]
 mod spec178;
-#[path = "../spec26/mod.rs"]
-mod spec26;
 
 use std::thread;
 use std::time::Duration;
@@ -157,31 +154,6 @@ fn a_bad_screenshot_is_one_invalid_record_and_no_screenshot_record() {
     assert_eq!(
         got, want,
         "one `invalid` record per call: no step ran, no screenshot was taken"
-    );
-}
-
-#[test]
-fn a_bad_screenshot_on_open_url_starts_no_browser() {
-    let mut a = spec26::Agent::start();
-    if !a.has_browser() {
-        return;
-    }
-    for bad in not_booleans() {
-        let reply = a.shim.call(
-            "open_url",
-            json!({"url": "http://127.0.0.1:9/", "screenshot": bad}),
-        );
-        assert!(reply.is_error(), "screenshot {bad}: {}", reply.raw);
-        assert!(
-            reply.text().contains("screenshot"),
-            "screenshot {bad}: {}",
-            reply.raw
-        );
-    }
-    assert!(
-        a.browser.launches().is_empty(),
-        "a call with a bad `screenshot` must not open anything: {:?}",
-        a.browser.launches()
     );
 }
 
