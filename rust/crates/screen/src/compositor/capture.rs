@@ -2,12 +2,15 @@
 //! encode them as a PNG.
 
 use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
-use smithay::backend::renderer::pixman::PixmanRenderer;
-use smithay::backend::renderer::{Bind, ExportMem};
+use smithay::backend::renderer::{Bind, ExportMem, ImportAll, Renderer, Texture};
 use smithay::desktop::space::render_output;
+use smithay::desktop::{Space, Window};
+use smithay::output::Output;
 use smithay::utils::Rectangle;
 
+use crate::backend::Backend;
 use crate::state::{HEIGHT, State, WIDTH};
 
 /// What shows where no app has drawn.
@@ -25,30 +28,18 @@ impl State {
     /// the renders that changed something in `self.frame`.
     pub fn render(&mut self) -> Result<(), String> {
         let State {
-            renderer,
-            target,
+            backend,
             output,
             space,
             damage,
             ..
         } = self;
-        let mut framebuffer = renderer
-            .bind(target)
-            .map_err(|e| format!("can't render: {e}"))?;
-        let rendered = render_output::<_, WaylandSurfaceRenderElement<PixmanRenderer>, _, _>(
-            output,
-            renderer,
-            &mut framebuffer,
-            1.0,
-            // The target is kept between renders, so only what changed is redrawn.
-            1,
-            [&*space],
-            &[],
-            damage,
-            BACKGROUND,
-        )
-        .map_err(|e| format!("can't render: {e:?}"))?;
-        if rendered.damage.is_some_and(|d| !d.is_empty()) {
+        let changed = match backend {
+            Backend::Pixman { renderer, target } => {
+                render_into(renderer, target, output, space, damage)?
+            }
+        };
+        if changed {
             self.frame += 1;
         }
         Ok(())
@@ -56,24 +47,62 @@ impl State {
 
     /// The last render's pixels, top row first, in `format`.
     pub fn pixels(&mut self, format: Fourcc) -> Result<Vec<u8>, String> {
-        let State {
-            renderer, target, ..
-        } = self;
-        let framebuffer = renderer
-            .bind(target)
-            .map_err(|e| format!("can't read the screen: {e}"))?;
-        let mapping = renderer
-            .copy_framebuffer(
-                &framebuffer,
-                Rectangle::from_size((WIDTH, HEIGHT).into()),
-                format,
-            )
-            .map_err(|e| format!("can't read the screen: {e}"))?;
-        renderer
-            .map_texture(&mapping)
-            .map(<[u8]>::to_vec)
-            .map_err(|e| format!("can't read the screen: {e}"))
+        match &mut self.backend {
+            Backend::Pixman { renderer, target } => read_back(renderer, target, format),
+        }
     }
+}
+
+/// Renders `space` into `target`; whether anything changed.
+fn render_into<R, T>(
+    renderer: &mut R,
+    target: &mut T,
+    output: &Output,
+    space: &Space<Window>,
+    damage: &mut OutputDamageTracker,
+) -> Result<bool, String>
+where
+    R: Renderer + ImportAll + Bind<T>,
+    R::TextureId: Clone + Texture + 'static,
+{
+    let mut framebuffer = renderer
+        .bind(target)
+        .map_err(|e| format!("can't render: {e}"))?;
+    let rendered = render_output::<_, WaylandSurfaceRenderElement<R>, _, _>(
+        output,
+        renderer,
+        &mut framebuffer,
+        1.0,
+        // The target is kept between renders, so only what changed is redrawn.
+        1,
+        [space],
+        &[],
+        damage,
+        BACKGROUND,
+    )
+    .map_err(|e| format!("can't render: {e:?}"))?;
+    Ok(rendered.damage.is_some_and(|d| !d.is_empty()))
+}
+
+/// `target`'s pixels in `format`, top row first.
+fn read_back<R, T>(renderer: &mut R, target: &mut T, format: Fourcc) -> Result<Vec<u8>, String>
+where
+    R: ExportMem + Bind<T>,
+{
+    let framebuffer = renderer
+        .bind(target)
+        .map_err(|e| format!("can't read the screen: {e}"))?;
+    let mapping = renderer
+        .copy_framebuffer(
+            &framebuffer,
+            Rectangle::from_size((WIDTH, HEIGHT).into()),
+            format,
+        )
+        .map_err(|e| format!("can't read the screen: {e}"))?;
+    renderer
+        .map_texture(&mapping)
+        .map(<[u8]>::to_vec)
+        .map_err(|e| format!("can't read the screen: {e}"))
 }
 
 /// Encodes a whole screen of RGBA pixels as an RGB PNG: the screen is opaque,

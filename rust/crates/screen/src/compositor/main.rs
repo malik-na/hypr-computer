@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod activation;
+mod backend;
 mod banner;
 mod capture;
 mod clipboard;
