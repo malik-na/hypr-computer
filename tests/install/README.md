@@ -371,6 +371,23 @@ It exits non-zero (SIGINT: 130, SIGTERM: 143, SIGHUP: 129 by convention; a
 failed copy: 1) and, for an update or the cutover, says the previous version
 was `restored`.
 
+Also (added after the verifier's review):
+
+- **The rollback puts each file back by replacing it** (a new file and a
+  rename, as installing one does), never by writing over the new version's
+  file in place: a file being run can't be, and a rollback cut short must
+  not leave one half written.
+- **The user's own `~/.local/bin/hypr-computer`** (a file, not a link):
+  the install's link replaces it, and a rollback puts the file back byte for
+  byte (no link, dangling or not), and still undoes every other step: the
+  dirs it made, the clients' registrations, the runtime dir, and its temp dir
+  (made with `mktemp`, so under `$TMPDIR` when set).
+- **A Ctrl-C while the cutover removes v0.8** (after the self-check and the
+  re-pointing) leaves one working version, never neither: v1.0 whole (its
+  binaries, the command, the socket, the clients on the shim) with only
+  v0.8's saved profiles left of v0.8, or v0.8 back as it was. The installer
+  says `restored` only in the second case.
+
 How the tests interrupt it, which the installer must allow:
 
 - **A failed copy.** `tests/install/fakes/diskfull` is put on `PATH` as `cp`
@@ -389,11 +406,14 @@ How the tests interrupt it, which the installer must allow:
   given, removes the trigger and sends `SIGNAL` to its process group, as the
   terminal does on Ctrl-C, then dies of it. `is-active ... check` is the
   self-check's (`hypr-computer check` asks `systemctl --user is-active
-  hypr-computer.socket`), so it lands after the new files are in place: the
+  hypr-computer.socket`), so it lands after the new files are in place
+  (the fake notes their inodes in `$HC_FAKE_STATE/interrupt-inodes` first): the
   installer must run the self-check as `~/.local/lib/hypr-computer/hypr-computer
   check` (layer 3), in the same process group (not a new session). A test also sends SIGINT to the
   group the moment anything under `~/.local/lib/hypr-computer` changes (in
-  the middle of the copies). Any of these may land at any point before the
+  the middle of the copies), the moment its link replaces
+  `~/.local/bin/hypr-computer`, and the moment the cutover's `<dir>.prev` is
+  gone. Any of these may land at any point before the
   install's end; the result must be the same.
 
 ### 170-3: re-pointing never loses a registration
