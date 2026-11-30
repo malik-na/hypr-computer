@@ -1,8 +1,17 @@
 //! #168: nothing an agent ran outlives its session, windowless programs
 //! included (#24, #25). A program the agent's screen started that never opens
-//! a window, and one that detaches into its own session as a daemon does, are
-//! gone within [`CLEANUP_BOUND`] of the session ending, however it ends: the
-//! daemon is sent SIGTERM, the agent disconnects, or the agent is killed.
+//! a window, one that detaches into a session of its own as a daemon does,
+//! one whose `launch_app` is still waiting for its window, and a browser that
+//! never opens a window or answers, are all gone soon after the session ends,
+//! however it ends: the daemon is sent SIGTERM, the agent disconnects, or the
+//! agent is killed.
+//!
+//! "Soon" is the bound the earlier tests set: a second ([`CLEANUP_BOUND`]:
+//! #24 for a killed agent's screen, #72 for the whole daemon on SIGTERM, a
+//! stuck session included), and for the agent's browser once its agent has
+//! gone, the five seconds `browser_lockdown_spec` gives a real one
+//! ([`BROWSER_BOUND`]). Each is counted from the moment the session's end is
+//! set off: SIGTERM sent, the agent's stdin closed, or the agent killed.
 //!
 //! The programs are found by a marker the test controls, never by a pid they
 //! report (an app may see itself under another pid, see #167): each script
@@ -17,6 +26,7 @@ mod support;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -26,9 +36,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use support::{Daemon, Env, TIMEOUT};
 
-/// How soon after the session ends every process it started must be gone:
-/// the bound #24 sets for a killed agent's screen, and #72's for SIGTERM.
+/// How soon after the session's end is set off every process it started must
+/// be gone: #24's bound for a killed agent's screen, and #72's for SIGTERM.
 const CLEANUP_BOUND: Duration = Duration::from_secs(1);
+
+/// The same for the agent's browser once its agent has disconnected or been
+/// killed: `browser_lockdown_spec`'s bound for a real browser.
+const BROWSER_BOUND: Duration = Duration::from_secs(5);
 
 /// How long `launch_app` may take to answer: a program that opens no window
 /// is waited for (about ten seconds) before the agent is told.
@@ -45,23 +59,32 @@ enum End {
     AgentKilled,
 }
 
-/// What the agent launches. Every script exports the marker first.
+/// What the agent starts. Every script exports the marker first.
 #[derive(Clone, Copy, Debug)]
 enum Program {
-    /// A program that runs on and never opens a window: `launch_app` answers
-    /// that no window opened, and the program is still running.
+    /// A program that runs on and never opens a window: `launch_app` has
+    /// answered that no window opened, and the program is still running.
     Sleeper,
-    /// A launcher that leaves a windowless helper in the background, and a
+    /// A launcher that leaves a windowless helper in the background and a
     /// fully detached daemon (double fork, `setsid`, stdio closed, `cd /`),
-    /// and exits at once.
+    /// and exits at once; `launch_app` has answered.
     Daemonizer,
+    /// The sleeper, with the session ending while `launch_app` is still
+    /// waiting for its window.
+    StillLaunching,
+    /// The agent's browser (`$HYPR_COMPUTER_BROWSER`), started by
+    /// `open_url`, which never opens a window or answers on its DevTools
+    /// pipe; the session ends while `open_url` waits for it.
+    Browser,
 }
 
 impl Program {
     fn script(self, mark: &str) -> String {
         let export = format!("export HC168_MARK='{mark}'");
         match self {
-            Program::Sleeper => format!("{export}; exec sleep 600"),
+            Program::Sleeper | Program::StillLaunching | Program::Browser => {
+                format!("{export}; exec sleep 600")
+            }
             Program::Daemonizer => format!(
                 "{export}; sleep 601 & \
                  (cd / && setsid sleep 602 </dev/null >/dev/null 2>&1 &); exit 0"
@@ -73,8 +96,16 @@ impl Program {
     /// first words of their command lines.
     fn running(self) -> &'static [&'static str] {
         match self {
-            Program::Sleeper => &["sleep 600"],
             Program::Daemonizer => &["sleep 601", "sleep 602"],
+            _ => &["sleep 600"],
+        }
+    }
+
+    /// How soon after the session's end is set off it must all be gone.
+    fn bound(self, end: End) -> Duration {
+        match (self, end) {
+            (Program::Browser, End::AgentDisconnects | End::AgentKilled) => BROWSER_BOUND,
+            _ => CLEANUP_BOUND,
         }
     }
 }
@@ -263,6 +294,14 @@ impl Agent {
         resp["result"].clone()
     }
 
+    /// Sends a tool call and doesn't wait for its answer.
+    fn call_without_waiting(&mut self, name: &str, arguments: Value) {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}));
+    }
+
     /// Closes the shim's stdin, as an agent that quits does, and waits for
     /// the shim to exit.
     fn disconnect(&mut self) {
@@ -299,27 +338,45 @@ fn describe(found: &[Found]) -> String {
 
 /// Launches `program` on the agent's screen, checks it is running (and has
 /// opened no window), ends the session as `end` says, and asserts that no
-/// process carrying the marker is left within [`CLEANUP_BOUND`].
+/// process carrying the marker is left within its bound ([`Program::bound`]).
 fn nothing_outlives_the_session(program: Program, end: End) {
     let mark = Mark::new(program, end);
     let env = Env::new();
-    let mut daemon = Daemon::start(&env);
+    let mut cmd = env.command(&support::daemon_bin());
+    if let Program::Browser = program {
+        let browser = env.path("browser.sh");
+        fs::write(
+            &browser,
+            format!("#!/bin/sh\n{}\n", program.script(&mark.0)),
+        )
+        .unwrap();
+        fs::set_permissions(&browser, fs::Permissions::from_mode(0o755)).unwrap();
+        cmd.env("HYPR_COMPUTER_BROWSER", &browser);
+    }
+    let mut daemon = Daemon::spawn(&env, cmd, "daemon.log");
     let mut agent = Agent::ready(&env);
 
-    let result = agent.call(
-        "launch_app",
-        json!({"app": "sh", "args": ["-c", program.script(&mark.0)]}),
-        LAUNCH_ANSWER,
-    );
-    assert_ne!(
-        result["isError"],
-        json!(true),
-        "launch_app of a windowless {program:?} failed: {result}"
-    );
-    assert!(
-        !result.to_string().contains("window is on your screen"),
-        "{program:?} opens no window, but launch_app says it did: {result}"
-    );
+    let launch = json!({"app": "sh", "args": ["-c", program.script(&mark.0)]});
+    match program {
+        Program::Sleeper | Program::Daemonizer => {
+            let result = agent.call("launch_app", launch, LAUNCH_ANSWER);
+            assert_ne!(
+                result["isError"],
+                json!(true),
+                "launch_app of a windowless {program:?} failed: {result}"
+            );
+            assert!(
+                !result.to_string().contains("window is on your screen"),
+                "{program:?} opens no window, but launch_app says it did: {result}"
+            );
+        }
+        // Not answered before the session ends: the call is still waiting
+        // for a window (or a browser) that never comes.
+        Program::StillLaunching => agent.call_without_waiting("launch_app", launch),
+        Program::Browser => {
+            agent.call_without_waiting("open_url", json!({"url": "http://127.0.0.1:9/"}));
+        }
+    }
 
     // Everything it starts is running before the session ends.
     let deadline = Instant::now() + TIMEOUT;
@@ -358,16 +415,17 @@ fn nothing_outlives_the_session(program: Program, end: End) {
         End::AgentKilled => agent.kill_9(),
     }
 
+    let bound = program.bound(end);
     let mut left = marked(&mark.0);
-    while !left.is_empty() && ended.elapsed() < CLEANUP_BOUND {
+    while !left.is_empty() && ended.elapsed() < bound {
         thread::sleep(Duration::from_millis(10));
         left = marked(&mark.0);
     }
     let after = ended.elapsed();
     assert!(
         left.is_empty(),
-        "{after:?} after the session ended ({end:?}), {program:?} left these running, \
-         which it started on the agent's screen:\n{}\ndaemon log:\n{}",
+        "{after:?} after the session's end was set off ({end:?}; the bound is {bound:?}), \
+         {program:?} left these running, which the agent started on its screen:\n{}\ndaemon log:\n{}",
         describe(&left),
         daemon.log()
     );
@@ -379,18 +437,8 @@ fn a_windowless_program_ends_when_the_daemon_is_sent_sigterm() {
 }
 
 #[test]
-fn a_program_that_daemonizes_ends_when_the_daemon_is_sent_sigterm() {
-    nothing_outlives_the_session(Program::Daemonizer, End::DaemonSigterm);
-}
-
-#[test]
 fn a_windowless_program_ends_when_the_agent_disconnects() {
     nothing_outlives_the_session(Program::Sleeper, End::AgentDisconnects);
-}
-
-#[test]
-fn a_program_that_daemonizes_ends_when_the_agent_disconnects() {
-    nothing_outlives_the_session(Program::Daemonizer, End::AgentDisconnects);
 }
 
 #[test]
@@ -399,6 +447,46 @@ fn a_windowless_program_ends_when_the_agent_is_killed() {
 }
 
 #[test]
+fn a_program_that_daemonizes_ends_when_the_daemon_is_sent_sigterm() {
+    nothing_outlives_the_session(Program::Daemonizer, End::DaemonSigterm);
+}
+
+#[test]
+fn a_program_that_daemonizes_ends_when_the_agent_disconnects() {
+    nothing_outlives_the_session(Program::Daemonizer, End::AgentDisconnects);
+}
+
+#[test]
 fn a_program_that_daemonizes_ends_when_the_agent_is_killed() {
     nothing_outlives_the_session(Program::Daemonizer, End::AgentKilled);
+}
+
+#[test]
+fn a_program_still_launching_ends_when_the_daemon_is_sent_sigterm() {
+    nothing_outlives_the_session(Program::StillLaunching, End::DaemonSigterm);
+}
+
+#[test]
+fn a_program_still_launching_ends_when_the_agent_disconnects() {
+    nothing_outlives_the_session(Program::StillLaunching, End::AgentDisconnects);
+}
+
+#[test]
+fn a_program_still_launching_ends_when_the_agent_is_killed() {
+    nothing_outlives_the_session(Program::StillLaunching, End::AgentKilled);
+}
+
+#[test]
+fn a_windowless_browser_ends_when_the_daemon_is_sent_sigterm() {
+    nothing_outlives_the_session(Program::Browser, End::DaemonSigterm);
+}
+
+#[test]
+fn a_windowless_browser_ends_when_the_agent_disconnects() {
+    nothing_outlives_the_session(Program::Browser, End::AgentDisconnects);
+}
+
+#[test]
+fn a_windowless_browser_ends_when_the_agent_is_killed() {
+    nothing_outlives_the_session(Program::Browser, End::AgentKilled);
 }
