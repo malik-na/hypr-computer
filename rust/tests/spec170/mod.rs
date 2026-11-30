@@ -201,3 +201,5 @@ pub fn assert_nothing_left(lab: &Lab, ran: &Ran) {
         );
     }
 }
+
+pub mod interrupt;
