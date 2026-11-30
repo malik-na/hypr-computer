@@ -34,7 +34,7 @@ tokio-util = { version = "0.7.20", features = ["rt"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 
-# Every crate opts in with `[lints] workspace = true`; rust/tests/architecture.rs
+# Every crate opts in with `[lints] workspace = true`; rust/tests/tests/architecture.rs
 # fails if one doesn't, or if these are weakened.
 [workspace.lints.rust]
 unsafe_code = "forbid"

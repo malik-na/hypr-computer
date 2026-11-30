@@ -186,6 +186,7 @@ dependencies = [
 name = "cli"
 version = "0.0.0"
 dependencies = [
+ "adapters",
  "domain",
 ]
 
@@ -295,6 +296,7 @@ dependencies = [
  "listenfd",
  "ports",
  "rmcp",
+ "rustix",
  "screen",
  "serde_json",
  "tokio",

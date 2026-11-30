@@ -1,5 +1,6 @@
 //! `open_url`: open a web page in the browser on the agent's screen.
 
+use domain::profiles::ProfileName;
 use ports::{BoxFuture, Screen, WebPage};
 use serde_json::{Map, Value, json};
 
@@ -22,6 +23,13 @@ impl Tool for OpenUrl {
                     "description": "Open it in a private window, without your session's \
                                     cookies. Default false.",
                 },
+                "profile": {
+                    "type": "string",
+                    "description": "A saved browser profile the user made and told you the \
+                                    name of, with their logins. Only on your session's first \
+                                    page: a session keeps one profile, named or fresh, until \
+                                    it ends. Default: a fresh profile.",
+                },
             },
             "required": ["url"],
         });
@@ -30,8 +38,10 @@ impl Tool for OpenUrl {
             description: "Open a web page in the browser on your screen. Returns once the page \
                           has loaded and is in front, so your next screenshot shows it. The \
                           browser starts the first time, with a fresh profile of your session's \
-                          own: cookies last until your session ends. With `private`, the page \
-                          opens in a private window, which has none of them.",
+                          own: cookies last until your session ends. With `profile`, it starts \
+                          on a profile the user saved instead, and what you sign in to is kept \
+                          there. With `private`, the page opens in a private window, which has \
+                          none of them.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }
@@ -59,6 +69,8 @@ impl Tool for OpenUrl {
             let page = WebPage {
                 url: url.clone(),
                 private,
+                profile: profile(&args)?,
+                lock: None,
             };
             Ok(match screen.open_page(page).await {
                 Ok(page) if page.loaded => ToolOutput::text(format!(
@@ -139,6 +151,21 @@ fn web_url(args: &Map<String, Value>) -> Result<String, CallError> {
         Err(invalid(format!(
             "`url` must be an http:// or https:// URL with a host, not {url:?}"
         )))
+    }
+}
+
+/// The `profile` argument, if given: a profile's name, never a path.
+fn profile(args: &Map<String, Value>) -> Result<Option<ProfileName>, CallError> {
+    match args.get("profile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => ProfileName::parse(name).map(Some).map_err(|why| {
+            CallError::InvalidArguments(format!(
+                "`profile` must be the name of a profile the user made: {why}"
+            ))
+        }),
+        Some(other) => Err(CallError::InvalidArguments(format!(
+            "`profile` must be a string, the name of a profile the user made, not {other}"
+        ))),
     }
 }
 

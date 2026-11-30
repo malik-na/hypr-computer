@@ -1,10 +1,12 @@
 //! hypr-computer: the user's commands. The daemon owns every agent's
 //! session, so each command asks it, on its control socket, and prints the
-//! answer. Without a daemon, no agent is working. `allow` is the exception:
-//! the limits are a file the daemon reads (`allow.rs`).
+//! answer. Without a daemon, no agent is working. `allow` and `profile` are
+//! the exceptions: the limits are a file the daemon reads (`allow.rs`), and
+//! profiles are the user's folders (`profile.rs`).
 #![forbid(unsafe_code)]
 
 mod allow;
+mod profile;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -18,7 +20,7 @@ use domain::paths;
 /// in progress has given way, and launching an app can take 13 s.
 const ANSWER_TIME: Duration = Duration::from_secs(30);
 
-const USAGE: &str = "usage: hypr-computer <command>
+const COMMANDS: &str = "usage: hypr-computer <command>
 
   watch            show the agents' screens (workspace 10)
   stop             stop every agent, and every one that starts, until resume
@@ -42,16 +44,23 @@ const USAGE: &str = "usage: hypr-computer <command>
   them after that long. Password managers are never allowed.";
 
 fn main() -> ExitCode {
+    let usage = format!("{COMMANDS}\n{}", profile::USAGE);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [word, rest @ ..] = args.as_slice()
         && word == "allow"
     {
-        return allow::run(rest, USAGE);
+        return allow::run(rest, &usage);
     }
     let command = match args.as_slice() {
         [help] if ["help", "-h", "--help"].contains(&help.as_str()) => {
-            println!("{USAGE}");
+            println!("{usage}");
             return ExitCode::SUCCESS;
+        }
+        [word, rest @ ..] if word == "profile" => {
+            return profile::run(rest).unwrap_or_else(|| {
+                eprintln!("{usage}");
+                ExitCode::from(2)
+            });
         }
         [word] => Command::parse(word),
         // An agent's name may be several words.
@@ -61,7 +70,7 @@ fn main() -> ExitCode {
         _ => None,
     };
     let Some(command) = command else {
-        eprintln!("{USAGE}");
+        eprintln!("{usage}");
         return ExitCode::from(2);
     };
     match ask(command) {

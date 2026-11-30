@@ -3,7 +3,7 @@
 //! One file per tool in this directory, each declared below with `mod` and
 //! listed once in `registry::TOOLS`. Nothing outside this crate can call a
 //! tool directly: the only way in is [`Registry::call`], the one guard every
-//! tool call passes through. `rust/tests/architecture.rs` fails if a file here
+//! tool call passes through. `rust/tests/tests/architecture.rs` fails if a file here
 //! isn't registered.
 #![forbid(unsafe_code)]
 

@@ -42,7 +42,7 @@ const SOCKET: &str = "wayland";
 /// a directory of its own, `<dir>/screen-<session number>/`, and its live
 /// view on the user's desktop, the Wayland socket `desktop`, if there is one.
 /// Their browser is `browser`, or else the first Chromium-family browser on
-/// `PATH`.
+/// `PATH`; the saved profiles it may start on are in `profiles`.
 #[derive(Debug)]
 pub struct ScreenProcesses {
     program: PathBuf,
@@ -50,6 +50,7 @@ pub struct ScreenProcesses {
     desktop: Option<PathBuf>,
     browser: Option<PathBuf>,
     proxy: SocketAddr,
+    profiles: Option<PathBuf>,
 }
 
 impl ScreenProcesses {
@@ -59,6 +60,7 @@ impl ScreenProcesses {
         desktop: Option<PathBuf>,
         browser: Option<PathBuf>,
         proxy: SocketAddr,
+        profiles: Option<PathBuf>,
     ) -> Self {
         Self {
             program,
@@ -66,6 +68,7 @@ impl ScreenProcesses {
             desktop,
             browser,
             proxy,
+            profiles,
         }
     }
 }
@@ -116,6 +119,7 @@ impl Screens for ScreenProcesses {
             })),
             exited,
             browser_program: self.browser.clone(),
+            profiles: self.profiles.clone(),
             browser: Mutex::new(None),
             has_view: self.desktop.is_some(),
             user: OnceLock::new(),
@@ -147,6 +151,8 @@ pub(crate) struct ScreenChild {
     exited: watch::Receiver<bool>,
     /// The browser to start, if the daemon was told one.
     pub(crate) browser_program: Option<PathBuf>,
+    /// The folder of the saved profiles.
+    pub(crate) profiles: Option<PathBuf>,
     /// The browser, once a page was opened.
     pub(crate) browser: Mutex<Option<Browser>>,
     /// Whether it may open a live view: it has a desktop.
@@ -478,6 +484,8 @@ impl ScreenProcess for ScreenChild {
 
     fn teardown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            // A browser on a saved profile writes its cookies as it closes.
+            self.close_saved_browser().await;
             // Until the screen is reaped and nothing it started is left, in
             // its process group or out of it.
             while self.kill_group() | self.kill_strays() {
