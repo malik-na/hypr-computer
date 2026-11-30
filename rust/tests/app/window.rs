@@ -55,6 +55,11 @@ impl Window {
         self.xdg = Some((xdg, toplevel));
     }
 
+    /// The size the screen asked for, once it did.
+    pub fn size(&self) -> Option<(i32, i32)> {
+        self.size
+    }
+
     pub fn configured(&self) -> bool {
         self.configured
     }

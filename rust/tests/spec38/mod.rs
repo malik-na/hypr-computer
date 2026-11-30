@@ -50,6 +50,21 @@
 //! **Pictures.** On either renderer a screenshot is the screen top row first,
 //! with the apps' exact colours, and the live view shows the same.
 //!
+//! **linux-dmabuf.** On GLES the screen offers apps `zwp_linux_dmabuf_v1`
+//! (version 3 or later), so GPU-accelerated apps hand it GPU buffers instead
+//! of copying their pictures through shared memory: at least XRGB8888 on the
+//! render node it renders on, with modifiers it can import (a version-3 bind
+//! gets them as `modifier` events). On pixman it doesn't offer it at all. The
+//! status's eighth field counts the commits that attached a dmabuf buffer
+//! (shared-memory commits don't count):
+//!
+//! `status <windows> <commits> <idle> <unread> <front> <refused> <renderer> <dmabuf commits>`
+//!
+//! The tests' GPU client is `hc-test-app --dmabuf <render node>`, which
+//! allocates its buffers with GBM and fills them through a CPU mapping, so
+//! the colours are exact; and Chromium, the agent's browser, which on the
+//! GPU path composites on the GPU and shares its frames this way.
+//!
 //! # Where the GPU legs run
 //!
 //! A test of the GPU path runs when the machine has a render node
@@ -284,6 +299,25 @@ impl Screen {
         })
     }
 
+    /// How many commits attached a dmabuf buffer: the status's eighth field.
+    pub fn dmabuf_commits(&mut self) -> u64 {
+        let status = self.status();
+        status
+            .get(7)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| {
+                panic!(
+                    "the screen's status has no dmabuf commit count (an eighth field): {status:?}"
+                )
+            })
+    }
+
+    /// Asks the screen to click at (x, y), as the daemon does.
+    pub fn click(&mut self, x: u32, y: u32) {
+        let line = self.ask(&format!("click {x} {y} left 1\n"));
+        assert!(line.starts_with("done "), "the click failed: {line:?}");
+    }
+
     /// The whole screen, as the daemon reads it.
     pub fn screenshot(&mut self) -> Image {
         let line = self.ask("screenshot\n");
@@ -313,6 +347,89 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `hc-test-app --dmabuf <node>` on the Wayland display `socket`, painted
+/// `top` over `bottom`. Not waited for: on a screen without linux-dmabuf it
+/// exits.
+pub struct DmabufApp {
+    child: Child,
+    pub log: support::app::Log,
+}
+
+impl DmabufApp {
+    pub fn start(env: &Env, socket: &Path, top: [u8; 3], bottom: [u8; 3], node: &Path) -> Self {
+        let log = support::app::Log::new(env);
+        let child = env
+            .command(&support::app::program())
+            .args(support::app::args(top, bottom, &log))
+            .arg("--dmabuf")
+            .arg(node)
+            .env("WAYLAND_DISPLAY", socket)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        DmabufApp { child, log }
+    }
+
+    /// Waits for the app to exit; whether it succeeded.
+    pub fn wait_exit(&mut self) -> bool {
+        support::wait_exit(&mut self.child, TIMEOUT)
+            .expect("the app didn't exit")
+            .success()
+    }
+}
+
+impl Drop for DmabufApp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The first render node, which `auto` uses; the GPU legs need one.
+pub fn first_render_node() -> PathBuf {
+    render_nodes().into_iter().next().unwrap_or_else(|| {
+        panic!("the GPU path is required here, but there is no /dev/dri/renderD*")
+    })
+}
+
+/// The first Chromium-family browser on PATH.
+pub fn chromium() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    [
+        "chromium",
+        "chromium-browser",
+        "google-chrome-stable",
+        "google-chrome",
+    ]
+    .iter()
+    .flat_map(|name| std::env::split_paths(&path).map(move |dir| dir.join(name)))
+    .find(|p| p.is_file())
+}
+
+/// A program in a process group of its own, killed with all it started when
+/// dropped (Chromium starts helpers).
+pub struct Group {
+    child: Child,
+}
+
+impl Group {
+    pub fn spawn(mut cmd: Command) -> Group {
+        use std::os::unix::process::CommandExt;
+        Group {
+            child: cmd.process_group(0).spawn().unwrap(),
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.child.id())])
+            .status();
         let _ = self.child.wait();
     }
 }

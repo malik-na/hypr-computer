@@ -2045,6 +2045,7 @@ dependencies = [
  "base64",
  "command-fds",
  "futures-util",
+ "gbm",
  "png",
  "ports",
  "serde_json",
