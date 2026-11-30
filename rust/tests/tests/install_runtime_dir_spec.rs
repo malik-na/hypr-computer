@@ -30,7 +30,8 @@ fn the_developer_uninstall_leaves_no_socket_or_runtime_dir() {
     );
 
     let mut cmd = lab.command(Path::new("bash"));
-    cmd.arg(repo().join("scripts/dev-install.sh")).arg("--uninstall");
+    cmd.arg(repo().join("scripts/dev-install.sh"))
+        .arg("--uninstall");
     lab.run(cmd, spec40::install::INSTALL_TIMEOUT)
         .assert_ok("the uninstall");
 
@@ -40,7 +41,11 @@ fn the_developer_uninstall_leaves_no_socket_or_runtime_dir() {
         "{} was left behind",
         lab.runtime_files().display()
     );
-    assert_eq!(lab.processes_under(&lab.home()), Vec::<u32>::new(), "a daemon still runs");
+    assert_eq!(
+        lab.processes_under(&lab.home()),
+        Vec::<u32>::new(),
+        "a daemon still runs"
+    );
 }
 
 #[test]

@@ -149,8 +149,17 @@ impl Lab {
     /// Registers `name` with the fake claude, as v0.8's installer did.
     pub fn claude_add(&self, name: &str, command: &[&str]) {
         let mut cmd = self.command(&self.fakebin().join("claude"));
-        cmd.args(["mcp", "add", "--transport", "stdio", "--scope", "user", name, "--"])
-            .args(command);
+        cmd.args([
+            "mcp",
+            "add",
+            "--transport",
+            "stdio",
+            "--scope",
+            "user",
+            name,
+            "--",
+        ])
+        .args(command);
         self.run(cmd, Duration::from_secs(10))
             .assert_ok("claude mcp add");
     }
@@ -219,11 +228,13 @@ impl Lab {
                 .is_none_or(|a| a.as_array().is_some_and(|a| a.is_empty()))
         };
         let ok = match client {
-            "claude" => entry["scope"] == "user" && entry["command"] == shim.as_str() && no_args(&entry),
-            "opencode" => {
-                entry["type"] == "local" && entry["command"] == serde_json::json!([shim])
+            "claude" => {
+                entry["scope"] == "user" && entry["command"] == shim.as_str() && no_args(&entry)
             }
-            "cursor" => entry["type"] == "stdio" && entry["command"] == shim.as_str() && no_args(&entry),
+            "opencode" => entry["type"] == "local" && entry["command"] == serde_json::json!([shim]),
+            "cursor" => {
+                entry["type"] == "stdio" && entry["command"] == shim.as_str() && no_args(&entry)
+            }
             _ => entry["command"] == shim.as_str() && no_args(&entry),
         };
         assert!(
@@ -273,8 +284,15 @@ fn walk(top: &Path, dir: &Path, skip: &[&str], out: &mut BTreeMap<String, String
     };
     for e in entries.flatten() {
         let path = e.path();
-        let rel = path.strip_prefix(top).unwrap().to_string_lossy().into_owned();
-        if skip.iter().any(|s| rel == *s || rel.starts_with(&format!("{s}/"))) {
+        let rel = path
+            .strip_prefix(top)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if skip
+            .iter()
+            .any(|s| rel == *s || rel.starts_with(&format!("{s}/")))
+        {
             continue;
         }
         let meta = fs::symlink_metadata(&path).unwrap();
@@ -291,7 +309,8 @@ fn walk(top: &Path, dir: &Path, skip: &[&str], out: &mut BTreeMap<String, String
                 bytes.len(),
                 bytes
                     .iter()
-                    .fold(0u64, |h, b| h.wrapping_mul(1_099_511_628_211) ^ u64::from(*b))
+                    .fold(0u64, |h, b| h.wrapping_mul(1_099_511_628_211)
+                        ^ u64::from(*b))
             )
         };
         out.insert(rel, what);
@@ -327,8 +346,13 @@ pub fn make_profiles(profiles: &Path) {
         let default = profiles.join(name).join("Default");
         fs::create_dir_all(&default).unwrap();
         fs::write(default.join("Cookies"), cookie).unwrap();
-        fs::write(default.join("Preferences"), format!("{{\"name\":\"{name}\"}}")).unwrap();
-        std::os::unix::fs::symlink("myhost-4242", profiles.join(name).join("SingletonLock")).unwrap();
+        fs::write(
+            default.join("Preferences"),
+            format!("{{\"name\":\"{name}\"}}"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("myhost-4242", profiles.join(name).join("SingletonLock"))
+            .unwrap();
         for f in ["Cookies", "Preferences"] {
             fs::set_permissions(default.join(f), fs::Permissions::from_mode(0o600)).unwrap();
         }
