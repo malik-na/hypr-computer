@@ -7,14 +7,16 @@
 # Python), puts them in ~/.local/lib/hypr-computer, enables the systemd user
 # socket that starts the daemon on an agent's first connection, runs the
 # self-check, links ~/.local/bin/hypr-computer, and registers the shim with
-# your agents. It uses no sudo.
+# your agents. It uses no sudo. If the self-check fails on an update, what
+# was installed before is put back as it was.
 #
 # Options (pass after `bash -s --`):
 #   --yes            don't ask for confirmation (for agents / unattended use)
 #   --dry-run        print what would happen, change nothing
 #   --no-system      accepted for older installers; this one changes no system package
 #   --clients=LIST   comma list of clients to register: claude,codex,opencode,gemini,cursor
-#                    default: each of those whose config folder exists; "none" to skip
+#                    default: each of those whose config folder exists; "none" to skip.
+#                    A client already registered is always pointed at this install.
 #   --ref=TAG        install this release instead of the latest
 #   --update         update an existing install (what `hypr-computer update` runs):
 #                    implies --yes and --clients=none
@@ -28,8 +30,11 @@ DOCS="https://github.com/malik-na/hypr-computer/blob/main/docs/clients.md"
 LIB="$HOME/.local/lib/hypr-computer"
 UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 BIN="$HOME/.local/bin"
+# Where v0.8 (Python) lived; the saved browser profiles live in it too.
+OLD="$HOME/.local/share/hypr-computer"
 BINARIES=(hypr-computer hypr-computer-daemon hypr-computer-shim hypr-computer-screen)
-YES=0 DRY=0 CLIENTS="auto" UPDATE=0 REF=""
+ALL_CLIENTS=(claude codex opencode gemini cursor)
+YES=0 DRY=0 CLIENTS="auto" UPDATE=0 REF="" FROM=""
 for arg in "$@"; do
   case "$arg" in
     --yes|-y) YES=1 ;;
@@ -38,34 +43,141 @@ for arg in "$@"; do
     --clients=*) CLIENTS="${arg#*=}" ;;
     --update) UPDATE=1 YES=1 ;;
     --ref=*) REF="${arg#*=}" ;;
-    # From a v0.8 installer handing over.
-    --dir=*|--from=*) ;;
+    # From v0.8's installer handing over: its folder, and what it replaced
+    # there (the commit it had checked out, or prev-dir: it is in <dir>.prev).
+    --dir=*) OLD="${arg#*=}" ;;
+    --from=*) FROM="${arg#*=}" ;;
     -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" 2>/dev/null || echo "see $RELEASES"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
 [ "$UPDATE" = 1 ] && [ "$CLIENTS" = auto ] && CLIENTS=none
 
-step() { printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
-info() { printf '    %s\n' "$*"; }
-warn() { printf '    \033[33m%s\033[0m\n' "$*"; }
-die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-
 case "${HOME:-}" in /*) ;; *) die "HOME isn't set to an absolute path" ;; esac
 [ "$(id -u)" != 0 ] || die "run it as yourself, not as root: it installs for your user only"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
+# v0.8 is here: handing over to us, or still installed.
+PYTHON=0
+{ [ -n "$FROM" ] || [ -f "$OLD/server.py" ]; } && PYTHON=1
+# v0.8 fetched the release whose installer this is: install its binaries.
+if [ -n "$FROM" ] && [ -z "$REF" ]; then
+  REF=$(sed -n 's/.*"version": *"\([^"]*\)".*/v\1/p' "$OLD/.claude-plugin/plugin.json" 2>/dev/null | head -1 || true)
+fi
+
 step "Checking this machine"
 ARCH=$(uname -m)
-case "$ARCH" in x86_64|aarch64) ;; *) die "there are no hypr-computer binaries for $ARCH (only x86_64 and aarch64)" ;; esac
+case "$ARCH" in x86_64|aarch64) ;; *) handback "there are no hypr-computer binaries for $ARCH (only x86_64 and aarch64)" ;; esac
 info "Linux on $ARCH"
 if ver=$(hyprctl version 2>/dev/null | sed -n 's/^Hyprland \([0-9.]*\).*/\1/p' | head -1) && [ -n "$ver" ]; then
   info "Hyprland $ver"
 else
   warn "Hyprland isn't reachable from here: agents still get their own screens, but you can watch them live only in Hyprland"
 fi
-command -v curl >/dev/null || die "curl is needed to download the release"
-command -v systemctl >/dev/null || die "hypr-computer's daemon starts through your systemd user manager, and systemctl isn't here"
+command -v curl >/dev/null || handback "curl is needed to download the release"
+command -v systemctl >/dev/null || handback "hypr-computer's daemon starts through your systemd user manager, and systemctl isn't here"
+
+[ "$CLIENTS" = "auto" ] && CLIENTS=$(detect)
+[ "$CLIENTS" = "none" ] && CLIENTS=""
+
+ASSET="hypr-computer-linux-$ARCH.tar.gz"
+if [ -n "$REF" ]; then URL="$RELEASES/download/$REF/$ASSET"; else URL="$RELEASES/latest/download/$ASSET"; fi
+
+if [ -z "$FROM" ]; then
+  printf '\n\033[1m%s\033[0m\n' "hypr-computer will:"
+  info "1. download ${REF:-the latest release} for $ARCH into $LIB"
+  info "2. enable the systemd user socket hypr-computer.socket (no sudo)"
+  info "3. run a self-check (it clicks nothing and types no text); if it fails, put back what was there"
+  info "4. register the MCP server with: ${CLIENTS:-no clients}${CLIENTS:+, }and point any registered one at it"
+  [ "$PYTHON" = 1 ] && info "5. replace the Python version in $OLD, keeping your saved browser profiles"
+  if [ "$DRY" = 1 ]; then info "[dry-run] nothing was changed"; exit 0; fi
+  if [ "$YES" = 0 ]; then
+    [ -r /dev/tty ] || die "no terminal to confirm on; re-run with --yes"
+    printf '\nContinue? [Y/n] '; read -r ans </dev/tty || ans=n
+    case "${ans:-y}" in y|Y|yes) ;; *) echo "aborted"; exit 1 ;; esac
+  fi
+fi
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+step "Downloading ${REF:-the latest release}"
+curl -fsSL "$URL" -o "$TMP/$ASSET" || handback "can't download $URL"
+mkdir "$TMP/new"
+tar xzf "$TMP/$ASSET" -C "$TMP/new" || handback "$ASSET isn't a release archive"
+for f in "${BINARIES[@]}" install.sh; do
+  [ -f "$TMP/new/$f" ] || handback "$ASSET has no $f; please report it at https://github.com/malik-na/hypr-computer/issues"
+done
+info "$("$TMP/new/hypr-computer" version 2>/dev/null || echo "an unknown version") for $ARCH"
+
+if [ "$UPDATE" = 1 ] && [ "$PYTHON" = 0 ] && same_files "$TMP/new"; then
+  info "already up to date ($("$LIB/hypr-computer" version 2>/dev/null))"
+  exit 0
+fi
+
+step "Installing in $LIB"
+remember
+install_files "$TMP/new"
+install_units
+
+step "Self-check"
+if ! "$LIB/hypr-computer" check | sed 's/^/    /'; then
+  if [ "$REMEMBERED" = new ]; then
+    die "self-check failed. Fix the FAIL lines above, then re-run the install."
+  fi
+  roll_back
+  die "the new version failed its self-check, so the previous version was restored. See the FAIL lines above."
+fi
+
+step "The hypr-computer command"
+mkdir -p "$BIN"
+ln -sfn "$LIB/hypr-computer" "$BIN/hypr-computer"
+info "$BIN/hypr-computer (update, check, watch, stop, resume, take, give, allow, profile, log, version)"
+case ":$PATH:" in *":$BIN:"*) ;; *) warn "$BIN is not on your PATH; add it to use the command" ;; esac
+
+FAILED=()
+IFS=, read -r -a named <<<"$CLIENTS"
+for c in "${ALL_CLIENTS[@]}"; do
+  if [[ ",$CLIENTS," == *",$c,"* ]]; then
+    step "Registering with $c"
+    register "$c" || { warn "could not register with $c; add the snippet from $DOCS by hand"; FAILED+=("$c"); }
+  else
+    repoint "$c" || { warn "could not point $c at this install; add the snippet from $DOCS by hand"; FAILED+=("$c"); }
+  fi
+done
+for c in "${named[@]}"; do
+  case " ${ALL_CLIENTS[*]} " in *" $c "*) ;; *) warn "unknown client '$c'; see $DOCS"; FAILED+=("$c") ;; esac
+done
+
+# Claude Code plugin installs keep their own copy; bring it up to date too.
+if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer"; then
+  step "Claude Code plugin"
+  agent claude plugin marketplace update hypr-computer >/dev/null || warn "can't update the hypr-computer marketplace"
+  agent claude plugin update hypr-computer@hypr-computer | sed 's/^/    /' || warn "can't update the Claude Code plugin"
+fi
+
+[ "$PYTHON" = 1 ] && remove_python
+
+step "Done"
+info "hypr-computer $("$LIB/hypr-computer" version) in $LIB. Update any time with: hypr-computer update"
+[ -n "$CLIENTS" ] && info "Restart ${CLIENTS//,/, } to load the hypr-computer tools."
+[ "$PYTHON" = 1 ] && info "Agents open now still run the Python version: restart them to use this one."
+[ "${#FAILED[@]}" -gt 0 ] && warn "Needs manual setup: ${FAILED[*]}"
+info "Other clients (VS Code, Zed, Goose, Cline, Windsurf): $DOCS"
+}
+
+step() { printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
+warn() { printf '    \033[33m%s\033[0m\n' "$*"; }
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Fails before anything was installed: v0.8, if it handed over, gets its
+# folder back as it was.
+handback() {
+  [ -n "$FROM" ] && restore_python
+  if [ -n "$FROM" ]; then die "$*. Nothing was changed: the previous version was restored."; fi
+  die "$*"
+}
 
 detect() {
   local found=()
@@ -76,72 +188,86 @@ detect() {
   [ -d "$HOME/.cursor" ] && found+=(cursor)
   (IFS=,; echo "${found[*]:-}")
 }
-[ "$CLIENTS" = "auto" ] && CLIENTS=$(detect)
-[ "$CLIENTS" = "none" ] && CLIENTS=""
 
-ASSET="hypr-computer-linux-$ARCH.tar.gz"
-if [ -n "$REF" ]; then URL="$RELEASES/download/$REF/$ASSET"; else URL="$RELEASES/latest/download/$ASSET"; fi
+# Whether the release in `$1` is, byte for byte, what is installed.
+same_files() {
+  local f
+  for f in "${BINARIES[@]}" install.sh; do cmp -s "$1/$f" "$LIB/$f" || return 1; done
+}
 
-printf '\n\033[1m%s\033[0m\n' "hypr-computer will:"
-info "1. download ${REF:-the latest release} for $ARCH into $LIB"
-info "2. enable the systemd user socket hypr-computer.socket (no sudo)"
-info "3. run a self-check (it clicks nothing and types no text)"
-info "4. register the MCP server with: ${CLIENTS:-no clients}"
-if [ "$DRY" = 1 ]; then info "[dry-run] nothing was changed"; exit 0; fi
-if [ "$YES" = 0 ]; then
-  [ -r /dev/tty ] || die "no terminal to confirm on; re-run with --yes"
-  printf '\nContinue? [Y/n] '; read -r ans </dev/tty || ans=n
-  case "${ans:-y}" in y|Y|yes) ;; *) echo "aborted"; exit 1 ;; esac
-fi
-
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-
-step "Downloading ${REF:-the latest release}"
-curl -fsSL "$URL" -o "$TMP/$ASSET" || die "can't download $URL"
-mkdir "$TMP/new"
-tar xzf "$TMP/$ASSET" -C "$TMP/new" || die "$ASSET isn't a release archive"
-for f in "${BINARIES[@]}" install.sh; do
-  [ -f "$TMP/new/$f" ] || die "$ASSET has no $f; please report it at https://github.com/malik-na/hypr-computer/issues"
-done
-info "$("$TMP/new/hypr-computer" version 2>/dev/null || echo "an unknown version") for $ARCH"
-
-step "Installing in $LIB"
-install_files "$TMP/new"
-install_units
-
-step "Self-check"
-if ! "$LIB/hypr-computer" check | sed 's/^/    /'; then
-  die "self-check failed. Fix the FAIL lines above, then re-run the install."
-fi
-
-step "The hypr-computer command"
-mkdir -p "$BIN"
-ln -sfn "$LIB/hypr-computer" "$BIN/hypr-computer"
-info "$BIN/hypr-computer (update, check, watch, stop, resume, take, give, allow, profile, log, version)"
-case ":$PATH:" in *":$BIN:"*) ;; *) warn "$BIN is not on your PATH; add it to use the command" ;; esac
-
-FAILED=()
-if [ -n "$CLIENTS" ]; then
-  IFS=, read -r -a list <<<"$CLIENTS"
-  for c in "${list[@]}"; do
-    step "Registering with $c"
-    register "$c" || { warn "could not register with $c; add the snippet from $DOCS by hand"; FAILED+=("$c"); }
+# What install_files and install_units change, kept in $TMP/before so a
+# failed self-check can put it back: the files, the dirs they made, and
+# whether the socket was enabled. REMEMBERED is `new` when nothing of
+# hypr-computer's was there (a fresh install stays, for the user to fix).
+remember() {
+  local f d
+  mkdir -p "$TMP/before"
+  KEPT=() MADE=() REMEMBERED=new
+  for f in "${BINARIES[@]/#/$LIB/}" "$LIB/install.sh" "$UNITS/hypr-computer.socket" "$UNITS/hypr-computer.service"; do
+    KEPT+=("$f")
+    if [ -e "$f" ]; then cp -p "$f" "$TMP/before/$(basename "$f")"; REMEMBERED=update; fi
   done
-fi
+  for d in "$LIB" "$UNITS"; do
+    while [ ! -e "$d" ] && [ "$d" != "$HOME" ] && [ "$d" != / ]; do
+      [ -e "$(dirname "$d")" ] && MADE+=("$d")
+      d=$(dirname "$d")
+    done
+  done
+  ENABLED=0; systemctl --user is-enabled --quiet hypr-computer.socket 2>/dev/null && ENABLED=1
+  RUNTIME=0; [ -e "$XDG_RUNTIME_DIR/hypr-computer" ] && RUNTIME=1
+  [ "$PYTHON" = 1 ] && REMEMBERED=update
+  return 0
+}
 
-# Claude Code plugin installs keep their own copy; bring it up to date too.
-if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer"; then
-  step "Claude Code plugin"
-  agent claude plugin marketplace update hypr-computer >/dev/null || warn "can't update the hypr-computer marketplace"
-  agent claude plugin update hypr-computer@hypr-computer | sed 's/^/    /' || warn "can't update the Claude Code plugin"
-fi
+# Puts back what remember() kept, then v0.8's folder if it handed over.
+roll_back() {
+  local f d
+  step "Restoring the previous version"
+  if [ "$ENABLED" = 0 ]; then
+    systemctl --user disable --now hypr-computer.socket >/dev/null 2>&1 || true
+    systemctl --user stop hypr-computer.service >/dev/null 2>&1 || true
+  fi
+  # Through a rename: a file being run can't be written over.
+  for f in "${KEPT[@]}"; do
+    if [ -e "$TMP/before/$(basename "$f")" ]; then
+      cp -p "$TMP/before/$(basename "$f")" "$f.hypr-computer-restore" && mv -f "$f.hypr-computer-restore" "$f"
+    else rm -f "$f"; fi
+  done
+  for d in "${MADE[@]}"; do rm -rf "$d"; done
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  [ "$RUNTIME" = 0 ] && rm -rf "$XDG_RUNTIME_DIR/hypr-computer"
+  [ -n "$FROM" ] && restore_python
+  return 0
+}
 
-step "Done"
-info "hypr-computer $("$LIB/hypr-computer" version) in $LIB. Update any time with: hypr-computer update"
-[ -n "$CLIENTS" ] && info "Restart ${CLIENTS//,/, } to load the hypr-computer tools."
-[ "${#FAILED[@]}" -gt 0 ] && warn "Needs manual setup: ${FAILED[*]}"
-info "Other clients (VS Code, Zed, Goose, Cline, Windsurf): $DOCS"
+# v0.8's folder as it was before its installer handed over.
+restore_python() {
+  if [ "$FROM" = prev-dir ]; then
+    [ -d "$OLD.prev" ] || return 0
+    keep_profiles "$OLD" "$OLD.prev"
+    rm -rf "$OLD" && mv "$OLD.prev" "$OLD"
+  else
+    git -C "$OLD" -c advice.detachedHead=false checkout --quiet --force "$FROM" || warn "can't check out $FROM in $OLD again"
+  fi
+}
+
+# Saved browser profiles (#124) move with v0.8's folder, never copied.
+keep_profiles() { if [ -e "$1/profiles" ] && [ ! -e "$2/profiles" ]; then mv "$1/profiles" "$2/profiles"; fi; }
+
+# The cutover's last step: of v0.8's folder only the saved profiles stay.
+remove_python() {
+  local entry
+  step "Removing the Python version"
+  [ "$FROM" = prev-dir ] && keep_profiles "$OLD.prev" "$OLD"
+  rm -rf "$OLD.prev" "$OLD.new" "$OLD.failed"
+  if [ -d "$OLD" ]; then
+    for entry in "$OLD"/* "$OLD"/.[!.]* "$OLD"/..?*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      [ "$entry" = "$OLD/profiles" ] || rm -rf "$entry"
+    done
+    rmdir "$OLD" 2>/dev/null || true
+  fi
+  info "removed $OLD${OLD:+; your saved browser profiles stay in $OLD/profiles}"
 }
 
 # Puts the release in `$1` in $LIB: each file through a temp file and a
@@ -166,6 +292,7 @@ Documentation=https://github.com/malik-na/hypr-computer
 ListenStream=%t/hypr-computer/daemon.sock
 SocketMode=0600
 DirectoryMode=0700
+# Without it, a stale daemon.sock stays after the socket stops.
 RemoveOnStop=yes
 
 [Install]
@@ -189,8 +316,10 @@ install_units() {
   mkdir -p "$UNITS"
   printf '%s' "$SOCKET_UNIT" > "$UNITS/hypr-computer.socket"
   printf '%s' "$SERVICE_UNIT" > "$UNITS/hypr-computer.service"
-  systemctl --user daemon-reload || die "can't reach your systemd user manager (systemctl --user)"
-  systemctl --user enable --now hypr-computer.socket || die "can't enable and start hypr-computer.socket"
+  if ! systemctl --user daemon-reload || ! systemctl --user enable --now hypr-computer.socket; then
+    [ "$REMEMBERED" = new ] || roll_back
+    die "can't enable hypr-computer.socket through your systemd user manager (systemctl --user)"
+  fi
   info "hypr-computer.socket listens; the daemon starts on the first agent connection"
 }
 
@@ -205,8 +334,7 @@ has_agent() {
 }
 agent() { has_agent "$1" || return 127; "$@"; }
 
-SHIM_OF() { printf '%s' "$LIB/hypr-computer-shim"; }
-
+# Registers the shim with client `$1`.
 register() {
   case "$1" in
     claude)
@@ -214,9 +342,19 @@ register() {
       # Re-adding is the one way the CLI offers to change a server, and it
       # never connects to it (`mcp list` and `get` would start a session).
       agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 || true
-      agent claude mcp add --scope user hypr-computer -- "$(SHIM_OF)" | sed 's/^/    /' ;;
-    codex|opencode|gemini|cursor) "$LIB/hypr-computer" register "$1" 2>&1 | sed 's/^/    /' ;;
-    *) warn "unknown client '$1'"; return 1 ;;
+      agent claude mcp add --scope user hypr-computer -- "$LIB/hypr-computer-shim" | sed 's/^/    /' ;;
+    *) "$LIB/hypr-computer" register "$1" 2>&1 | sed 's/^/    /' ;;
+  esac
+}
+
+# Points client `$1`'s hypr-computer server at the shim, if it has one.
+repoint() {
+  case "$1" in
+    claude)
+      has_agent claude || return 0
+      agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 || return 0
+      agent claude mcp add --scope user hypr-computer -- "$LIB/hypr-computer-shim" >/dev/null ;;
+    *) "$LIB/hypr-computer" register --registered "$1" 2>&1 | sed 's/^/    /' ;;
   esac
 }
 
