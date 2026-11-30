@@ -33,7 +33,11 @@ fn the_python_server_is_gone() {
 fn python_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in fs::read_dir(dir).unwrap().flatten() {
         let path = e.path();
-        let rel = path.strip_prefix(repo()).unwrap().to_string_lossy().into_owned();
+        let rel = path
+            .strip_prefix(repo())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         if [".git", "bench", "tests", "rust/target", "target"].contains(&rel.as_str()) {
             continue;
         }
