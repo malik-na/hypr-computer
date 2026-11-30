@@ -1,9 +1,10 @@
 //! The browser on a screen: a Chromium-family browser, started the first
 //! time the agent opens a page, as an app on the screen like any other (so it
 //! ends with the screen), with a fresh profile in the screen's own directory
-//! and a home of its own (so both are deleted with it, and none of the user's
-//! browser settings, certificates or caches are used), extensions off and
-//! accessibility on.
+//! or a saved one the user made, and a home of its own (deleted with it, so
+//! none of the user's browser settings, certificates or caches are used),
+//! extensions off and accessibility on. A browser on a saved profile is
+//! closed, not killed, at teardown, so that it writes its cookies.
 //!
 //! The daemon drives it over its DevTools pipe (see `devtools`). A page has
 //! loaded when the browser says its `load` lifecycle event fired for that
@@ -21,6 +22,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use command_fds::{CommandFdExt, FdMapping};
+use domain::profiles::ProfileName;
 use ports::{Launched, OpenedPage, ScreenError, WebPage};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -52,6 +54,9 @@ const LOAD_TIME: Duration = Duration::from_secs(20);
 /// How long a browser that is slow to start may take to show its first
 /// window, on top of the wait for any app's.
 const FIRST_WINDOW_TIME: Duration = Duration::from_secs(30);
+/// How long a browser on a saved profile may take to close at teardown,
+/// writing its cookies, before it is killed.
+const CLOSE_TIME: Duration = Duration::from_secs(5);
 /// How long a loaded page may take to paint two frames.
 const PAINT_TIME: Duration = Duration::from_secs(2);
 /// The page the browser starts on. Not `about:blank`: on that, Chromium puts
@@ -75,6 +80,8 @@ pub(crate) struct Browser {
     /// How many windows the screen had when the browser started, until its
     /// first window is on the screen.
     no_window_yet: Option<u64>,
+    /// It runs on a saved profile.
+    saved: bool,
 }
 
 /// A page target, and the DevTools session attached to it.
@@ -94,11 +101,12 @@ struct Page {
 impl ScreenChild {
     pub(crate) async fn open_web_page(&self, page: WebPage) -> Result<OpenedPage, ScreenError> {
         let mut running = self.browser.lock().await;
-        let (tab, on_start_page) = match self.tab_in(&mut running, page.private).await {
+        let profile = page.profile.as_ref();
+        let (tab, on_start_page) = match self.tab_in(&mut running, page.private, profile).await {
             // It exited as this call began, as when the agent has just
             // closed its last window: start it again.
             Err(_) if running.as_ref().is_some_and(|b| b.devtools.closed()) => {
-                self.tab_in(&mut running, page.private).await?
+                self.tab_in(&mut running, page.private, profile).await?
             }
             other => other?,
         };
@@ -127,27 +135,32 @@ impl ScreenChild {
     }
 
     /// The tab `private` or normal pages open in, in the running browser,
-    /// which is started first if it isn't running; and whether it shows the
-    /// start page.
+    /// which is started first on `profile` if it isn't running; and whether
+    /// it shows the start page.
     async fn tab_in(
         &self,
         running: &mut Option<Browser>,
         private: bool,
+        profile: Option<&ProfileName>,
     ) -> Result<(Tab, bool), ScreenError> {
         if running.as_ref().is_some_and(|b| b.devtools.closed()) {
             *running = None;
         }
         let browser = match running {
             Some(browser) => browser,
-            None => running.insert(self.start_browser().await?),
+            None => running.insert(self.start_browser(profile).await?),
         };
         browser.tab(private).await
     }
 
-    async fn start_browser(&self) -> Result<Browser, ScreenError> {
+    async fn start_browser(&self, saved: Option<&ProfileName>) -> Result<Browser, ScreenError> {
         let program = self.browser_program()?;
         let shown = program.to_string_lossy().into_owned();
-        let profile = self.dir.join("browser");
+        let fresh = self.dir.join("browser");
+        let profile = match saved {
+            None => fresh,
+            Some(name) => self.saved_profile(name)?,
+        };
         // A home of its own too: Chromium keeps some things there whatever
         // its profile, like the certificates in ~/.pki.
         let home = self.dir.join("browser-home");
@@ -213,6 +226,7 @@ impl ScreenChild {
                 private_tab: None,
                 private: None,
                 no_window_yet: matches!(launched, Launched::NoWindow { .. }).then_some(before),
+                saved: saved.is_some(),
             }),
             Ok(Launched::PasswordManager) => Err(ScreenError(format!(
                 "the browser {shown}'s window was refused as a password manager's"
@@ -221,6 +235,37 @@ impl ScreenChild {
                 "the browser {shown} exited ({status}) before it opened a window: {output}"
             ))),
             Err(e) => Err(ScreenError(format!("can't start the browser {shown}: {e}"))),
+        }
+    }
+
+    /// The folder of the saved profile `name`, which the user made.
+    fn saved_profile(&self, name: &ProfileName) -> Result<PathBuf, ScreenError> {
+        let folder = self
+            .profiles
+            .as_ref()
+            .map(|dir| dir.join(name.as_str()))
+            .filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()));
+        folder.ok_or_else(|| ScreenError(format!("there is no profile {name}")))
+    }
+
+    /// Closes the browser if it runs on a saved profile, as a user closes
+    /// it, so that it writes its cookies; waits a while for it to exit.
+    pub(crate) async fn close_saved_browser(&self) {
+        let Ok(running) = timeout(CLOSE_TIME, self.browser.lock()).await else {
+            return;
+        };
+        let Some(browser) = running.as_ref().filter(|b| b.saved && !b.devtools.closed()) else {
+            return;
+        };
+        let deadline = Instant::now() + CLOSE_TIME;
+        // It may exit before it answers.
+        let _ = timeout_at(
+            deadline,
+            browser.devtools.call("Browser.close", json!({}), None),
+        )
+        .await;
+        while !browser.devtools.closed() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

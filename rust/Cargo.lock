@@ -296,6 +296,7 @@ dependencies = [
  "listenfd",
  "ports",
  "rmcp",
+ "rustix",
  "screen",
  "serde_json",
  "tokio",

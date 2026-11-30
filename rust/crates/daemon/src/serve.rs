@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use adapters::profiles::ProfileStore;
 use domain::EndReason;
 use ports::{Clock, Desktop, Notifications, Screens};
 use rmcp::ServiceExt;
@@ -35,6 +36,8 @@ pub struct Wiring {
     pub notifications: Arc<dyn Notifications>,
     pub limits: Arc<LimitsFile>,
     pub proxy: std::net::TcpListener,
+    /// The saved browser profiles; `None` without a home to keep them in.
+    pub profiles: Option<ProfileStore>,
 }
 
 /// Runs until `stop` is cancelled, which `watch_signals` does on SIGTERM or
@@ -52,6 +55,7 @@ pub async fn run(
         notifications,
         limits,
         proxy,
+        profiles,
     } = wiring;
     let Listening {
         listener,
@@ -68,7 +72,8 @@ pub async fn run(
         .map_err(|e| format!("can't use the proxy's socket: {e}"))?;
     let proxy = tokio::spawn(crate::proxy::serve(proxy, limits.clone()));
 
-    let (owner, owner_task) = Owner::spawn(clock, screens, desktop, notifications, limits);
+    let (owner, owner_task) =
+        Owner::spawn(clock, screens, desktop, notifications, limits, profiles);
     let registry = Arc::new(Registry::builtin());
     let sessions = TaskTracker::new();
     let commands = tokio::spawn(control::serve(control, owner.clone(), log.clone()));
