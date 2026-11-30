@@ -8,14 +8,18 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use domain::control::Reply;
 use domain::lifecycle::{Effect, Event, SessionState};
 use domain::limits::{Action, Refusal};
+use domain::notice::Notices;
 use domain::stop::{self, Stops};
 use domain::takeover::TakeOvers;
 use domain::{EndReason, SessionId, Sessions};
-use ports::{BoxFuture, Clock, Desktop, Screen, ScreenProcess, Screens, UserInput};
+use ports::{
+    BoxFuture, Clock, Desktop, Heard, Notifications, Screen, ScreenProcess, Screens, UserInput,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -25,6 +29,7 @@ use tracing::info;
 use crate::landing::Landing;
 use crate::limits::LimitsFile;
 
+mod notices;
 mod pass;
 mod stop_one;
 mod stops;
@@ -48,6 +53,10 @@ enum Msg {
     /// ended.
     Dropped(SessionId, u64),
     Screen(SessionId, News),
+    /// What the notification service did.
+    Heard(Heard),
+    /// The service didn't answer a session's notice in time.
+    NoticeTimeout(SessionId),
     /// `hypr-computer watch`.
     Watch(oneshot::Sender<Reply>),
     /// `hypr-computer stop`.
@@ -65,7 +74,21 @@ enum Msg {
     /// `hypr-computer take <agent>`.
     Take(String, oneshot::Sender<Reply>),
     Stop,
+    /// Stopping, the owner has waited long enough for the notification
+    /// service's answers.
+    GiveUp,
 }
+
+/// How long a stopping daemon waits for the notification service to answer
+/// for sessions that have ended, to replace their notices.
+const NOTICE_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a stopping daemon waits for its last notifications to be sent.
+const FLUSH_GRACE: Duration = Duration::from_secs(1);
+
+/// The longest a stopping owner spends on the notices once its sessions are
+/// gone: its caller's time for it must leave room for this.
+pub const NOTICES_GRACE: Duration = NOTICE_GRACE.saturating_add(FLUSH_GRACE);
 
 /// The answer to a tool call: the screen to run it on, or why not.
 type Admission = Result<Arc<dyn Screen>, String>;
@@ -118,9 +141,11 @@ impl Owner {
         clock: Arc<dyn Clock>,
         screens: Arc<dyn Screens>,
         desktop: Arc<dyn Desktop>,
+        notifications: Arc<dyn Notifications>,
         limits: Arc<LimitsFile>,
     ) -> (Owner, JoinHandle<()>) {
         let (tx, rx) = mpsc::unbounded_channel();
+        let hearing = tokio::spawn(hear(notifications.clone(), tx.clone()));
         let state = State {
             sessions: Sessions::new(),
             clock,
@@ -130,8 +155,17 @@ impl Owner {
             stops: Stops::new(),
             stop_waiters: Vec::new(),
             takeovers: TakeOvers::new(),
+            notices: Notices::new(),
+            labels: notices::Labels::new(),
+            notifications: notifications.clone(),
         };
-        (Owner { tx, limits }, tokio::spawn(run(rx, state)))
+        let owner = tokio::spawn(async move {
+            run(rx, state).await;
+            hearing.abort();
+            // "Done" for the sessions that just ended, before the daemon exits.
+            let _ = tokio::time::timeout(FLUSH_GRACE, notifications.flush()).await;
+        });
+        (Owner { tx, limits }, owner)
     }
 
     /// Opens a session for a new connection, which `connection` closes;
@@ -280,14 +314,32 @@ struct State {
     stop_waiters: Vec<stops::Waiter>,
     /// Which screen the user has taken over, and the calls that wait for it.
     takeovers: TakeOvers<SessionId>,
+    /// Each session's notice.
+    notices: Notices<SessionId, u32>,
+    labels: notices::Labels,
+    notifications: Arc<dyn Notifications>,
+}
+
+/// Passes on what the notification service does, in order.
+async fn hear(notifications: Arc<dyn Notifications>, tx: mpsc::UnboundedSender<Msg>) {
+    loop {
+        let heard = notifications.heard().await;
+        if tx.send(Msg::Heard(heard)).is_err() {
+            return;
+        }
+    }
 }
 
 async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, mut state: State) {
     let mut stopping = false;
+    let mut giving_up = false;
     while let Some(msg) = rx.recv().await {
         match msg {
             Msg::Connect(connection, reply) => state.connect(connection, reply),
-            Msg::Introduce(id, name) => state.introduce(id, name),
+            Msg::Introduce(id, name) => {
+                state.introduce(id, name);
+                state.notice_connect(id);
+            }
             Msg::Disconnect(id, reason) => state.event(id, Event::Disconnect, Some(reason)),
             Msg::ToolCall(id, reply) => state.tool_call(id, reply),
             Msg::Input(event, reply) => {
@@ -295,6 +347,8 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, mut state: State) {
             }
             Msg::Dropped(id, call) => state.dropped(id, call),
             Msg::Screen(id, news) => state.news(id, news),
+            Msg::Heard(heard) => state.heard(heard),
+            Msg::NoticeTimeout(id) => state.notice_timeout(id),
             Msg::Watch(reply) => state.watch(reply),
             Msg::StopAll(reply) => state.stop_all(reply),
             Msg::ResumeAll(reply) => state.resume_all(reply),
@@ -304,9 +358,20 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, mut state: State) {
             Msg::Give(reply) => state.give(reply),
             Msg::Take(agent, reply) => state.take(&agent, reply),
             Msg::Stop => stopping = true,
+            Msg::GiveUp => return,
         }
         if stopping && state.sessions.open_count() == 0 {
-            return;
+            if !state.notices_pending() {
+                return;
+            }
+            if !giving_up {
+                giving_up = true;
+                let tx = state.tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(NOTICE_GRACE).await;
+                    let _ = tx.send(Msg::GiveUp);
+                });
+            }
         }
     }
 }
@@ -398,6 +463,7 @@ impl State {
             );
             self.stop_disconnect(id);
             self.takeover_disconnect(id);
+            self.notice_disconnect(id);
             self.show_waiting();
             return;
         }
