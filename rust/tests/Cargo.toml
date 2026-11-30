@@ -227,6 +227,11 @@ path = "allowed_sites_spec.rs"
 name = "browser_proxy_spec"
 path = "browser_proxy_spec.rs"
 
+# #33, written from the spec by an independent test agent; helpers in spec33/.
+[[test]]
+name = "profile_command_spec"
+path = "profile_command_spec.rs"
+
 # The tiny Wayland app the tests put on a screen (see support/app.rs).
 [[bin]]
 name = "hc-test-app"
