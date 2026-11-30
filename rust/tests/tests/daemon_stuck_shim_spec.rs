@@ -77,6 +77,11 @@ impl StuckShim {
                 }
                 counting.store(id, Ordering::SeqCst);
             }
+            // The agent is still there, it just doesn't read: keep its
+            // stdin open (closing it would end the session).
+            loop {
+                thread::park();
+            }
         });
         StuckShim { child, sent }
     }
