@@ -1,7 +1,7 @@
 //! The Wayland protocols the screen speaks, as Smithay handlers: surfaces and
 //! shared-memory buffers, xdg-shell windows and popups, server-side
 //! decorations (that is, none drawn), viewports, and the output. The seat is
-//! in `seat.rs`.
+//! in `seat.rs`, GPU buffers (linux-dmabuf) in `dmabuf.rs`.
 
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -35,6 +35,7 @@ use smithay::{
     delegate_xdg_shell,
 };
 
+use crate::dmabuf::attaches_dmabuf;
 use crate::state::{ClientState, HEIGHT, State, WIDTH};
 
 impl CompositorHandler for State {
@@ -52,6 +53,9 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        if !is_sync_subsurface(surface) && attaches_dmabuf(surface) {
+            self.dmabuf_commits += 1;
+        }
         on_commit_buffer_handler::<Self>(surface);
         self.dirty = true;
         self.commits += 1;

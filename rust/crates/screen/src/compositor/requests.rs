@@ -72,6 +72,8 @@ pub fn answer(state: &mut State, request: Incoming, out: &mut impl Write) -> io:
                 unread: state.input_unread(),
                 front: state.front_pid(),
                 refused: state.refused,
+                renderer: state.backend.renderer(),
+                dmabuf_commits: state.dmabuf_commits,
             };
             out.write_all(Reply::Status(status).line().as_bytes())?;
         }
