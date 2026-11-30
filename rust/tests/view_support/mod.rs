@@ -101,6 +101,12 @@ impl Desktop {
         cmd.env_clear()
             .envs(desktop_env(&self.env, &self.fake_bin))
             .env("RUST_BACKTRACE", "1");
+        // Spike #38: let the agent screen's renderer switch through.
+        for name in ["HC_RENDERER", "HC_RENDER_NODE", "HC_SPIKE_CPU_SWAP"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
         cmd
     }
 
