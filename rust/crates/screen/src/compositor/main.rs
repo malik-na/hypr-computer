@@ -16,6 +16,7 @@ mod backend;
 mod banner;
 mod capture;
 mod clipboard;
+mod dmabuf;
 mod handlers;
 mod keyboard;
 mod keymap;
