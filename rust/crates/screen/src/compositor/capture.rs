@@ -66,6 +66,10 @@ macro_rules! read_back {
 impl State {
     /// The screen as it is now, as a PNG.
     pub fn screenshot(&mut self) -> Result<Vec<u8>, String> {
+        if std::env::var_os("HC_SPIKE_FULL").is_some() {
+            // Forget what was drawn, so this render redraws the whole screen.
+            self.damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&self.output);
+        }
         let start = Instant::now();
         self.render()?;
         let rendered = start.elapsed();
@@ -73,6 +77,23 @@ impl State {
         let pixels = self.pixels(Fourcc::Abgr8888)?;
         let read = start.elapsed();
         let png = encode_png(&pixels)?;
+        if std::env::var_os("HC_SPIKE_ARGB").is_some() {
+            let t = Instant::now();
+            match self.pixels(Fourcc::Argb8888) {
+                // Argb8888 is B, G, R, A in memory: compare with the RGBA read.
+                Ok(bgra) => {
+                    let same = bgra.len() == pixels.len()
+                        && bgra
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(pixels.as_chunks::<4>().0)
+                            .all(|(b, r)| b[0] == r[2] && b[1] == r[1] && b[2] == r[0]);
+                    eprintln!("spike: argb8888 readback ok in {:?}, matches rgba swapped: {same}", t.elapsed());
+                }
+                Err(e) => eprintln!("spike: argb8888 readback failed: {e}"),
+            }
+        }
         if std::env::var_os("HC_SPIKE_TIMING").is_some() {
             eprintln!(
                 "spike: screenshot render {:?} readback {:?} encode {:?}",
