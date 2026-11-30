@@ -55,6 +55,13 @@ impl Window {
         self.xdg = Some((xdg, toplevel));
     }
 
+    /// Gives the open window app id `id`.
+    pub fn set_app_id(&self, id: String) {
+        if let Some((_, toplevel)) = &self.xdg {
+            toplevel.set_app_id(id);
+        }
+    }
+
     /// Gives the window an opaque region holding a -1x-1 rectangle, added and
     /// then subtracted, as mpv does. It takes effect with the next commit.
     pub fn bad_region(&self, qh: &QueueHandle<App>) {
