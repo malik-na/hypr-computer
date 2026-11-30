@@ -17,6 +17,7 @@
 use std::ffi::OsString;
 use std::fs::DirBuilder;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -65,6 +66,12 @@ const START_PAGE: &str = "data:,";
 const TWO_FRAMES: &str =
     "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))";
 
+/// The fd the browser inherits its saved profile's lock as.
+const LOCK_FD: i32 = 5;
+
+/// A saved profile to start the browser on, and its lock.
+type Saved<'a> = (&'a ProfileName, &'a OwnedFd);
+
 /// A running browser, and the tabs the agent's pages open in.
 pub(crate) struct Browser {
     devtools: DevTools,
@@ -99,7 +106,13 @@ struct Page {
 impl ScreenChild {
     pub(crate) async fn open_web_page(&self, page: WebPage) -> Result<OpenedPage, ScreenError> {
         let mut running = self.browser.lock().await;
-        let profile = page.profile.as_ref();
+        let profile = match (&page.profile, &page.lock) {
+            (None, _) => None,
+            (Some(name), Some(lock)) => Some((name, lock.as_ref())),
+            (Some(name), None) => {
+                return Err(ScreenError(format!("profile {name} isn't locked")));
+            }
+        };
         let (tab, on_start_page) = match self.tab_in(&mut running, page.private, profile).await {
             // It exited as this call began, as when the agent has just
             // closed its last window: start it again.
@@ -133,13 +146,13 @@ impl ScreenChild {
     }
 
     /// The tab `private` or normal pages open in, in the running browser,
-    /// which is started first on `profile` if it isn't running; and whether
-    /// it shows the start page.
+    /// which is started first on `profile` (with its lock) if it isn't
+    /// running; and whether it shows the start page.
     async fn tab_in(
         &self,
         running: &mut Option<Browser>,
         private: bool,
-        profile: Option<&ProfileName>,
+        profile: Option<Saved<'_>>,
     ) -> Result<(Tab, bool), ScreenError> {
         if running.as_ref().is_some_and(|b| b.devtools.closed()) {
             *running = None;
@@ -151,13 +164,12 @@ impl ScreenChild {
         browser.tab(private).await
     }
 
-    async fn start_browser(&self, saved: Option<&ProfileName>) -> Result<Browser, ScreenError> {
+    async fn start_browser(&self, saved: Option<Saved<'_>>) -> Result<Browser, ScreenError> {
         let program = self.browser_program()?;
         let shown = program.to_string_lossy().into_owned();
-        let fresh = self.dir.join("browser");
-        let profile = match saved {
-            None => fresh,
-            Some(name) => self.saved_profile(name)?,
+        let (profile, lock) = match saved {
+            None => (self.dir.join("browser"), None),
+            Some((name, lock)) => (self.saved_profile(name)?, Some(lock)),
         };
         // A home of its own too: Chromium keeps some things there whatever
         // its profile, like the certificates in ~/.pki.
@@ -173,9 +185,31 @@ impl ScreenChild {
                 _ => {}
             }
         }
+        let (devtools, ends) = DevTools::open()?;
+        let mut fds = vec![
+            FdMapping {
+                parent_fd: ends.commands,
+                child_fd: 3,
+            },
+            FdMapping {
+                parent_fd: ends.replies,
+                child_fd: 4,
+            },
+        ];
+        // The saved profile's lock: held while the browser runs, even if the
+        // daemon dies first.
+        if let Some(lock) = lock {
+            let copy = lock.try_clone().map_err(|e| {
+                ScreenError(format!("can't hand the browser its profile's lock: {e}"))
+            })?;
+            fds.push(FdMapping {
+                parent_fd: copy,
+                child_fd: LOCK_FD,
+            });
+        }
         let mut profile_arg = OsString::from("--user-data-dir=");
         profile_arg.push(&profile);
-        let (devtools, ends) = DevTools::open()?;
+
         let mut command = self.app_command(&program, &[])?;
         command.env("HOME", &home);
         for name in USERS_DIRS {
@@ -196,16 +230,7 @@ impl ScreenChild {
                 "--password-store=basic",
                 START_PAGE,
             ])
-            .fd_mappings(vec![
-                FdMapping {
-                    parent_fd: ends.commands,
-                    child_fd: 3,
-                },
-                FdMapping {
-                    parent_fd: ends.replies,
-                    child_fd: 4,
-                },
-            ])
+            .fd_mappings(fds)
             .map_err(|e| ScreenError(format!("can't hand the browser its pipe: {e}")))?;
         let before = self.status().await?.windows;
         match self.run_app(command).await {

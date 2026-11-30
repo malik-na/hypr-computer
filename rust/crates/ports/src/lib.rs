@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::os::fd::OwnedFd;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -119,7 +120,7 @@ pub enum Action {
 }
 
 /// A web page for the screen's browser to open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct WebPage {
     /// An `http` or `https` URL with a host.
     pub url: String,
@@ -128,6 +129,9 @@ pub struct WebPage {
     /// The saved profile the browser starts on, if it isn't running yet;
     /// `None`: a fresh one. The daemon fixes it per session.
     pub profile: Option<ProfileName>,
+    /// The saved profile's lock, for the browser to inherit: the daemon's
+    /// copy, given with `profile`.
+    pub lock: Option<Arc<OwnedFd>>,
 }
 
 /// A page the screen's browser opened, as it ended up.
