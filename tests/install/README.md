@@ -275,7 +275,7 @@ on top of the above (one feature per PR):
 | Branch | Feature | Tests |
 |---|---|---|
 | `tests/170-1` | `install.sh --uninstall` and `hypr-computer uninstall` | `rust/tests/tests/uninstall_spec.rs`, `cli_uninstall_spec.rs` |
-| `tests/170-2` | an interrupted install or update leaves the previous version in place | `rust/tests/tests/install_interrupted_spec.rs` |
+| `tests/170-2` | an interrupted install or update leaves the previous version in place | `rust/tests/tests/install_interrupted_spec.rs` (helpers `spec170/interrupt.rs`) |
 | `tests/170-3` | re-pointing a client never loses its registration | `rust/tests/tests/install_repoint_spec.rs` |
 
 Helpers: `rust/tests/spec170/` (on top of `spec40`). All of them run in a
@@ -383,10 +383,15 @@ How the tests interrupt it, which the installer must allow:
   the real program. Calls are in `$HC_FAKE_STATE/cp.log`. The tests check the
   fault fired.
 - **A signal.** The installer runs in its own process group. When
-  `$HC_FAKE_STATE/systemctl-interrupt` holds `VERB SIGNAL` (for example
-  `daemon-reload INT`), the fake `systemctl`'s first call with that verb
-  removes the trigger and sends `SIGNAL` to its process group, as the
-  terminal does on Ctrl-C, then dies of it. A test also sends SIGINT to the
+  `$HC_FAKE_STATE/systemctl-interrupt` holds `VERB SIGNAL [WORD]` (for
+  example `is-active INT check`), the fake `systemctl`'s first call with that
+  verb, made by a program whose command line has the word `WORD` if one is
+  given, removes the trigger and sends `SIGNAL` to its process group, as the
+  terminal does on Ctrl-C, then dies of it. `is-active ... check` is the
+  self-check's (`hypr-computer check` asks `systemctl --user is-active
+  hypr-computer.socket`), so it lands after the new files are in place: the
+  installer must run the self-check as `~/.local/lib/hypr-computer/hypr-computer
+  check` (layer 3), in the same process group (not a new session). A test also sends SIGINT to the
   group the moment anything under `~/.local/lib/hypr-computer` changes (in
   the middle of the copies). Any of these may land at any point before the
   install's end; the result must be the same.

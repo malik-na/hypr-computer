@@ -16,9 +16,11 @@
 #   RemoveOnStop=yes, as systemd does. Stopping only the service while the
 #   socket is active starts it again, as the next connection would. Every
 #   pid it started is in $HC_FAKE_STATE/daemon.pids, for the test to kill.
-# - #170: when $HC_FAKE_STATE/systemctl-interrupt holds `VERB SIGNAL`, the
-#   first call with that verb removes the file and sends SIGNAL to its own
-#   process group (as a terminal's Ctrl-C does), then dies of it.
+# - #170: when $HC_FAKE_STATE/systemctl-interrupt holds `VERB SIGNAL [WORD]`,
+#   the first call with that verb (made by a program whose command line has
+#   WORD, if given: `check` for the self-check) removes the file and sends
+#   SIGNAL to its own process group (as a terminal's Ctrl-C does), then dies
+#   of it.
 s=${HC_FAKE_STATE:?the install fakes need HC_FAKE_STATE}
 printf '%s\n' "$*" >> "$s/systemctl.log"
 d="$s/systemd"; mkdir -p "$d/enabled" "$d/active"
@@ -34,8 +36,9 @@ done
 if [ "$user" = 0 ]; then printf 'systemctl %s\n' "$*" >> "$s/forbidden.log"; exit 1; fi
 verb=${words[0]:-}; units=("${words[@]:1}")
 if [ -e "$s/systemctl-interrupt" ]; then
-  read -r iverb isig < "$s/systemctl-interrupt" || true
-  if [ "$iverb" = "$verb" ]; then
+  read -r iverb isig iword < "$s/systemctl-interrupt" || true
+  parent=$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null || true)
+  if [ "$iverb" = "$verb" ] && { [ -z "${iword:-}" ] || [[ " $parent " == *" $iword "* ]]; }; then
     rm -f "$s/systemctl-interrupt"
     printf 'interrupt %s at %s\n' "$isig" "$verb" >> "$s/interrupts.log"
     kill -s "$isig" 0
