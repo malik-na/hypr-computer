@@ -1,7 +1,7 @@
 //! The Wayland protocols the screen speaks, as Smithay handlers: surfaces and
-//! shared-memory buffers (dmabufs are in `dmabuf.rs`), xdg-shell windows and popups, server-side
+//! shared-memory buffers, xdg-shell windows and popups, server-side
 //! decorations (that is, none drawn), viewports, and the output. The seat is
-//! in `seat.rs`.
+//! in `seat.rs`, GPU buffers (linux-dmabuf) in `dmabuf.rs`.
 
 use std::sync::LazyLock;
 use std::time::Instant;
