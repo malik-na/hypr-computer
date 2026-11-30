@@ -39,8 +39,11 @@ for i in $(seq 1 50); do [ -f $B/fixture.ready ] && break; sleep 0.1; done
 [ -f $B/fixture.ready ] || {{ cat $B/fixture.log; exit 1; }}
 """
 
-# v0.8 works on the user's screen: its tasks run on workspace 9, with a throwaway browser profile.
+# v0.8 works on the user's screen: its tasks run on workspace 9, with a throwaway browser profile. The agent
+# may also open windows on v0.8's agent display. Prep notes the windows already open, which are never closed.
+WINDOWS = "hyprctl -j clients | python3 -c 'import json,sys;[print(c[\"pid\"]) for c in json.load(sys.stdin)]'"
 DESKTOP_PREP = f"""
+{WINDOWS} > $B/windows_before
 hyprctl -j activeworkspace | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])' > $B/prev_ws
 hyprctl dispatch 'hl.dsp.focus({{workspace = {WORKSPACE}}})' >/dev/null
 """
@@ -49,13 +52,18 @@ STOP_FIXTURES = """
 for p in $(cat $B/pids 2>/dev/null); do kill $p 2>/dev/null || true; done
 """
 
-# Closes every window on workspace 9 (the agent's) and removes the browser profile.
+# Closes the windows the agent opened on workspace 9 or the agent display, and removes the browser profile.
+# A failure here stops the run (set -e), since the next task would start among this one's windows.
+AGENTS_WINDOWS = ("hyprctl -j clients | python3 -c 'import json,sys;old=set(open(sys.argv[1]).read().split());"
+                  "[print(c[\"pid\"]) for c in json.load(sys.stdin) if str(c[\"pid\"]) not in old and "
+                  f"c[\"workspace\"].get(\"name\") in (\"{WORKSPACE}\",\"hypr-computer\",\"special:hypr-computer\")]' "
+                  "$B/windows_before")
 DESKTOP_TEARDOWN = f"""
-for p in $(hyprctl -j clients | python3 -c 'import json,sys;[print(c["pid"]) for c in json.load(sys.stdin) if c["workspace"]["id"]=={WORKSPACE}]'); do
-  kill $p 2>/dev/null || true
-done
+new=$({AGENTS_WINDOWS})
+for p in $new; do kill $p 2>/dev/null || true; done
 pkill -f -- "--user-data-dir=$B/chrome" 2>/dev/null || true
-sleep 0.5
+for i in $(seq 1 50); do left=$({AGENTS_WINDOWS}); [ -z "$left" ] && break; sleep 0.1; done
+[ -z "$left" ] || {{ echo "windows the agent opened are still open: pids $left" >&2; exit 1; }}
 rm -rf $B/chrome
 prev=$(cat $B/prev_ws 2>/dev/null || echo 1)
 hyprctl dispatch "hl.dsp.focus({{workspace = $prev}})" >/dev/null

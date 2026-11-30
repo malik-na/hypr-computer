@@ -225,7 +225,10 @@ def main() -> int:
                     stats |= server_time(args.host, record_dir) if record_dir else {"server_ms": None}
                     ok = remote(args.host, task.check).returncode == 0
             finally:
-                remote(args.host, TEARDOWN)
+                down = remote(args.host, TEARDOWN)
+                if down.returncode != 0:
+                    raise SystemExit(f"teardown failed for {task.id}, so the next task would start among its "
+                                     f"windows:\n{down.stderr}")
             row = {"task": task.id, "rep": rep + 1, "success": ok, "label": args.label, **stats}
             rows.append(row)
             with summary.open("a") as f:
