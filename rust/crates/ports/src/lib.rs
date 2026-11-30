@@ -170,9 +170,11 @@ pub trait Screen: Send + Sync {
         Box::pin(async { Err(ScreenError("this screen has no browser".to_owned())) })
     }
     /// The app whose window is in front: the file name of the program
-    /// [`Screen::launch`] started that the window belongs to (that program's
-    /// or a child's of it), or `domain::limits::BROWSER` for the browser's.
-    /// `None` with no window in front, or one no launch made.
+    /// [`Screen::launch`] started, if that process made the window, or
+    /// `domain::limits::BROWSER` for the browser's; for a window any other
+    /// process made (a child of one of those, say), the file name of the
+    /// program that process runs. `None` with no window in front, or one
+    /// whose process is gone.
     fn front_app(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async { None })
     }

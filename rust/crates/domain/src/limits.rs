@@ -78,8 +78,8 @@ impl fmt::Display for Refusal {
             ),
             Refusal::App { app } => write!(
                 f,
-                "Refused: the user hasn't allowed agents to use {app}. Ask the user to allow it \
-                 (hypr-computer allow)."
+                "Refused: {app} isn't an app the user has allowed agents to use. Ask the user to \
+                 allow it (hypr-computer allow)."
             ),
             Refusal::NoApp => f.write_str(
                 "Refused: the user has limited agents to some apps, and no window of one of them is \
