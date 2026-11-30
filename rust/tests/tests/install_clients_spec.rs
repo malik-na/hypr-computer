@@ -57,7 +57,8 @@ fn every_client_starts_the_installed_shim() {
     lab.publish("v1.0.0", &[], false, true);
     seed(&lab);
 
-    lab.install(&["--yes", "--no-system", ALL]).assert_ok("the install");
+    lab.install(&["--yes", "--no-system", ALL])
+        .assert_ok("the install");
 
     for client in CLIENTS {
         lab.assert_points_at_shim(client);
@@ -70,14 +71,24 @@ fn everything_else_in_the_client_files_is_kept() {
     lab.publish("v1.0.0", &[], false, true);
     seed(&lab);
 
-    lab.install(&["--yes", "--no-system", ALL]).assert_ok("the install");
+    lab.install(&["--yes", "--no-system", ALL])
+        .assert_ok("the install");
 
-    let codex: toml::Table = fs::read_to_string(lab.codex_config()).unwrap().parse().unwrap();
+    let codex: toml::Table = fs::read_to_string(lab.codex_config())
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(codex["model"].as_str(), Some("o3"));
-    assert_eq!(codex["mcp_servers"]["other"]["command"].as_str(), Some("other-mcp"));
+    assert_eq!(
+        codex["mcp_servers"]["other"]["command"].as_str(),
+        Some("other-mcp")
+    );
     let oc = read_json(&lab.opencode_config()).unwrap();
     assert_eq!(oc["theme"], "tokyonight");
-    assert_eq!(oc["mcp"]["servers"]["other"]["command"], json!(["other-mcp"]));
+    assert_eq!(
+        oc["mcp"]["servers"]["other"]["command"],
+        json!(["other-mcp"])
+    );
     let gemini = read_json(&lab.gemini_config()).unwrap();
     assert_eq!(gemini["theme"], "Dracula");
     assert_eq!(gemini["mcpServers"]["other"]["command"], "other-mcp");
@@ -85,7 +96,10 @@ fn everything_else_in_the_client_files_is_kept() {
     assert_eq!(cursor["mcpServers"]["other"]["command"], "other-mcp");
     assert_eq!(
         lab.claude_server("other"),
-        Some(("user".to_owned(), vec!["other-mcp".to_owned(), "--x".to_owned()]))
+        Some((
+            "user".to_owned(),
+            vec!["other-mcp".to_owned(), "--x".to_owned()]
+        ))
     );
 }
 
@@ -96,12 +110,19 @@ fn auto_registers_only_the_clients_whose_folder_exists() {
     fs::create_dir_all(lab.home().join(".gemini")).unwrap();
     fs::create_dir_all(lab.home().join(".cursor")).unwrap();
 
-    lab.install(&["--yes", "--no-system"]).assert_ok("the install");
+    lab.install(&["--yes", "--no-system"])
+        .assert_ok("the install");
 
     lab.assert_points_at_shim("gemini");
     lab.assert_points_at_shim("cursor");
-    assert!(!lab.home().join(".codex").exists(), "codex isn't set up here");
-    assert!(!lab.home().join(".config/opencode").exists(), "opencode isn't set up here");
+    assert!(
+        !lab.home().join(".codex").exists(),
+        "codex isn't set up here"
+    );
+    assert!(
+        !lab.home().join(".config/opencode").exists(),
+        "opencode isn't set up here"
+    );
     assert_eq!(lab.entry("claude"), None, "claude isn't set up here");
 }
 
@@ -110,15 +131,27 @@ fn running_it_again_changes_no_client() {
     let lab = Lab::for_installer();
     lab.publish("v1.0.0", &[], false, true);
     seed(&lab);
-    lab.install(&["--yes", "--no-system", ALL]).assert_ok("the install");
-    let files = [lab.codex_config(), lab.opencode_config(), lab.gemini_config(), lab.cursor_config()];
+    lab.install(&["--yes", "--no-system", ALL])
+        .assert_ok("the install");
+    let files = [
+        lab.codex_config(),
+        lab.opencode_config(),
+        lab.gemini_config(),
+        lab.cursor_config(),
+    ];
     let before: Vec<Vec<u8>> = files.iter().map(|f| fs::read(f).unwrap()).collect();
     let claude = lab.claude_server("hypr-computer");
 
-    lab.install(&["--yes", "--no-system", ALL]).assert_ok("the second install");
+    lab.install(&["--yes", "--no-system", ALL])
+        .assert_ok("the second install");
 
     for (f, b) in files.iter().zip(&before) {
-        assert_eq!(&fs::read(f).unwrap(), b, "{} changed on a re-run", f.display());
+        assert_eq!(
+            &fs::read(f).unwrap(),
+            b,
+            "{} changed on a re-run",
+            f.display()
+        );
     }
     assert_eq!(lab.claude_server("hypr-computer"), claude);
 }
@@ -136,11 +169,16 @@ fn the_entrys_own_settings_are_kept() {
     )
     .unwrap();
 
-    lab.install(&["--yes", "--no-system", "--clients=gemini"]).assert_ok("the install");
+    lab.install(&["--yes", "--no-system", "--clients=gemini"])
+        .assert_ok("the install");
 
     lab.assert_points_at_shim("gemini");
     let entry = lab.entry("gemini").unwrap();
-    assert_eq!(entry["env"], json!({"HYPR_COMPUTER_MAX_EDGE": "1024"}), "{entry:#}");
+    assert_eq!(
+        entry["env"],
+        json!({"HYPR_COMPUTER_MAX_EDGE": "1024"}),
+        "{entry:#}"
+    );
     assert_eq!(entry["timeout"], 30000, "{entry:#}");
 }
 

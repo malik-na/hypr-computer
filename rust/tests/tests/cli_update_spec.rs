@@ -23,10 +23,7 @@ fn lib(lab: &Lab) -> PathBuf {
     let record = lab.env.path("install-args");
     fs::write(
         dir.join("install.sh"),
-        format!(
-            "printf '%s\\n' \"$@\" > '{}'\nexit 3\n",
-            record.display()
-        ),
+        format!("printf '%s\\n' \"$@\" > '{}'\nexit 3\n", record.display()),
     )
     .unwrap();
     dir
@@ -51,9 +48,18 @@ fn update_runs_the_installer_next_to_the_cli_with_its_arguments() {
     let lab = Lab::new();
     let dir = lib(&lab);
 
-    let ran = update(&lab, &dir.join("hypr-computer"), &["--ref=v1.2.3", "--no-system"]);
+    let ran = update(
+        &lab,
+        &dir.join("hypr-computer"),
+        &["--ref=v1.2.3", "--no-system"],
+    );
 
-    assert_eq!(ran.code, Some(3), "update exits with the installer's status\n{}", ran.said());
+    assert_eq!(
+        ran.code,
+        Some(3),
+        "update exits with the installer's status\n{}",
+        ran.said()
+    );
     assert_eq!(recorded(&lab), ["--update", "--ref=v1.2.3", "--no-system"]);
 }
 
