@@ -4,7 +4,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use domain::limits::{Action, Refusal as LimitRefusal, is_password_manager, normalize_site};
+use domain::limits::{
+    Action, BROWSER, Refusal as LimitRefusal, is_browser, is_password_manager, normalize_site,
+};
 use ports::{BoxFuture, Png, Screen};
 use serde_json::{Map, Value};
 
@@ -291,8 +293,8 @@ async fn allowed(
             session.allows(Action::Launch {
                 program: text("app"),
             })?;
-            // A password manager started by a program that is allowed, such
-            // as a terminal or a shell, is refused too.
+            // A password manager or a browser started by a program that is
+            // allowed, such as a terminal or a shell, is refused too.
             launched_by_args(args)
         }
         Effect::Open => {
@@ -302,8 +304,9 @@ async fn allowed(
     }
 }
 
-/// Refuses a launch whose arguments name a password manager: each word of
-/// each argument is taken as a program, whose file name counts.
+/// Refuses a launch whose arguments name a password manager or a browser
+/// (which would skip the proxy): each word of each argument is taken as a
+/// program, whose file name counts.
 fn launched_by_args(args: &Map<String, Value>) -> Result<(), LimitRefusal> {
     let words = args
         .get("args")
@@ -317,6 +320,11 @@ fn launched_by_args(args: &Map<String, Value>) -> Result<(), LimitRefusal> {
         if is_password_manager(name) {
             return Err(LimitRefusal::PasswordManager {
                 name: name.to_owned(),
+            });
+        }
+        if is_browser(name) && name != BROWSER {
+            return Err(LimitRefusal::Browser {
+                program: name.to_owned(),
             });
         }
     }
