@@ -54,6 +54,4 @@
 #![allow(dead_code)]
 
 /// The tools that take `screenshot`.
-pub const SHOT_TOOLS: [&str; 7] = [
-    "click", "move", "type", "key", "scroll", "drag", "open_url",
-];
+pub const SHOT_TOOLS: [&str; 7] = ["click", "move", "type", "key", "scroll", "drag", "open_url"];
