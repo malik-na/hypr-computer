@@ -63,3 +63,6 @@ Copy `summary` back the same way (`cat` it) before recording it.
 | `live_suite_tools.rs` | each tool, end to end: screenshot, launch_app, move, click, scroll, drag, type, key, open_url (one Claude Code run, one test per tool) |
 | `live_suite_stop.rs` | #28: `stop <agent>` refuses a working agent's calls, its screen stays, `resume <agent>` lets it go on |
 | `live_suite_log.rs` | #34: the action log has every call, typed text by its length only, files the user's only; what was typed and a page's query are nowhere else |
+| `live_suite_limits.rs` | #31/#32: `allow --read-only` lets the agent only look; `allow <app>` lets it start and use only that app (and no browser); `allow --sites` keeps its browser to those sites, after a redirect too, and the server of an unlisted site is never reached; each refusal tells it to ask the user |
+| `live_suite_password_managers.rs` | #31: with no limits, a password manager is refused by its name, and one behind an innocent program name is never shown and is ended |
+| `live_suite_profiles.rs` | #33: a login (a cookie) made in a saved profile is there in the next session that names it, and not in a session that names none |
