@@ -6,15 +6,11 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use screen::SIZE;
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::Offscreen;
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
-use smithay::reexports::pixman;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::utils::Transform;
@@ -27,6 +23,7 @@ use smithay::wayland::shm::ShmState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 
+use crate::backend::Backend;
 use crate::keymap::Keymap;
 use crate::reading::Reading;
 use crate::seat::new_seat;
@@ -75,9 +72,7 @@ pub struct State {
     /// How many renders changed what is on the screen.
     pub frame: u64,
 
-    pub renderer: PixmanRenderer,
-    /// What the screen is rendered into; kept, so a render redraws only what changed.
-    pub target: pixman::Image<'static, 'static>,
+    pub backend: Backend,
     pub damage: OutputDamageTracker,
 
     pub compositor_state: CompositorState,
@@ -101,8 +96,7 @@ impl State {
         loop_handle: LoopHandle<'static, State>,
         desktop: Option<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut renderer = PixmanRenderer::new()?;
-        let target = renderer.create_buffer(Fourcc::Argb8888, (WIDTH, HEIGHT).into())?;
+        let backend = Backend::pixman()?;
 
         let output = Output::new(
             "hypr-computer".to_owned(),
@@ -163,8 +157,7 @@ impl State {
             last_commit: Instant::now(),
             reading: Reading::default(),
             frame: 0,
-            renderer,
-            target,
+            backend,
             damage,
             keymap: Keymap::us()?,
         };
