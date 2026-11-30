@@ -7,10 +7,8 @@ The [installer](../README.md#install) registers hypr-computer with Claude Code, 
 - **Image support.** `screenshot` returns MCP `image` content. Both the client
   and the model must accept images in tool results. Without that, the model
   can't see the screen, and clicking blind doesn't work.
-- **Screenshot size.** The default long edge of 1456 px is below the size where
-  Claude shrinks images, so click coordinates stay accurate. If your model
-  shrinks images at a smaller size, set `HYPR_COMPUTER_MAX_EDGE` in the server's
-  environment (for example `1024`). Coordinates follow that size automatically.
+- **Screenshot size.** `screenshot` returns a 1280x800 PNG, below the size where
+  Claude shrinks images, so click coordinates stay accurate. The size is fixed.
 
 ## Configuration snippets
 
@@ -197,5 +195,5 @@ build. Add the following under `mcpServers`, then press refresh:
 
 Register a **stdio** server named `hypr-computer`. Its command is
 `/home/USER/.local/lib/hypr-computer/hypr-computer-shim`, with no arguments.
-To shrink screenshots for a model with a smaller image limit, add
-`HYPR_COMPUTER_MAX_EDGE=<pixels>` to the server's environment.
+The shim only joins the client's input and output to the daemon, so the server
+takes no environment: [settings](reference.md#settings) go to the daemon.
