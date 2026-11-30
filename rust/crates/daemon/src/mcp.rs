@@ -24,7 +24,7 @@ Controls a screen of your own, with its own apps and browser. Every turn is slow
 calls as possible:
 - Coordinates are pixels in the latest screenshot.
 - Pass `screenshot: true` on an action (click, type, key, scroll, ...) instead of calling \
-screenshot afterwards.
+screenshot afterwards. `open_url` and `batch` end with one unless you pass `screenshot: false`.
 - When you know the next few actions (click a field, type, press Return), send them in one \
 `batch`: a form is one batch, not a call per field.
 - Use keyboard shortcuts where they exist (ctrl+l address bar, Tab next field, Return).

@@ -114,8 +114,13 @@ pub fn choice<'a>(
 
 /// An optional true or false; none given is `false`.
 pub fn flag(args: &Map<String, Value>, name: &str) -> Result<bool, CallError> {
+    flag_or(args, name, false)
+}
+
+/// An optional true or false; none given is `default`.
+pub fn flag_or(args: &Map<String, Value>, name: &str, default: bool) -> Result<bool, CallError> {
     match args.get(name) {
-        None | Some(Value::Null) => Ok(false),
+        None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(other) => Err(invalid(format!(
             "`{name}` must be true or false, not {other}"
@@ -130,5 +135,17 @@ pub fn screenshot_schema() -> Value {
         "default": false,
         "description": "Also return a screenshot of your screen taken after the action, \
                         so you see its result without another call. Default false.",
+    })
+}
+
+/// The `screenshot` argument of a tool that shows the screen unless told not
+/// to, as its schema says it.
+pub fn screenshot_on_schema() -> Value {
+    json!({
+        "type": "boolean",
+        "default": true,
+        "description": "End with a screenshot of your screen taken after the action, so you \
+                        see its result without another call. On by default; pass false to \
+                        leave it out.",
     })
 }
