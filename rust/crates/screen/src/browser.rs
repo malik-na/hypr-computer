@@ -3,7 +3,8 @@
 //! ends with the screen), with a fresh profile in the screen's own directory
 //! or a saved one the user made, and a home of its own (deleted with it, so
 //! none of the user's browser settings, certificates or caches are used),
-//! extensions off and accessibility on. A browser on a saved profile is
+//! extensions off, its password manager off (see `passwords`) and
+//! accessibility on. A browser on a saved profile is
 //! closed, not killed, at teardown, so that it writes its cookies.
 //!
 //! The daemon drives it over its DevTools pipe (see `devtools`). A page has
@@ -187,6 +188,13 @@ impl ScreenChild {
                 _ => {}
             }
         }
+        // Before it starts, so it never offers or fills a saved password.
+        crate::passwords::turn_off(&profile).map_err(|e| {
+            ScreenError(format!(
+                "can't turn off the browser's password manager in {}: {e}",
+                profile.display()
+            ))
+        })?;
         let (devtools, ends) = DevTools::open()?;
         let mut fds = vec![
             FdMapping {

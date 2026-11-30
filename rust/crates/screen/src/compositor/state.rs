@@ -6,19 +6,16 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use screen::SIZE;
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::Offscreen;
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
-use smithay::reexports::pixman;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::utils::Transform;
 use smithay::wayland::compositor::{CompositorClientState, CompositorState};
+use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
@@ -27,6 +24,7 @@ use smithay::wayland::shm::ShmState;
 use smithay::wayland::viewporter::ViewporterState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 
+use crate::backend::Backend;
 use crate::keymap::Keymap;
 use crate::reading::Reading;
 use crate::seat::new_seat;
@@ -74,15 +72,17 @@ pub struct State {
     pub reading: Reading,
     /// How many renders changed what is on the screen.
     pub frame: u64,
+    /// How many commits gave a surface a dmabuf buffer.
+    pub dmabuf_commits: u64,
 
-    pub renderer: PixmanRenderer,
-    /// What the screen is rendered into; kept, so a render redraws only what changed.
-    pub target: pixman::Image<'static, 'static>,
+    pub backend: Backend,
     pub damage: OutputDamageTracker,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
+    /// linux-dmabuf; its global exists only on GLES (`dmabuf.rs`).
+    pub dmabuf_state: DmabufState,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub seat: Seat<State>,
@@ -101,8 +101,7 @@ impl State {
         loop_handle: LoopHandle<'static, State>,
         desktop: Option<PathBuf>,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut renderer = PixmanRenderer::new()?;
-        let target = renderer.create_buffer(Fourcc::Argb8888, (WIDTH, HEIGHT).into())?;
+        let backend = Backend::from_env()?;
 
         let output = Output::new(
             "hypr-computer".to_owned(),
@@ -135,6 +134,7 @@ impl State {
             compositor_state: CompositorState::new::<State>(&display),
             xdg_shell_state: XdgShellState::new::<State>(&display),
             shm_state: ShmState::new::<State>(&display, vec![]),
+            dmabuf_state: DmabufState::new(),
             seat_state,
             data_device_state: DataDeviceState::new::<State>(&display),
             seat,
@@ -163,12 +163,13 @@ impl State {
             last_commit: Instant::now(),
             reading: Reading::default(),
             frame: 0,
-            renderer,
-            target,
+            dmabuf_commits: 0,
+            backend,
             damage,
             keymap: Keymap::us()?,
         };
         state.send_keymap()?;
+        state.offer_dmabuf()?;
         Ok(state)
     }
 
