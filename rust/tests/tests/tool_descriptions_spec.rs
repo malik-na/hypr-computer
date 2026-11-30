@@ -42,7 +42,10 @@ fn batch_says_it_is_for_forms_and_several_steps_and_takes_screenshot() {
     let all = descriptions();
     let d = of(&all, "batch");
     for word in ["form", "step", "screenshot"] {
-        assert!(d.contains(word), "batch's description must mention `{word}`: {d}");
+        assert!(
+            d.contains(word),
+            "batch's description must mention `{word}`: {d}"
+        );
     }
 }
 
