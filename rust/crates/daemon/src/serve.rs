@@ -26,6 +26,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Runs until `stop` is cancelled, which `watch_signals` does on SIGTERM or
 /// SIGINT.
+#[allow(clippy::too_many_arguments)] // one handle per adapter the daemon is given
 pub async fn run(
     listening: Listening,
     clock: Arc<dyn Clock>,
