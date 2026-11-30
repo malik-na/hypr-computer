@@ -4,9 +4,10 @@
 //! page. Written from the spec (#32, specs/Limits.tla) alone; spec32/ says
 //! what interface it assumes, and how the sites work without the internet.
 //!
-//! The tests that talk to the proxy themselves need no browser. The ones
-//! that open pages in the browser pass with a SKIPPED note where no
-//! Chromium-family browser is installed (or `HC32_BROWSER=none`).
+//! The tests that talk to the proxy themselves need no browser. The ones that
+//! open pages in the browser pass with a SKIPPED note where no
+//! Chromium-family browser is installed (or `HC_BROWSER=none`); on CI
+//! (`CI=true`) they fail instead, unless `HC_BROWSER=none` is set.
 #![forbid(unsafe_code)]
 
 #[path = "../spec32/mod.rs"]

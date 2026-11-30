@@ -627,7 +627,7 @@ impl Agent {
     /// skipped.
     pub fn has_browser(&self) -> bool {
         if !self.found {
-            eprintln!("SKIPPED: no Chromium-family browser is installed on this machine");
+            skip("no Chromium-family browser is installed on this machine");
         }
         self.found
     }
@@ -649,4 +649,19 @@ impl Drop for Agent {
     fn drop(&mut self) {
         procs::reap(self.browser.mark());
     }
+}
+
+/// Skips a browser test, saying why, except on CI (`CI=true`), where a test
+/// that can't run its browser fails instead, so a green CI means the browser
+/// features were tested. `HC_BROWSER=none` opts out on purpose: no browser,
+/// and the tests skip even on CI.
+pub fn skip(why: &str) {
+    let on_ci = std::env::var_os("CI").is_some_and(|v| v == "true");
+    let opted_out = std::env::var_os("HC_BROWSER").is_some_and(|v| v == "none");
+    assert!(
+        !on_ci || opted_out,
+        "on CI a browser test may not skip ({why}); install a Chromium-family \
+         browser, point HC_BROWSER at one, or set HC_BROWSER=none to skip on purpose"
+    );
+    eprintln!("SKIPPED: {why}");
 }

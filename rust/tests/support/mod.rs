@@ -309,6 +309,15 @@ impl Daemon {
         rest[..rest.find(')').unwrap()].parse().unwrap()
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Waits up to `timeout` for the daemon to exit; `None` if it hasn't.
+    pub fn wait_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
+        wait_exit(&mut self.child, timeout)
+    }
+
     pub fn is_running(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
     }
@@ -370,8 +379,12 @@ pub struct Shim {
 
 impl Shim {
     pub fn start(env: &Env) -> Self {
-        let mut child = env
-            .command(&shim_bin())
+        Self::spawn(env.command(&shim_bin()))
+    }
+
+    /// Starts `cmd` as the shim, as an agent starts its MCP server.
+    pub fn spawn(mut cmd: Command) -> Self {
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -476,6 +489,10 @@ impl Shim {
         assert!(resp.get("error").is_none(), "initialize failed: {resp}");
         self.notify("notifications/initialized");
         resp["result"].clone()
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     pub fn kill(&mut self) {
