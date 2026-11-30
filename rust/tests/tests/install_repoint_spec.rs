@@ -286,3 +286,127 @@ fn register_on_a_full_disk_fails_and_leaves_the_file_byte_for_byte() {
         );
     }
 }
+
+/// Runs the fake claude with `args`, as the user would.
+fn claude(lab: &Lab, args: &[&str]) {
+    let mut cmd = lab.command(&lab.fakebin().join("claude"));
+    cmd.args(args);
+    lab.run(cmd, Duration::from_secs(10))
+        .assert_ok(&format!("claude {}", args.join(" ")));
+}
+
+/// Owner's decision: re-pointing and uninstalling touch only claude's user
+/// and local scope. A project's `.mcp.json` is the team's (shared, maybe in
+/// git): its hypr-computer entry is left byte for byte, and the output says
+/// so (names the file).
+#[test]
+fn a_project_scope_entry_is_left_byte_for_byte_by_the_install_and_the_uninstall() {
+    let lab = Lab::for_installer();
+    lab.publish("v1.0.0", &[], false, true);
+    fs::write(lab.home().join(".claude.json"), "{}").unwrap();
+    let project = lab.home().join("work/team-repo");
+    fs::create_dir_all(&project).unwrap();
+    let mcp = project.join(".mcp.json");
+    let text = "{\n  \"mcpServers\": {\n    \"hypr-computer\": {\"command\": \"/opt/team/hypr-computer-shim\", \"args\": []},\n    \"team-tool\": {\"command\": \"team-mcp\"}\n  }\n}\n";
+    fs::write(&mcp, text).unwrap();
+
+    let mut install = bash(
+        &lab,
+        &checkout_script(),
+        &["--yes", "--no-system", "--clients=claude"],
+    );
+    install.current_dir(&project);
+    let ran = lab.run(install, spec40::install::INSTALL_TIMEOUT);
+
+    assert_eq!(
+        fs::read_to_string(&mcp).unwrap(),
+        text,
+        "the install changed the project's .mcp.json\n{}",
+        ran.said()
+    );
+    assert_names(&ran, ".mcp.json");
+
+    let mut uninstall = lab.installer_command(Path::new("bash"));
+    uninstall
+        .arg(installed_script(&lab))
+        .args(["--uninstall", "--yes"])
+        .current_dir(&project);
+    let ran = lab.run(uninstall, spec40::install::INSTALL_TIMEOUT);
+
+    assert_eq!(
+        fs::read_to_string(&mcp).unwrap(),
+        text,
+        "the uninstall changed the project's .mcp.json\n{}",
+        ran.said()
+    );
+    assert_names(&ran, ".mcp.json");
+}
+
+/// hypr-computer in both claude's local and user scope, and the add fails:
+/// the installer puts back only what it removed, so both entries are as they
+/// were (the user-scope one isn't removed in the local one's place).
+#[test]
+fn a_failed_add_keeps_both_a_local_and_a_user_scope_entry() {
+    let lab = Lab::for_installer();
+    lab.publish("v1.0.0", &[], false, true);
+    fs::write(lab.home().join(".claude.json"), "{}").unwrap();
+    lab.claude_add("hypr-computer", &["/opt/user/hypr-computer-shim"]);
+    claude(
+        &lab,
+        &[
+            "mcp",
+            "add",
+            "--scope",
+            "local",
+            "hypr-computer",
+            "--",
+            "/opt/local/hypr-computer-shim",
+            "--local",
+        ],
+    );
+    let had = snapshot(&lab.state().join("claude"), &[]);
+    claude_add_fails(&lab);
+
+    let ran = lab.install(&["--yes", "--no-system", "--clients=claude"]);
+
+    assert_eq!(
+        snapshot(&lab.state().join("claude"), &[]),
+        had,
+        "a failed add must leave claude's local and user hypr-computer entries as they were\n{}",
+        ran.said()
+    );
+    assert_names(&ran, "claude");
+}
+
+/// A user-scope hypr-computer that is an http (or sse) server, which `claude
+/// mcp get` shows with no command: the installer can't put it back as it
+/// was, so it never removes it.
+#[test]
+fn a_user_scope_http_entry_is_never_removed() {
+    let lab = Lab::for_installer();
+    lab.publish("v1.0.0", &[], false, true);
+    fs::write(lab.home().join(".claude.json"), "{}").unwrap();
+    claude(
+        &lab,
+        &[
+            "mcp",
+            "add",
+            "--transport",
+            "http",
+            "--scope",
+            "user",
+            "hypr-computer",
+            "https://mcp.example.com/hypr",
+        ],
+    );
+    let had = lab.claude_server("hypr-computer");
+
+    let ran = lab.install(&["--yes", "--no-system", "--clients=claude"]);
+
+    assert_eq!(
+        lab.claude_server("hypr-computer"),
+        had,
+        "the user's http hypr-computer server was removed or changed\n{}",
+        ran.said()
+    );
+}
