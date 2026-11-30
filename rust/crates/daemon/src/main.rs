@@ -110,10 +110,7 @@ fn main() -> ExitCode {
         browser.clone(),
     ));
     // The proxy every agent's browser goes through: on loopback only.
-    let proxy = match std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|proxy| {
-        let address = proxy.local_addr()?;
-        Ok((proxy, address))
-    }) {
+    let proxy = match proxy::Listener::bind() {
         Ok(proxy) => proxy,
         Err(e) => {
             eprintln!("hypr-computer-daemon: can't start the proxy on 127.0.0.1: {e}");
@@ -133,7 +130,7 @@ fn main() -> ExitCode {
         listening.dir.clone(),
         desktop.clone(),
         browser,
-        proxy.1,
+        proxy.address(),
         profiles.clone(),
     ));
     let desktop = adapters::desktop(
@@ -153,7 +150,7 @@ fn main() -> ExitCode {
         log,
         notifications,
         limits,
-        proxy: proxy.0,
+        proxy,
         profiles: profiles.map(ProfileStore::new),
     };
     match runtime.block_on(serve::run(listening, stop, wiring)) {
