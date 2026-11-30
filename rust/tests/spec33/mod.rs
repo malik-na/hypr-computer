@@ -9,7 +9,9 @@
 //! Pages come from a tiny HTTP server in the test (`web`), which records the
 //! cookies the browser sends. The browser is the real Chromium of this
 //! machine, through a wrapper (`browser`) that notes each launch. Tests that
-//! need it pass with a SKIPPED note where there is none (`HC33_BROWSER=none`).
+//! need it pass with a SKIPPED note where there is none (or
+//! `HC_BROWSER=none`); on CI (`CI=true`) they fail instead, unless
+//! `HC_BROWSER=none` is set.
 //!
 //! # The interface these tests assume
 //!
@@ -816,7 +818,7 @@ impl World {
     /// skipped.
     pub fn has_browser(&self) -> bool {
         if !self.found {
-            eprintln!("SKIPPED: no Chromium-family browser is installed on this machine");
+            skip("no Chromium-family browser is installed on this machine");
         }
         self.found
     }
@@ -888,4 +890,19 @@ impl Drop for World {
         drop(self.daemon.take());
         procs::reap(self.browser.mark());
     }
+}
+
+/// Skips a browser test, saying why, except on CI (`CI=true`), where a test
+/// that can't run its browser fails instead, so a green CI means the browser
+/// features were tested. `HC_BROWSER=none` opts out on purpose: no browser,
+/// and the tests skip even on CI.
+pub fn skip(why: &str) {
+    let on_ci = std::env::var_os("CI").is_some_and(|v| v == "true");
+    let opted_out = std::env::var_os("HC_BROWSER").is_some_and(|v| v == "none");
+    assert!(
+        !on_ci || opted_out,
+        "on CI a browser test may not skip ({why}); install a Chromium-family \
+         browser, point HC_BROWSER at one, or set HC_BROWSER=none to skip on purpose"
+    );
+    eprintln!("SKIPPED: {why}");
 }

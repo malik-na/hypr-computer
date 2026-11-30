@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 
 use super::Env;
 
-/// This machine's Chromium-family browser: `$HC33_BROWSER` if set (`none`
-/// for no browser), otherwise the first of the usual names on PATH.
+/// This machine's Chromium-family browser: `$HC_BROWSER`, else `$HC33_BROWSER`,
+/// if set (`none` for no browser), otherwise the first of the usual names on
+/// PATH.
 pub fn find() -> Option<PathBuf> {
-    if let Some(given) = std::env::var_os("HC33_BROWSER") {
-        return (given != "none").then(|| PathBuf::from(given));
+    for var in ["HC_BROWSER", "HC33_BROWSER"] {
+        if let Some(given) = std::env::var_os(var) {
+            return (given != "none").then(|| PathBuf::from(given));
+        }
     }
     let path = std::env::var_os("PATH")?;
     let names = [
