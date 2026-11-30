@@ -18,10 +18,10 @@ If you're an agent asked to set up computer use on this machine:
 ## Working on the code
 
 ```bash
-uv run --no-project --with pytest --with 'mcp<2' --with pillow pytest -q tests   # unit and MCP tests (also run in CI)
+uv run --no-project --with pytest --with 'mcp<2' --with pillow pytest -q tests   # unit and MCP tests (the `ci` workflow, on demand)
 bash tests/e2e/update.sh                                          # install, update and rollback, on a Hyprland machine
 python3 bench/run.py --host <machine> --setup-only                # every benchmark check must fail before an agent acts
-scripts/release.sh patch                                          # release a fix: bump, wait for CI, tag, publish
+scripts/release.sh patch                                          # release a fix: bump, run the rust and ci workflows on it, tag, publish
 ```
 
 - Test the installer safely with `bash install.sh --dry-run`.
@@ -37,7 +37,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace       # unit tests, black-box tests of the real binaries, structure checks
 ```
 
-CI runs all three on x86-64 and ARM64. They need Linux, with pixman, libxkbcommon and xkeyboard-config for the agent's screen, foot, a real app the tests run on it, and dbus-daemon, for the private session bus of the notice's tests (Debian and Ubuntu: `libpixman-1-dev libxkbcommon-dev xkb-data foot fonts-dejavu-core dbus-daemon`; Arch: `pixman libxkbcommon xkeyboard-config foot ttf-dejavu dbus`).
+The `rust` workflow runs all three on x86-64 and ARM64. It runs only on demand (`gh workflow run rust --ref <branch>`), at each merge batch and at the release candidate, not on pull requests. They need Linux, with pixman, libxkbcommon and xkeyboard-config for the agent's screen, foot, a real app the tests run on it, and dbus-daemon, for the private session bus of the notice's tests (Debian and Ubuntu: `libpixman-1-dev libxkbcommon-dev xkb-data foot fonts-dejavu-core dbus-daemon`; Arch: `pixman libxkbcommon xkeyboard-config foot ttf-dejavu dbus`).
 
 Rules and what enforces them (each fails CI or `cargo test` when broken).
 
@@ -49,8 +49,8 @@ Rules and what enforces them (each fails CI or `cargo test` when broken).
 | Black-box tests live in `rust/tests/tests/`; nothing but `lib.rs` at the `rust/tests/` root | `architecture.rs`: `test_files_sit_in_the_tests_dir` |
 | Implementation PRs don't change tests; every test file matches the head of some `tests/*` branch (by content, so merge or cherry-pick as you like) | `scripts/check-tests-untouched.sh`, run by `tests-untouched.yml` and checked by `tests-untouched-selftest.yml` |
 | No `#[test]`, `#[cfg(test)]` or `proptest!` in source files | `scripts/check-tests-untouched.sh` |
-| Every TLA+ spec has a `<Spec>.md`, a correct config that passes, and buggy configs that fail on the property their `\* check:` header names | `specs/check.sh`, run by `tla.yml` |
-| Code is formatted; clippy is clean | `rust.yml`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` |
+| Every TLA+ spec has a `<Spec>.md`, a correct config that passes, and buggy configs that fail on the property their `\* check:` header names | `specs/check.sh`, run by `tla.yml` on pushes to main |
+| Code is formatted; clippy is clean | `rust.yml` (on demand, not per PR): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` |
 
 - **Adding a tool** is one file, one registry line and its test: write `rust/crates/tools/src/<name>.rs`, add `mod <name>;` to `rust/crates/tools/src/lib.rs` and `&<name>::<Tool>,` to `TOOLS` in `rust/crates/tools/src/registry.rs`. Tools are called only through `Registry::call`, the one guard; checks every call needs go there, not in the tool. A tool that only reads the screen, launches a program or opens a page says so with `Tool::effect` (the default is input to the app in front): the guard asks the user's limits (`Admit::allows`, `domain::limits`) about every call by it.
 - **Every stateful part needs a TLA+ spec in `specs/`** that fails first on a real past bug. `check.sh` finds its checks from each buggy `.cfg`'s `\* check:` header (see `specs/README.md`).
@@ -62,5 +62,6 @@ Rules and what enforces them (each fails CI or `cargo test` when broken).
 - **The notice** (#29) is `rust/crates/daemon/src/owner/notices.rs`, stepping `domain::notice`. The notification service is reached only through `ports::Notifications`; its D-Bus adapter is `rust/crates/adapters/src/notifications.rs` (zbus), on `$DBUS_SESSION_BUS_ADDRESS` or else `$XDG_RUNTIME_DIR/bus`. Tests use `spec29::Notifications`, a fake service on a private `dbus-daemon`.
 - **The user's desktop** is reached only through `ports::Desktop`; its Hyprland adapter is `rust/crates/adapters/src/hyprland.rs`. Code for another desktop is another adapter behind the same trait. Tests use `support::hyprland`, a fake Hyprland that records what it is asked.
 - **Black-box tests** are the files in `rust/tests/tests/`, one test binary each, found by Cargo: add a file, never a `[[test]]` block. Nothing but `lib.rs` goes at the `rust/tests/` root (the architecture test fails on it); helpers live in module dirs beside `tests/` and are pulled in with `#[path = "../support/mod.rs"] mod support;`. They start the real daemon, shim and screen with `rust/tests/support`, which gives each test its own runtime dir and a cleared environment. `hc-test-app` (`rust/tests/app/`) is a tiny Wayland app to put on a screen: it paints two colours and logs what happens to it, one JSON object per line; `support::app` starts it and reads its log. Never point a test at the real desktop or the real `$XDG_RUNTIME_DIR`.
+- **Browser tests** use this machine's Chromium (`chromium`, `chromium-browser` or `google-chrome` on PATH), or the one `$HC_BROWSER` names. Without one they pass with a SKIPPED note, except on CI (`CI=true`), where they fail: a green CI means the browser features were tested. `HC_BROWSER=none` skips them on purpose, CI or not.
 - **Tests and code come from different agents.** For each ticket a test agent writes the tests from the spec and pushes them to `tests/<ticket>` (they fail there: nothing is implemented). The implementation agent branches from that branch and opens the PR; it may not add, change or delete tests, and a wrong test is changed by the test agent on `tests/<ticket>`, then you rebase.
 - **Test files** are everything under `tests/`, `rust/tests/` and `rust/crates/*/tests/`, plus `*.proptest-regressions`.
