@@ -9,6 +9,7 @@
 mod allow;
 mod check;
 mod profile;
+mod register;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -49,7 +50,7 @@ const COMMANDS: &str = "usage: hypr-computer <command>
   them after that long. Password managers are never allowed.";
 
 fn main() -> ExitCode {
-    let usage = format!("{COMMANDS}\n{}", profile::USAGE);
+    let usage = format!("{COMMANDS}\n{}\n{}", profile::USAGE, register::USAGE);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [word, rest @ ..] = args.as_slice()
         && word == "allow"
@@ -65,6 +66,12 @@ fn main() -> ExitCode {
         [word] if word == "version" => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
+        }
+        [word, rest @ ..] if word == "register" => {
+            return register::run(rest).unwrap_or_else(|| {
+                eprintln!("{usage}");
+                ExitCode::from(2)
+            });
         }
         [word, rest @ ..] if word == "profile" => {
             return profile::run(rest).unwrap_or_else(|| {
