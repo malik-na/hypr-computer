@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release a new version: scripts/release.sh patch|minor|major
 #   patch: fixes (0.6.0 -> 0.6.1), minor: features (0.6.1 -> 0.7.0), major: breaking changes.
-# Bumps .claude-plugin/plugin.json, pushes that commit to main, waits for CI to pass on it,
+# Bumps .claude-plugin/plugin.json, pushes that commit to main, runs the rust and ci workflows on it and waits for both,
 # then pushes the tag and creates the GitHub Release. Users' `hypr-computer update` installs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,14 +33,18 @@ git commit -qm "Release v$next" .claude-plugin/plugin.json
 git push -q origin main
 sha=$(git rev-parse HEAD)
 
-echo "Waiting for CI on ${sha:0:10}..."
-run=""
-for _ in $(seq 1 60); do
-  run=$(gh run list --commit "$sha" --workflow ci --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)
-  [ -n "$run" ] && break; sleep 5
+# rust and ci run only on demand: dispatch both on the release commit, then wait for them.
+for wf in rust ci; do gh workflow run "$wf" --ref main >/dev/null || die "could not start the $wf workflow; v$next was not tagged"; done
+for wf in rust ci; do
+  echo "Waiting for $wf on ${sha:0:10}..."
+  run=""
+  for _ in $(seq 1 60); do
+    run=$(gh run list --workflow "$wf" --event workflow_dispatch --commit "$sha" --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)
+    [ -n "$run" ] && break; sleep 5
+  done
+  [ -n "$run" ] || die "$wf never started for ${sha:0:10}; v$next was not tagged"
+  gh run watch "$run" --exit-status >/dev/null || die "$wf failed on ${sha:0:10}; v$next was not tagged. Fix it, then run this again."
 done
-[ -n "$run" ] || die "CI never started for ${sha:0:10}; v$next was not tagged"
-gh run watch "$run" --exit-status >/dev/null || die "CI failed on ${sha:0:10}; v$next was not tagged. Fix it, then run this again."
 
 git tag -a "v$next" -m "v$next"
 git push -q origin "v$next"
