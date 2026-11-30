@@ -185,3 +185,61 @@ def test_both_versions_can_run_under_the_same_neutral_prompt():
     assert bench.system_prompt("v0.8", "hypr-computer", "neutral") == bench.NEUTRAL_SYSTEM_PROMPT
     assert bench.system_prompt("v0.8", "hypr-computer", "own") == bench.SYSTEM_PROMPT
     assert bench.system_prompt("v0.8", "cua-driver", "own") == bench.GENERIC_SYSTEM_PROMPT
+
+
+FAKE_HYPRCTL = """#!{python}
+import json, os, sys
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+windows = json.load(open({windows!r}))
+print(json.dumps([w for w in windows if w["pid"] <= 1 or alive(w["pid"])]))
+"""
+
+
+def test_teardown_closes_only_new_windows_and_never_signals_a_group_or_itself(tmp_path, monkeypatch):
+    # Hyprland can list a window with pid 0; `kill 0` would signal teardown's own process group.
+    # Apps the agent starts run in process groups of their own, as Hyprland starts them, and aren't the
+    # teardown's children: once ended, they're gone, not left as zombies the fake would still list.
+    def app():
+        start = ("import subprocess,sys;print(subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],"
+                 "start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).pid)")
+        return int(subprocess.run([sys.executable, "-c", start], capture_output=True, text=True).stdout)
+
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    old, new = app(), app()
+    try:
+        ws = lambda name: {"name": name, "type": "special" if name.startswith("special:") else "normal"}  # noqa: E731
+        (tmp_path / "windows.json").write_text(json.dumps([{"pid": old, "workspace": ws("9")}]))
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "hyprctl").write_text(FAKE_HYPRCTL.format(python=sys.executable,
+                                                              windows=str(tmp_path / "windows.json")))
+        (bin_dir / "hyprctl").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+        run = lambda *a: subprocess.run([sys.executable, FIXTURE, *a], capture_output=True, text=True)  # noqa: E731
+        before = run("windows")
+        assert before.returncode == 0
+        (tmp_path / "before").write_text(before.stdout)
+        # Opened since prep: the agent's app, and windows no teardown may signal.
+        opened = [{"pid": old, "workspace": ws("9")}, {"pid": new, "workspace": ws("9")}, {"pid": 0, "workspace": ws("9")},
+                  {"pid": 1, "workspace": ws("special:hypr-computer")}, {"pid": os.getpid(), "workspace": ws("9")},
+                  {"pid": os.getpgrp(), "workspace": ws("9")}]
+        (tmp_path / "windows.json").write_text(json.dumps(opened))
+        closed = run("close-windows", str(tmp_path / "before"), "9", "special:hypr-computer")
+        assert closed.returncode == 0, closed.stderr
+        assert not alive(new)  # the new window's process was ended
+        assert alive(old)  # a window open before prep is left alone
+    finally:
+        for pid in (old, new):
+            if alive(pid):
+                os.kill(pid, 9)
