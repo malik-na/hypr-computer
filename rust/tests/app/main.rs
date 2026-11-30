@@ -4,9 +4,12 @@
 //! up, and writes what happens to it to the file given with `--log`, one JSON
 //! object per line.
 //!
-//! `hc-test-app [--top RRGGBB] [--bottom RRGGBB] [--log PATH] [--dnd] [--app-id ID]`
+//! `hc-test-app [--top RRGGBB] [--bottom RRGGBB] [--log PATH] [--dnd] [--app-id ID]
+//! [--app-id-later ID]`
 //!
 //! `--app-id` gives the window that Wayland app id (by default it sets none).
+//! `--app-id-later` changes its app id to that one a second after its window
+//! is shown (logging `app_id` as it does), as an app that names itself late does.
 #![forbid(unsafe_code)]
 
 mod dnd;
@@ -21,6 +24,8 @@ use std::env;
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::{self, ExitCode};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use wayland_client::globals::registry_queue_init;
@@ -91,6 +96,7 @@ struct Args {
     log: Option<PathBuf>,
     dnd: bool,
     app_id: Option<String>,
+    app_id_later: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -143,6 +149,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         "runtime_dir": env::var("XDG_RUNTIME_DIR").ok(),
         "seat": app.seat,
     }));
+    if let Some(id) = args.app_id_later {
+        thread::sleep(Duration::from_secs(1));
+        // Logged first: a screen may end the app as soon as it asks.
+        app.note(&json!({"event": "app_id", "app_id": id}));
+        app.window.set_app_id(id);
+        connection.flush()?;
+    }
     loop {
         queue.blocking_dispatch(&mut app)?;
         if app.dirty {
@@ -158,6 +171,7 @@ fn parse_args() -> Result<Args, String> {
         log: None,
         dnd: false,
         app_id: None,
+        app_id_later: None,
     };
     let mut given = env::args().skip(1);
     while let Some(flag) = given.next() {
@@ -173,6 +187,7 @@ fn parse_args() -> Result<Args, String> {
             "--bottom" => args.bottom = colour(&value)?,
             "--log" => args.log = Some(PathBuf::from(value)),
             "--app-id" => args.app_id = Some(value),
+            "--app-id-later" => args.app_id_later = Some(value),
             _ => return Err(format!("unknown argument {flag:?}")),
         }
     }

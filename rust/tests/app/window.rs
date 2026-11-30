@@ -55,6 +55,13 @@ impl Window {
         self.xdg = Some((xdg, toplevel));
     }
 
+    /// Gives the open window app id `id`.
+    pub fn set_app_id(&self, id: String) {
+        if let Some((_, toplevel)) = &self.xdg {
+            toplevel.set_app_id(id);
+        }
+    }
+
     pub fn configured(&self) -> bool {
         self.configured
     }
