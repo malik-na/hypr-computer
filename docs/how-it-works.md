@@ -11,7 +11,17 @@
 
 ## Benchmarks
 
-The [`bench/`](../bench/README.md) folder runs real desktop tasks with Claude Code in headless mode, using only hypr-computer's tools. It was written for v0.8: it drives that version's tools and workspace, and it hasn't been updated for v1.0. No v1.0 results are published here.
+The [`bench/`](../bench/README.md) folder runs six real desktop tasks with Claude Code in headless mode, using only hypr-computer's tools. Each answer is checked on the machine. It runs against v1.0 and v0.8, with the same tasks and seeds, so the two can be compared.
+
+```bash
+# v1.0: builds rust/ on the target, or use binaries there with --rust-bin DIR
+python3 bench/run.py --host <ssh-host> --target rust --sync . --label v1 --reps 3
+# v0.8, from the tag v0.8.0 (the Python server is no longer in the repo), with the same system prompt
+python3 bench/run.py --host <ssh-host> --sync . --prompt neutral --label v08 --reps 3
+python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
+```
+
+With `--target rust` the runner starts a headless daemon of its own, and the agent works on its own screen. [The bench's README](../bench/README.md) has the options, such as `--without` and `--setup-only`. Results of the v1.0 run are in [PR #120](https://github.com/malik-na/hypr-computer/pull/120#issuecomment-7271834345).
 
 ## Limitations
 

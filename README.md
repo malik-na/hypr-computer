@@ -14,7 +14,7 @@ hypr-computer gives agents like Claude Code, Codex, Cursor and Gemini CLI the ab
 curl -fsSL malik-na.github.io/hypr-computer | bash
 ```
 
-You need Linux on x86-64 or ARM64, systemd's user manager, and Hyprland 0.55 or newer to watch your agents live. For `open_url` you also need a Chromium-family browser. The installer shows its plan and asks before it changes anything. It downloads prebuilt binaries, sets everything up, including your agents, and never uses `sudo`. If its self-check fails during an update, it puts the previous version back.
+You need Linux on x86-64 or ARM64, systemd's user manager, and Hyprland to watch your agents live (tested on 0.57.2). For `open_url` you also need a Chromium-family browser. The installer shows its plan and asks before it changes anything. It downloads prebuilt binaries, sets everything up, including your agents, and never uses `sudo`. If its self-check fails during an update, it puts the previous version back.
 
 Then restart your agent and ask it something like *"Open github.com in a private window"*. The agent works on [a screen of its own](docs/reference.md#the-agents-screen), so you can keep using yours. To see what it's doing, press Super+0 or run `hypr-computer watch`.
 

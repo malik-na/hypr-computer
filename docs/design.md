@@ -1,6 +1,6 @@
-# Design of the Rust rewrite
+# Design
 
-hypr-computer is being rewritten in Rust with a new architecture. The Python server (v0.8) stays the released version, getting bug fixes only, until the rewrite reaches v1.0.0. The Rust code lives in [`rust/`](../rust) on `main`.
+hypr-computer v1.0 is written in Rust with the architecture below. It replaces the Python server (v0.8), which is kept only at the tag `v0.8.0`. The Rust code lives in [`rust/`](../rust).
 
 ## Architecture
 
