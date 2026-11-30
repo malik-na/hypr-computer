@@ -51,7 +51,8 @@ fn elf(machine: u8, tag: &str) -> Vec<u8> {
 /// (`-n NAME -D DIR`: NAME's files in DIR; no `-n`: one dir per artifact);
 /// `release create|upload` keeps a copy of every file it is given in
 /// `uploaded/`; `run list` names run 4242, which `run watch` passes; the
-/// commit status API says both live runs passed (#36's gate); `workflow run`
+/// commit status API says a live run passed on every machine in
+/// `tests/live/required` (#36's gate); `workflow run`
 /// (dispatching CI) succeeds.
 struct Gh {
     dir: tempfile::TempDir,
@@ -64,13 +65,22 @@ impl Gh {
         for sub in ["bin", "artifacts", "uploaded"] {
             fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
+        // #36's gate wants one passing status per machine label in the copied
+        // tests/live/required; read it, so a machine added there needs no edit here.
+        let passed: String = fs::read_to_string(source().join("tests/live/required"))
+            .unwrap()
+            .lines()
+            .map(|l| l.split('#').next().unwrap().trim())
+            .filter(|l| !l.is_empty())
+            .map(|label| format!("live suite ({label})\\tsuccess\\n"))
+            .collect();
         let script = format!(
             r#"#!/usr/bin/env bash
 d='{d}'
 printf '%s\n' "$*" >> "$d/calls"
 case "$1 $2" in
   "repo view") echo '{REPO}'; exit 0 ;;
-  "api repos/"*) printf 'live suite (Hyprland 0.56)\tsuccess\nlive suite (Hyprland 0.57)\tsuccess\n'; exit 0 ;;
+  "api repos/"*) printf '{passed}'; exit 0 ;;
   "api -X") exit 0 ;;
   "workflow run"|"workflow view"|"workflow enable") exit 0 ;;
   "run list") echo 4242; exit 0 ;;
