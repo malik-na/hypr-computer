@@ -3,6 +3,15 @@
 /// The name an app limit gives the agent's browser, the one open_url starts: `hypr-computer allow browser`.
 pub const BROWSER: &str = "browser";
 
+/// The Chromium-family browsers the daemon starts for open_url, looked for on `PATH` in this order when it
+/// isn't told which (`hypr-computer check` warns when there is none).
+pub const CHROMIUM_PROGRAMS: &[&str] = &[
+    "chromium",
+    "chromium-browser",
+    "google-chrome-stable",
+    "google-chrome",
+];
+
 /// What a password manager's or a password prompt's program file name or Wayland app id contains.
 const PASSWORD_MANAGERS: &[&str] = &[
     "1password",

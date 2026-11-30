@@ -14,7 +14,7 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 pub use command::{AllowCommand, parse_duration};
-pub use names::{BROWSER, is_browser, is_password_manager};
+pub use names::{BROWSER, CHROMIUM_PROGRAMS, is_browser, is_password_manager};
 pub use site::{normalize_site, site_matches};
 
 /// What one `hypr-computer allow` asks for. `None`: no limit of that kind.
