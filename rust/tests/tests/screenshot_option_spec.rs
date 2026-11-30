@@ -79,7 +79,7 @@ fn tool_named(tools: &[Value], name: &str) -> Value {
 }
 
 #[test]
-fn the_schemas_have_a_boolean_screenshot_defaulting_to_false() {
+fn the_schemas_have_a_boolean_screenshot_defaulting_to_false_but_open_url_and_batchs() {
     let mut world = World::new();
     let mut a = world.agent("alpha");
     let tools = tools(&mut a);
@@ -87,7 +87,9 @@ fn the_schemas_have_a_boolean_screenshot_defaulting_to_false() {
         let schema = &tool_named(&tools, name)["inputSchema"];
         let prop = &schema["properties"]["screenshot"];
         assert_eq!(prop["type"], "boolean", "{name}: {schema}");
-        assert_eq!(prop["default"], json!(false), "{name}: {schema}");
+        // 178-4: `open_url` shows the screen by default; the rest don't.
+        let default = json!(name == "open_url");
+        assert_eq!(prop["default"], default, "{name}: {schema}");
         assert!(
             prop["description"]
                 .as_str()

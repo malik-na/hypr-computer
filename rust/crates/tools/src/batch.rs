@@ -43,7 +43,7 @@ impl Tool for Batch {
                         "required": ["action"],
                     },
                 },
-                "screenshot": {"type": "boolean", "description": "End with a screenshot of the screen after the last step, if every step worked. Default false."},
+                "screenshot": {"type": "boolean", "default": true, "description": "End with a screenshot of the screen after the last step, if every step worked. On by default; pass false to leave it out."},
             },
             "required": ["steps"],
         });
@@ -54,9 +54,9 @@ impl Tool for Batch {
                           it whenever you know the next steps without looking in between: filling \
                           in a form (click a field, type, Tab, type, Return), typing then pressing \
                           a key, or going through a menu. One batch takes one turn instead of one \
-                          per step. Stops at the first step that fails and says which. With \
-                          `screenshot: true`, it ends with a screenshot of your screen after the \
-                          last step, so one call does the steps and shows you the result.",
+                          per step. Stops at the first step that fails and says which. It ends \
+                          with a screenshot of your screen after the last step, so one call does \
+                          the steps and shows you the result (`screenshot: false` leaves it out).",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }
@@ -81,7 +81,7 @@ impl Tool for Batch {
             for (n, step) in (1..).zip(&steps) {
                 check(guard, n, step).await?;
             }
-            let screenshot = args::flag(&args, "screenshot")?;
+            let screenshot = args::flag_or(&args, "screenshot", true)?;
             // The batch gives no input itself: its turn ends here, so that
             // each step takes one of its own.
             if let Some(why) = screen.end_call().await {

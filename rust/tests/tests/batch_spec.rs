@@ -155,7 +155,11 @@ fn every_kind_of_step_runs_in_order_and_says_what_it_did() {
         "{:?}",
         lines[2]
     );
-    assert_eq!(images(&raw), 0, "no screenshot unless asked for: {raw}");
+    assert_eq!(
+        images(&raw),
+        0,
+        "no screenshot when `screenshot` is false: {raw}"
+    );
 
     let ok = a.probe.wait_for(mark, |e| {
         left_presses(e).len() >= 2 && !held_motions(e).1 && e.iter().any(|e| key_down(e, "Return"))

@@ -50,6 +50,12 @@ pub(crate) trait Tool: Send + Sync {
     fn takes_screenshot(&self) -> bool {
         false
     }
+    /// Whether a tool that [takes `screenshot`](Tool::takes_screenshot)
+    /// takes one when the call doesn't say. Its schema says so with
+    /// [`crate::args::screenshot_on_schema`].
+    fn screenshot_by_default(&self) -> bool {
+        false
+    }
     /// Runs the call the guard let through on `screen`. A tool made of other
     /// tools' calls overrides this to make each of them through `guard`, as
     /// a call of its own; the default is [`Tool::call`], without the
@@ -287,8 +293,13 @@ impl Registry {
     ) -> (Result<ToolOutput, CallError>, Outcome) {
         let tool = self.tool(name);
         // A screenshot after the call, which the tool checks it may take.
-        let shot = tool.is_some_and(|t| t.takes_screenshot())
-            && args.get("screenshot") == Some(&Value::Bool(true));
+        let shot = tool.is_some_and(|t| {
+            t.takes_screenshot()
+                && match args.get("screenshot") {
+                    None | Some(Value::Null) => t.screenshot_by_default(),
+                    Some(shot) => shot == &Value::Bool(true),
+                }
+        });
         let mut record = Record {
             session,
             call: Call {

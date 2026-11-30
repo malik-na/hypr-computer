@@ -30,15 +30,15 @@ impl Tool for OpenUrl {
                                     page: a session keeps one profile, named or fresh, until \
                                     it ends. Default: a fresh profile.",
                 },
-                "screenshot": args::screenshot_schema(),
+                "screenshot": args::screenshot_on_schema(),
             },
             "required": ["url"],
         });
         ToolSpec {
             name: "open_url",
             description: "Open a web page in the browser on your screen. Returns once the page has \
-                          loaded and is in front. With `screenshot: true`, the result also has a \
-                          screenshot of the page, so you see it without another call. The browser \
+                          loaded and is in front, with a screenshot of the page, so you see it \
+                          without another call (`screenshot: false` leaves it out). The browser \
                           starts the first time, with a fresh profile of your session's own: \
                           cookies last until your session ends. With `profile`, it starts on a \
                           profile the user saved instead, and what you sign in to is kept there. \
@@ -53,6 +53,10 @@ impl Tool for OpenUrl {
     }
 
     fn takes_screenshot(&self) -> bool {
+        true
+    }
+
+    fn screenshot_by_default(&self) -> bool {
         true
     }
 
