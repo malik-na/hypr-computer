@@ -7,8 +7,9 @@
 # Python), puts them in ~/.local/lib/hypr-computer, enables the systemd user
 # socket that starts the daemon on an agent's first connection, runs the
 # self-check, links ~/.local/bin/hypr-computer, and registers the shim with
-# your agents. It uses no sudo. If the self-check fails on an update, what
-# was installed before is put back as it was.
+# your agents. It uses no sudo. If an update fails its self-check, or any
+# install stops partway (a failed copy, Ctrl-C, the terminal closed), what was
+# there before is put back as it was.
 #
 # Options (pass after `bash -s --`):
 #   --yes            don't ask for confirmation (for agents / unattended use)
@@ -75,6 +76,15 @@ if [ -n "$FROM" ] && [ -z "$REF" ]; then
   REF=$(sed -n 's/.*"version": *"\([^"]*\)".*/v\1/p' "$OLD/.claude-plugin/plugin.json" 2>/dev/null | head -1 || true)
 fi
 
+# From here to the end, any way out but success puts back what was there:
+# finish() runs on every exit, and a signal is an exit with its status.
+TXN=""
+TMP=$(mktemp -d)
+trap 'finish $?' EXIT
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
+trap 'interrupted 129' HUP
+
 step "Checking this machine"
 ARCH=$(uname -m)
 case "$ARCH" in x86_64|aarch64) ;; *) handback "there are no hypr-computer binaries for $ARCH (only x86_64 and aarch64)" ;; esac
@@ -108,9 +118,6 @@ if [ -z "$FROM" ]; then
   fi
 fi
 
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-
 step "Downloading ${REF:-the latest release}"
 curl -fsSL "$URL" -o "$TMP/$ASSET" || handback "can't download $URL"
 mkdir "$TMP/new"
@@ -131,12 +138,15 @@ install_files "$TMP/new"
 install_units
 
 step "Self-check"
-if ! "$LIB/hypr-computer" check | sed 's/^/    /'; then
+# In this process group, so a Ctrl-C reaches it and the install alike.
+checked=0; "$LIB/hypr-computer" check | sed 's/^/    /' || checked=$?
+if [ "$checked" -gt 128 ]; then exit "$checked"; fi
+if [ "$checked" != 0 ]; then
   if [ "$REMEMBERED" = new ]; then
+    TXN=kept
     die "self-check failed. Fix the FAIL lines above, then re-run the install."
   fi
-  roll_back
-  die "the new version failed its self-check, so the previous version was restored. See the FAIL lines above."
+  die "the new version failed its self-check; see the FAIL lines above."
 fi
 
 step "The hypr-computer command"
@@ -167,6 +177,7 @@ if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer";
 fi
 
 [ "$PYTHON" = 1 ] && remove_python
+TXN=committed
 
 step "Done"
 info "hypr-computer $("$LIB/hypr-computer" version) in $LIB. Update any time with: hypr-computer update"
@@ -279,11 +290,36 @@ has_entry() {
 }
 
 # Fails before anything was installed: v0.8, if it handed over, gets its
-# folder back as it was.
-handback() {
-  [ -n "$FROM" ] && restore_python
-  if [ -n "$FROM" ]; then die "$*. Nothing was changed: the previous version was restored."; fi
-  die "$*"
+# folder back as it was (finish() does it).
+handback() { die "$*"; }
+
+# A signal: ends the install with its conventional status; finish() puts
+# back what was there.
+interrupted() {
+  trap '' INT TERM HUP
+  printf '\n\033[31merror:\033[0m interrupted\n' >&2
+  exit "$1"
+}
+
+# Runs on every exit after the download starts. Unless the install got to
+# its end (or a fresh one is kept for the user to fix), it puts back what
+# was there: what remember() kept, and v0.8's folder if it handed over.
+finish() {
+  local rc=$1
+  trap '' INT TERM HUP
+  if [ "$rc" != 0 ] && [ "$TXN" = open ]; then
+    roll_back
+    if [ "$REMEMBERED" = new ]; then
+      printf '    %s\n' "Nothing of hypr-computer was left installed." >&2
+    else
+      printf '    %s\n' "The previous version was restored, as it was before." >&2
+    fi
+  elif [ "$rc" != 0 ] && [ -n "$FROM" ] && [ "$TXN" != committed ] && [ "$TXN" != kept ]; then
+    restore_python
+    printf '    %s\n' "Nothing was changed: the previous version was restored." >&2
+  fi
+  rm -rf "$TMP"
+  exit "$rc"
 }
 
 detect() {
@@ -314,15 +350,20 @@ remember() {
     KEPT+=("$f")
     if [ -e "$f" ]; then cp -p "$f" "$TMP/before/$(basename "$f")"; REMEMBERED=update; fi
   done
-  for d in "$LIB" "$UNITS"; do
+  for d in "$LIB" "$UNITS" "$BIN"; do
     while [ ! -e "$d" ] && [ "$d" != "$HOME" ] && [ "$d" != / ]; do
       [ -e "$(dirname "$d")" ] && MADE+=("$d")
       d=$(dirname "$d")
     done
   done
+  # The command's link: a link (where to), the user's own file, or nothing.
+  LINK=none
+  if [ -L "$BIN/hypr-computer" ]; then LINK="link:$(readlink "$BIN/hypr-computer")"
+  elif [ -e "$BIN/hypr-computer" ]; then LINK=file; cp -p "$BIN/hypr-computer" "$TMP/before/command"; fi
   ENABLED=0; systemctl --user is-enabled --quiet hypr-computer.socket 2>/dev/null && ENABLED=1
   RUNTIME=0; [ -e "$XDG_RUNTIME_DIR/hypr-computer" ] && RUNTIME=1
   [ "$PYTHON" = 1 ] && REMEMBERED=update
+  TXN=open
   return 0
 }
 
@@ -337,9 +378,18 @@ roll_back() {
   # Through a rename: a file being run can't be written over.
   for f in "${KEPT[@]}"; do
     if [ -e "$TMP/before/$(basename "$f")" ]; then
-      cp -p "$TMP/before/$(basename "$f")" "$f.hypr-computer-restore" && mv -f "$f.hypr-computer-restore" "$f"
+      cmp -s "$TMP/before/$(basename "$f")" "$f" && continue
+      cp -p "$TMP/before/$(basename "$f")" "$f.hypr-computer-restore" && mv -f "$f.hypr-computer-restore" "$f" ||
+        warn "can't put back $f"
     else rm -f "$f"; fi
   done
+  # A copy cut short.
+  rm -f "$LIB"/.*.hypr-computer-new
+  case "$LINK" in
+    none) [ -L "$BIN/hypr-computer" ] && rm -f "$BIN/hypr-computer" ;;
+    link:*) ln -sfn "${LINK#link:}" "$BIN/hypr-computer" ;;
+    file) cp -p "$TMP/before/command" "$BIN/hypr-computer" ;;
+  esac
   for d in "${MADE[@]}"; do rm -rf "$d"; done
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   [ "$RUNTIME" = 0 ] && rm -rf "$XDG_RUNTIME_DIR/hypr-computer"
@@ -385,8 +435,9 @@ install_files() {
   for f in "${BINARIES[@]}" install.sh; do
     mode=0755; [ "$f" = install.sh ] && mode=0644
     if [ -f "$LIB/$f" ] && cmp -s "$from/$f" "$LIB/$f"; then chmod "$mode" "$LIB/$f"; continue; fi
-    tmp=$(mktemp "$LIB/.$f.XXXXXX")
-    cp "$from/$f" "$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$LIB/$f"
+    tmp="$LIB/.$f.hypr-computer-new"
+    cp "$from/$f" "$tmp" || die "can't put $f in $LIB"
+    chmod "$mode" "$tmp" && mv -f "$tmp" "$LIB/$f" || die "can't put $f in $LIB"
   done
   info "${BINARIES[*]} and install.sh"
 }
@@ -424,7 +475,7 @@ install_units() {
   printf '%s' "$SOCKET_UNIT" > "$UNITS/hypr-computer.socket"
   printf '%s' "$SERVICE_UNIT" > "$UNITS/hypr-computer.service"
   if ! systemctl --user daemon-reload || ! systemctl --user enable --now hypr-computer.socket; then
-    [ "$REMEMBERED" = new ] || roll_back
+    [ "$REMEMBERED" = new ] && TXN=kept
     die "can't enable hypr-computer.socket through your systemd user manager (systemctl --user)"
   fi
   info "hypr-computer.socket listens; the daemon starts on the first agent connection"
