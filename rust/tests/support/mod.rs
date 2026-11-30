@@ -178,6 +178,12 @@ impl Env {
             .env("HOME", self.path("home"))
             .env("XDG_RUNTIME_DIR", self.runtime_dir())
             .env("RUST_BACKTRACE", "1");
+        // Spike #38: let the screen's renderer switch through.
+        for name in ["HC_RENDERER", "HC_RENDER_NODE", "HC_SPIKE_TIMING", "HC_SPIKE_CPU_SWAP", "HC_SPIKE_FLIP"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
         cmd
     }
 }
