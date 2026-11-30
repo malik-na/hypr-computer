@@ -160,9 +160,14 @@ fn open_url_leaves_the_fetching_to_the_browser() {
 }
 
 /// With a real browser, a page on the network is reached only through the
-/// proxy: while it loads, the daemon's inet sockets are the proxy's
-/// listener, connections accepted on it, and connections to that page's
-/// site; a screen holds none. (The browser's own sockets are the app's.)
+/// proxy. While it loads, the only inet sockets of the daemon and its
+/// programs are the proxy's: its listener; connections accepted on it; and
+/// connections out (TCP, or a name lookup on port 53) held by the process
+/// that holds the listener. A screen holds none. (The browser's own sockets
+/// are the app's. Which site each outgoing connection serves can't be told
+/// from outside, and Chromium asks the proxy for sites of its own, such as
+/// Google's, so any TCP connection the proxy's process holds is let
+/// through; allowed_sites_spec checks that only allowed sites are reached.)
 #[test]
 fn a_page_on_the_network_goes_out_only_through_the_proxy() {
     let mut web = Web::start();
@@ -177,11 +182,18 @@ fn a_page_on_the_network_goes_out_only_through_the_proxy() {
     assert!(!warm.is_error(), "open_url of the first page failed: {}", warm.raw);
     let port = port_of(&web.proxy());
     let daemon = daemon_pid(&web.world.env);
-    let to = site.addr;
+    let now = held(daemon);
+    let proxy_pid = now
+        .iter()
+        .find(|h| is_proxy_listener(&h.sock, port))
+        .unwrap_or_else(|| panic!("no process of the daemon's listens on 127.0.0.1:{port}: {now:#?}"))
+        .pid;
     let watch = Watch::start(daemon, move |h| {
-        is_proxy_listener(&h.sock, port)
-            || (h.sock.is_tcp() && h.sock.local.port() == port && h.sock.local.ip().is_loopback())
-            || (h.sock.is_tcp() && h.sock.remote == to)
+        let s = &h.sock;
+        is_proxy_listener(s, port)
+            || (s.is_tcp() && s.local.port() == port && s.local.ip().is_loopback())
+            || (h.pid == proxy_pid && s.is_tcp() && !s.is_listener())
+            || (h.pid == proxy_pid && s.table.starts_with("udp") && s.remote.port() == 53)
     });
 
     let reply = web.open(&site.url("/page"));
