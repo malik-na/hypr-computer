@@ -3,8 +3,8 @@
 
 The agent gets *only* the hypr-computer MCP tools (no shell, no file tools),
 connected to the target machine over SSH, or locally with --host local.
-For every task: set up windows on a spare workspace, let the agent work,
-check the result on the target, then close the bench windows.
+For every task: start the bench's web server on the target and switch to a spare
+workspace, let the agent work, check what it left behind, then close its windows.
 
     python3 bench/run.py --host my-linux-box --label baseline
     python3 bench/run.py --host my-linux-box --sync . --label my-branch
@@ -28,10 +28,11 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from tasks import (BENCH, GENERIC_SYSTEM_PROMPT, PREP, SESSION, SYSTEM_PROMPT, TEARDOWN, WAIT_WINDOWS,  # noqa: E402
-                   WORKSPACE, make_tasks)
+from tasks import (BENCH, DESKTOP_PREP, DESKTOP_TEARDOWN, FIXTURES, GENERIC_SYSTEM_PROMPT, PORT,  # noqa: E402
+                   SESSION, STOP_FIXTURES, SYSTEM_PROMPT, URL, make_tasks)
 
 HERE = Path(__file__).parent
+TEARDOWN = STOP_FIXTURES + DESKTOP_TEARDOWN
 DEFAULT_SERVER = "~/.local/share/hypr-computer/server.py"
 
 
@@ -64,8 +65,7 @@ SESSION_ENV = ("export XDG_RUNTIME_DIR=/run/user/$(id -u); "
 def mcp_config(host: str, server: str, name: str, command: str | None, record_dir: str | None) -> str:
     browser = f"chromium --user-data-dir={BENCH}/chrome --no-first-run --no-default-browser-check"
     record = f" HYPR_COMPUTER_RECORD_DIR={shlex.quote(record_dir)}" if record_dir else ""
-    run = (SESSION_ENV + f"export HYPR_COMPUTER_WORKSPACE=user HYPR_COMPUTER_BROWSER={shlex.quote(browser)} "
-           f"HYPR_COMPUTER_FILE_URLS={BENCH}/www"
+    run = (SESSION_ENV + f"export HYPR_COMPUTER_WORKSPACE=user HYPR_COMPUTER_BROWSER={shlex.quote(browser)}"
            f"{record}; exec " + (command or f"uv run --quiet --script {server}"))
     if host == "local":
         entry = {"command": "bash", "args": ["-lc", run]}
@@ -181,7 +181,8 @@ def main() -> int:
     ap.add_argument("--no-record", action="store_true",
                     help="don't record steps, so no server_ms (v0.6.1 and older fail clicks while recording)")
     ap.add_argument("--setup-only", action="store_true",
-                    help="no agent: set up, run each check (it must fail), tear down")
+                    help="no agent: set up, run each check (it must fail), do the task's end state "
+                    "directly (the check must then pass), tear down")
     args = ap.parse_args()
 
     server = sync_server(args.host, args.sync, args.label) if args.sync else args.server
@@ -200,16 +201,19 @@ def main() -> int:
             tasks = [t for t in tasks if t.id in wanted]
         for task in tasks:
             print(f"[{task.id} #{rep + 1}] setting up…", flush=True)
-            r = remote(args.host, PREP + task.setup + WAIT_WINDOWS % (WORKSPACE, task.windows))
+            r = remote(args.host, FIXTURES + task.setup + DESKTOP_PREP)
             if r.returncode != 0:
                 print(r.stdout, r.stderr)
                 remote(args.host, TEARDOWN)
                 raise SystemExit(f"setup failed for {task.id}")
             try:
                 if args.setup_only:
-                    shot = remote(args.host, "hyprctl -j clients | python3 -c 'import json,sys;"
-                                  f"[print(c[\"class\"],\"|\",c[\"title\"]) for c in json.load(sys.stdin) if c[\"workspace\"][\"id\"]=={WORKSPACE}]'")
-                    stats = {"windows": shot.stdout.strip().splitlines()}
+                    untouched = remote(args.host, task.check).returncode == 0
+                    solved = remote(args.host, task.solve + task.check)
+                    stats = {"passes_untouched": untouched, "passes_solved": solved.returncode == 0}
+                    ok = untouched
+                    if solved.returncode != 0:
+                        print(solved.stdout, solved.stderr)
                 else:
                     record_dir = None if args.no_record else f"{BENCH}/rec-{stamp}-{args.label}-{task.id}-{rep + 1}"
                     cfg = mcp_config(args.host, server, args.server_name, args.mcp_command, record_dir)
@@ -219,7 +223,7 @@ def main() -> int:
                     finally:
                         os.unlink(cfg)
                     stats |= server_time(args.host, record_dir) if record_dir else {"server_ms": None}
-                ok = remote(args.host, task.check).returncode == 0
+                    ok = remote(args.host, task.check).returncode == 0
             finally:
                 remote(args.host, TEARDOWN)
             row = {"task": task.id, "rep": rep + 1, "success": ok, "label": args.label, **stats}
@@ -229,12 +233,17 @@ def main() -> int:
             print(f"[{task.id} #{rep + 1}] {'PASS' if ok else 'FAIL'} {json.dumps(stats)}", flush=True)
 
     if args.setup_only:
-        broken = sorted({r["task"] for r in rows if r["success"]})
+        broken = sorted({r["task"] for r in rows if r["passes_untouched"]})
+        unpassable = sorted({r["task"] for r in rows if not r["passes_solved"]})
         if broken:
             print(f"\nBROKEN CHECK: {', '.join(broken)} passed with no agent, so a pass proves nothing. "
                   "Fix the check in bench/tasks.py until it fails on the untouched setup.")
+        if unpassable:
+            print(f"\nBROKEN FIXTURE: {', '.join(unpassable)} failed even with the task done, so no agent "
+                  f"can pass it. Is the bench's server on {URL} up?")
+        if broken or unpassable:
             return 1
-        print(f"\nall {len(rows)} checks fail on the untouched setup, as they must")
+        print(f"\nall {len(rows)} checks fail on the untouched setup and pass once the task is done, as they must")
 
     if not args.setup_only:
         print_table(rows)
