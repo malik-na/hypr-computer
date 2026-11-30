@@ -176,8 +176,10 @@ if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer";
   agent claude plugin update hypr-computer@hypr-computer | sed 's/^/    /' || warn "can't update the Claude Code plugin"
 fi
 
-[ "$PYTHON" = 1 ] && remove_python
+# The new version passed its self-check and every client points at it: from
+# here on it stays, even if removing the Python version is cut short.
 TXN=committed
+[ "$PYTHON" = 1 ] && remove_python
 
 step "Done"
 info "hypr-computer $("$LIB/hypr-computer" version) in $LIB. Update any time with: hypr-computer update"
@@ -307,7 +309,11 @@ interrupted() {
 finish() {
   local rc=$1
   trap '' INT TERM HUP
-  if [ "$rc" != 0 ] && [ "$TXN" = open ]; then
+  # Every step of putting back is tried, whatever an earlier one did.
+  set +e
+  if [ "$rc" != 0 ] && [ "$TXN" = committed ]; then
+    printf '    %s\n' "hypr-computer $("$LIB/hypr-computer" version 2>/dev/null) is installed, but removing the Python version in $OLD was cut short; delete what is left there yourself, but keep $OLD/profiles (your saved browser profiles)." >&2
+  elif [ "$rc" != 0 ] && [ "$TXN" = open ]; then
     roll_back
     if [ "$REMEMBERED" = new ]; then
       printf '    %s\n' "Nothing of hypr-computer was left installed." >&2
@@ -375,25 +381,35 @@ roll_back() {
     systemctl --user disable --now hypr-computer.socket >/dev/null 2>&1 || true
     systemctl --user stop hypr-computer.service >/dev/null 2>&1 || true
   fi
-  # Through a rename: a file being run can't be written over.
   for f in "${KEPT[@]}"; do
     if [ -e "$TMP/before/$(basename "$f")" ]; then
-      cmp -s "$TMP/before/$(basename "$f")" "$f" && continue
-      cp -p "$TMP/before/$(basename "$f")" "$f.hypr-computer-restore" && mv -f "$f.hypr-computer-restore" "$f" ||
-        warn "can't put back $f"
-    else rm -f "$f"; fi
+      put_back "$TMP/before/$(basename "$f")" "$f"
+    else rm -f "$f" || warn "can't remove $f"; fi
   done
   # A copy cut short.
   rm -f "$LIB"/.*.hypr-computer-new
+  # The command. The link this install made goes before the user's own file
+  # comes back, so nothing is written through it.
   case "$LINK" in
-    none) [ -L "$BIN/hypr-computer" ] && rm -f "$BIN/hypr-computer" ;;
-    link:*) ln -sfn "${LINK#link:}" "$BIN/hypr-computer" ;;
-    file) cp -p "$TMP/before/command" "$BIN/hypr-computer" ;;
+    link:*) ln -sfn "${LINK#link:}" "$BIN/hypr-computer" || warn "can't put back the link $BIN/hypr-computer" ;;
+    *) if [ -L "$BIN/hypr-computer" ]; then rm -f "$BIN/hypr-computer" || warn "can't remove $BIN/hypr-computer"; fi
+       [ "$LINK" = file ] && put_back "$TMP/before/command" "$BIN/hypr-computer" ;;
   esac
-  for d in "${MADE[@]}"; do rm -rf "$d"; done
-  systemctl --user daemon-reload >/dev/null 2>&1 || true
-  [ "$RUNTIME" = 0 ] && rm -rf "$XDG_RUNTIME_DIR/hypr-computer"
+  for d in "${MADE[@]}"; do rm -rf "$d" || warn "can't remove $d"; done
+  systemctl --user daemon-reload >/dev/null 2>&1
+  if [ "$RUNTIME" = 0 ]; then rm -rf "$XDG_RUNTIME_DIR/hypr-computer" || warn "can't remove $XDG_RUNTIME_DIR/hypr-computer"; fi
   [ -n "$FROM" ] && restore_python
+  return 0
+}
+
+# Puts the kept copy `$1` back at `$2`, unless it is already the same: a
+# copy beside it, then a rename, so a file being run isn't written over and
+# nothing is left half written. Says so if it can't.
+put_back() {
+  [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2" && return 0
+  if cp -p "$1" "$2.hypr-computer-restore" && mv -f "$2.hypr-computer-restore" "$2"; then return 0; fi
+  rm -f "$2.hypr-computer-restore"
+  warn "can't put back $2"
   return 0
 }
 
@@ -402,7 +418,7 @@ restore_python() {
   if [ "$FROM" = prev-dir ]; then
     [ -d "$OLD.prev" ] || return 0
     keep_profiles "$OLD" "$OLD.prev"
-    rm -rf "$OLD" && mv "$OLD.prev" "$OLD"
+    rm -rf "$OLD" && mv "$OLD.prev" "$OLD" || warn "can't put $OLD.prev back at $OLD"
   else
     git -C "$OLD" -c advice.detachedHead=false checkout --quiet --force "$FROM" || warn "can't check out $FROM in $OLD again"
   fi
