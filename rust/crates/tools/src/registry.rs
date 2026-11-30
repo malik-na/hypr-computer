@@ -311,6 +311,12 @@ impl Registry {
             },
         };
         let (answer, result) = match tool {
+            // A `screenshot` that isn't true, false or null is bad arguments
+            // before anything else, so it is never read as one or the other.
+            Some(tool) if tool.takes_screenshot() => match args::flag(&args, "screenshot") {
+                Ok(_) => run(self, tool, session, args).await,
+                Err(e) => (Err(e), Outcome::Invalid),
+            },
             Some(tool) => run(self, tool, session, args).await,
             None => (
                 Err(CallError::UnknownTool(name.to_owned())),
