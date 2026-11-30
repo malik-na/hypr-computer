@@ -15,6 +15,7 @@ use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::utils::Transform;
 use smithay::wayland::compositor::{CompositorClientState, CompositorState};
+use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
@@ -71,6 +72,8 @@ pub struct State {
     pub reading: Reading,
     /// How many renders changed what is on the screen.
     pub frame: u64,
+    /// How many commits gave a surface a dmabuf buffer.
+    pub dmabuf_commits: u64,
 
     pub backend: Backend,
     pub damage: OutputDamageTracker,
@@ -78,6 +81,8 @@ pub struct State {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
+    /// linux-dmabuf; its global exists only on GLES (`dmabuf.rs`).
+    pub dmabuf_state: DmabufState,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub seat: Seat<State>,
@@ -129,6 +134,7 @@ impl State {
             compositor_state: CompositorState::new::<State>(&display),
             xdg_shell_state: XdgShellState::new::<State>(&display),
             shm_state: ShmState::new::<State>(&display, vec![]),
+            dmabuf_state: DmabufState::new(),
             seat_state,
             data_device_state: DataDeviceState::new::<State>(&display),
             seat,
@@ -157,11 +163,13 @@ impl State {
             last_commit: Instant::now(),
             reading: Reading::default(),
             frame: 0,
+            dmabuf_commits: 0,
             backend,
             damage,
             keymap: Keymap::us()?,
         };
         state.send_keymap()?;
+        state.offer_dmabuf()?;
         Ok(state)
     }
 

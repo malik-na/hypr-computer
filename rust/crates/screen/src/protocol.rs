@@ -226,6 +226,8 @@ pub struct Status {
     pub refused: u64,
     /// What the screen renders with.
     pub renderer: Renderer,
+    /// How many commits gave a surface a GPU buffer (linux-dmabuf).
+    pub dmabuf_commits: u64,
 }
 
 /// What a screen renders with.
@@ -282,8 +284,9 @@ impl Reply {
                 front,
                 refused,
                 renderer,
+                dmabuf_commits,
             }) => format!(
-                "status {windows} {commits} {} {} {} {refused} {}\n",
+                "status {windows} {commits} {} {} {} {refused} {} {dmabuf_commits}\n",
                 idle.as_millis(),
                 u8::from(*unread),
                 front.unwrap_or(0),
@@ -301,7 +304,16 @@ impl Reply {
         match word {
             "png" => rest.parse().ok().map(Reply::Png),
             "status" => {
-                let [windows, commits, idle, unread, front, refused, renderer] = words(rest)?;
+                let [
+                    windows,
+                    commits,
+                    idle,
+                    unread,
+                    front,
+                    refused,
+                    renderer,
+                    dmabuf_commits,
+                ] = words(rest)?;
                 Some(Reply::Status(Status {
                     windows: windows.parse().ok()?,
                     commits: commits.parse().ok()?,
@@ -310,6 +322,7 @@ impl Reply {
                     front: Some(front.parse().ok()?).filter(|pid| *pid != 0),
                     refused: refused.parse().ok()?,
                     renderer: Renderer::parse(renderer)?,
+                    dmabuf_commits: dmabuf_commits.parse().ok()?,
                 }))
             }
             "done" => rest.parse().ok().map(Reply::Done),
