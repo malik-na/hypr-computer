@@ -86,6 +86,9 @@ pub mod browser;
 pub mod procs;
 pub mod web;
 
+#[path = "../spec38/renderer.rs"]
+mod renderer;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -223,6 +226,7 @@ impl Env {
         if let Some(data) = &self.data_home {
             cmd.env("XDG_DATA_HOME", data);
         }
+        renderer::apply(&mut cmd);
         cmd
     }
 
@@ -381,6 +385,8 @@ pub fn mode(path: &Path) -> u32 {
 pub struct Daemon {
     child: Child,
     log: PathBuf,
+    /// What its real screens must say they render with (#38).
+    renderer: renderer::Check,
 }
 
 impl Daemon {
@@ -408,7 +414,12 @@ impl Daemon {
             .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let mut daemon = Daemon { child, log };
+        let renderer = renderer::Check::of(&cmd);
+        let mut daemon = Daemon {
+            child,
+            log,
+            renderer,
+        };
         let ok = wait_until(TIMEOUT, || {
             daemon.log().contains("listening on") || !daemon.is_running()
         });
@@ -463,6 +474,7 @@ impl Drop for Daemon {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        self.renderer.verify(&self.log());
     }
 }
 
