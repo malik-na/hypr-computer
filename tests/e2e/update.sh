@@ -247,10 +247,10 @@ check "the profiles are kept" '[ "$(snap_dir "$DIR/profiles")" = "$profiles" ]'
 check "the self-check passes" 'hypr-computer check >/dev/null 2>&1'
 
 echo "## update again"
-ino=$(stat -c %i "$LIB/hypr-computer-daemon")
+ino=$(stat -c %i "$LIB/hypr-computer-daemon" 2>/dev/null || echo none)
 rc=0; as_user hypr-computer update --no-system || rc=$?
 check "says already up to date" '[ "$rc" = 0 ] && grep -q "already up to date" "$W/out"'
-check "replaces nothing" '[ "$(stat -c %i "$LIB/hypr-computer-daemon")" = "$ino" ]'
+check "replaces nothing" '[ "$(stat -c %i "$LIB/hypr-computer-daemon" 2>/dev/null)" = "$ino" ]'
 
 echo "## a broken v1.0.2 rolls back to v1.0.1"
 publish v1.0.2 broken latest

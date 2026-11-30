@@ -51,7 +51,8 @@ fn elf(machine: u8, tag: &str) -> Vec<u8> {
 /// (`-n NAME -D DIR`: NAME's files in DIR; no `-n`: one dir per artifact);
 /// `release create|upload` keeps a copy of every file it is given in
 /// `uploaded/`; `run list` names run 4242, which `run watch` passes; the
-/// commit status API says both live runs passed (#36's gate).
+/// commit status API says both live runs passed (#36's gate); `workflow run`
+/// (dispatching CI) succeeds.
 struct Gh {
     dir: tempfile::TempDir,
 }
@@ -71,6 +72,7 @@ case "$1 $2" in
   "repo view") echo '{REPO}'; exit 0 ;;
   "api repos/"*) printf 'live suite (Hyprland 0.56)\tsuccess\nlive suite (Hyprland 0.57)\tsuccess\n'; exit 0 ;;
   "api -X") exit 0 ;;
+  "workflow run"|"workflow view"|"workflow enable") exit 0 ;;
   "run list") echo 4242; exit 0 ;;
   "run watch") exit 0 ;;
   "run view") echo success; exit 0 ;;
