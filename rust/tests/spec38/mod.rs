@@ -72,9 +72,12 @@
 //! on the Apple Silicon Linux test machine), and then a missing or broken GPU
 //! path fails it: it forces `gles`, which can't fall back. Elsewhere it
 //! prints that it didn't run and passes. CI's runners have no `/dev/dri`, so
-//! CI runs the software and fallback legs only: forced pixman, a bad render
-//! node under `auto`, `auto` with no render node, the refusals of forced
-//! `gles` on a bad node and of an unknown renderer.
+//! CI (once its workflows are back on) runs the software and fallback legs
+//! only: forced pixman, a bad render node under `auto`, `auto` with no
+//! render node, the refusals of forced `gles` on a bad node and of an
+//! unknown renderer, and pixman not offering linux-dmabuf. Everything on the
+//! GPU is proven on the GPU test machine with `HC_REQUIRE_GPU=1`, and the
+//! suites on both paths with `HC_TEST_RENDERER` (`spec38/renderer.rs`).
 
 // Each test file uses a different subset of these helpers.
 #![allow(dead_code)]

@@ -25,6 +25,9 @@ pub mod browser;
 pub mod procs;
 pub mod web;
 
+#[path = "../spec38/renderer.rs"]
+mod renderer;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -124,6 +127,7 @@ impl Env {
             .env("XDG_RUNTIME_DIR", self.runtime_dir())
             .env("LANG", "C.UTF-8")
             .env("RUST_BACKTRACE", "1");
+        renderer::apply(&mut cmd);
         cmd
     }
 
@@ -154,6 +158,8 @@ pub fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
 pub struct Daemon {
     child: Child,
     log: PathBuf,
+    /// What its real screens must say they render with (#38).
+    renderer: renderer::Check,
 }
 
 impl Daemon {
@@ -173,7 +179,12 @@ impl Daemon {
             .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let mut daemon = Daemon { child, log };
+        let renderer = renderer::Check::of(&cmd);
+        let mut daemon = Daemon {
+            child,
+            log,
+            renderer,
+        };
         let ok = wait_until(TIMEOUT, || {
             daemon.log().contains("listening on") || !daemon.is_running()
         });
@@ -205,6 +216,7 @@ impl Drop for Daemon {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        self.renderer.verify(&self.log());
     }
 }
 
