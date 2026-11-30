@@ -197,6 +197,11 @@ pub trait InputGate: Send + Sync {
     fn ask(&self, holds: bool) -> BoxFuture<'_, bool>;
     /// Everything the call held down is released.
     fn released(&self) -> BoxFuture<'_, ()>;
+    /// Whether the call was stopped while it waits for the app between
+    /// inputs: it stops waiting, and asks no more.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// What the user did in a screen's live view, as taking it over cares.

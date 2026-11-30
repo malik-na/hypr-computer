@@ -1,7 +1,11 @@
 //! The screen a tool call gets once the guard lets it through. It asks the
 //! owner before every input, so a stop reaches an input in progress
 //! (`domain::stop`, specs/Stop.tla), and it ends the call for the guard.
+//! The owner also tells it of the stop at once, so a call waiting for the
+//! screen (for an app to read its input, for a window, for the browser)
+//! ends then, not when the wait would have.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,6 +17,7 @@ use ports::{
     ScreenProcess, WebPage,
 };
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use super::Msg;
 use super::profiles::Browse;
@@ -32,6 +37,8 @@ pub(super) struct Pass {
     over: AtomicBool,
     /// It waited for the user to hand the screen back.
     took_over: bool,
+    /// Cancelled by the owner when the user stops the call.
+    stop: CancellationToken,
 }
 
 impl Pass {
@@ -41,6 +48,7 @@ impl Pass {
         screen: Arc<dyn ScreenProcess>,
         tx: mpsc::UnboundedSender<Msg>,
         took_over: bool,
+        stop: CancellationToken,
     ) -> Self {
         Self {
             id,
@@ -50,6 +58,7 @@ impl Pass {
             stopped: AtomicBool::new(false),
             over: AtomicBool::new(false),
             took_over,
+            stop,
         }
     }
 
@@ -71,7 +80,25 @@ impl Pass {
     }
 
     fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.stopped.load(Ordering::SeqCst) || self.stop.is_cancelled()
+    }
+
+    /// Runs `work` until it is done or the user stops the call. Stopped, the
+    /// call ends at once and `work` finishes on its own: it gives no input
+    /// (it starts an app or opens a page, and then only waits), and cut off
+    /// halfway it would leave the screen's pipe mid-answer.
+    async fn unless_stopped<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, ScreenError>> + Send + 'static,
+    ) -> Result<T, ScreenError> {
+        let work = tokio::spawn(work);
+        tokio::select! {
+            done = work => done.unwrap_or_else(|e| Err(ScreenError(format!("the call failed: {e}")))),
+            () = self.stop.cancelled() => {
+                self.abort().await;
+                Err(self.refused())
+            }
+        }
     }
 
     /// A stopped call has released what it held: it is over.
@@ -109,6 +136,10 @@ impl InputGate for Pass {
             self.step(Event::Release).await;
         })
     }
+
+    fn stopped(&self) -> bool {
+        self.is_stopped()
+    }
 }
 
 impl Screen for Pass {
@@ -140,7 +171,9 @@ impl Screen for Pass {
                 self.abort().await;
                 return Err(self.refused());
             }
-            self.screen.launch(app).await
+            let screen = self.screen.clone();
+            self.unless_stopped(async move { screen.launch(app).await })
+                .await
         })
     }
 
@@ -157,7 +190,9 @@ impl Screen for Pass {
                 self.abort().await;
                 return Err(self.refused());
             }
-            self.screen.open_page(page).await
+            let screen = self.screen.clone();
+            self.unless_stopped(async move { screen.open_page(page).await })
+                .await
         })
     }
 

@@ -291,7 +291,7 @@ impl ScreenChild {
         let mut held = None;
         for (n, part) in parts(action)?.into_iter().enumerate() {
             if n > 0 {
-                self.wait_read(&mut pipe).await?;
+                self.wait_read(&mut pipe, gate).await?;
             }
             let release = matches!(part, Request::Release(_));
             if !release && !gate.ask(matches!(part, Request::Press(_))).await {
@@ -314,7 +314,7 @@ impl ScreenChild {
                 gate.released().await;
             }
         }
-        self.settle(&mut pipe, since).await
+        self.settle(&mut pipe, since, gate).await
     }
 
     /// Waits until what the apps are drawing now is on the screen, so the
@@ -322,7 +322,7 @@ impl ScreenChild {
     pub(crate) async fn settled(&self) -> Result<(), ScreenError> {
         let mut pipe = self.pipe.lock().await;
         let since = self.status_on(&mut pipe).await?.commits;
-        self.settle(&mut pipe, since).await
+        self.settle(&mut pipe, since, &Open).await
     }
 
     async fn ask_on(
