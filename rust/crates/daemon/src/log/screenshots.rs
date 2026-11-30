@@ -42,11 +42,14 @@ impl SessionLog {
                 _ => Err(e),
             })?;
         make_private(&dir, 0o700)?;
-        OpenOptions::new()
+        let file = self.log.dir.join(saved);
+        let mut out = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(self.log.dir.join(saved))?
-            .write_all(&png.0)
+            .open(&file)?;
+        // The umask may have taken bits off.
+        make_private(&file, 0o600)?;
+        out.write_all(&png.0)
     }
 }
