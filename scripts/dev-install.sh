@@ -45,20 +45,20 @@ done
 cleanup=()
 trap 'if [ ${#cleanup[@]} -gt 0 ]; then rm -rf "${cleanup[@]}"; fi' EXIT
 
-# The artifact for this machine from the latest successful binaries run on main.
+# Downloads the artifact for this machine from the latest successful binaries
+# run on main into a temp dir, and sets `from` to it.
 download() {
   command -v gh >/dev/null || die "without --from it downloads the binaries with the GitHub CLI (gh), which isn't installed"
-  local arch run dir
+  local arch run
   arch=$(uname -m)
   run=$(gh run list -R "$REPO" --workflow binaries.yml --branch main --event push --status success \
     --limit 1 --json databaseId --jq '.[0].databaseId // empty') || die "can't list the binaries runs with gh"
   [ -n "$run" ] || die "no successful binaries run on main to download"
-  dir=$(mktemp -d)
-  cleanup+=("$dir")
-  say "Downloading hypr-computer-linux-$arch from run $run" >&2
-  gh run download "$run" -R "$REPO" -n "hypr-computer-linux-$arch" -D "$dir" >&2 \
+  from=$(mktemp -d)
+  cleanup+=("$from")
+  say "Downloading hypr-computer-linux-$arch from run $run"
+  gh run download "$run" -R "$REPO" -n "hypr-computer-linux-$arch" -D "$from" \
     || die "can't download hypr-computer-linux-$arch from run $run"
-  printf '%s\n' "$dir"
 }
 
 # Writes `content` to `path` with `mode`, through a temp file in the same dir
@@ -117,7 +117,7 @@ Restart=on-failure
 '
 
 install() {
-  [ -n "$from" ] || from=$(download)
+  [ -n "$from" ] || download
   [ -d "$from" ] || die "$from is not a directory"
   local missing=() bin updated=0
   for bin in "${BINARIES[@]}"; do
