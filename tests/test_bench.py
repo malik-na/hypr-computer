@@ -130,3 +130,47 @@ def test_the_wrong_answer_to_the_cookie_banner_fails(served):
     post({"task": "private-cookie", "page": "start", "id": "m1"})
     post({"task": "private-cookie", "page": "cookie", "choice": other, "marker": None})
     assert not check(run_dir, task)
+
+
+FAKE_HYPRCTL = """#!{python}
+import json, os, sys
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+windows = json.load(open({windows!r}))
+print(json.dumps([w for w in windows if w["pid"] <= 1 or alive(w["pid"])]))
+"""
+
+
+def test_teardown_closes_only_new_windows_and_never_signals_a_group_or_itself(tmp_path, monkeypatch):
+    # Hyprland can list a window with pid 0; `kill 0` would signal teardown's own process group.
+    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    new = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        ws = lambda name: {"name": name, "type": "special" if name.startswith("special:") else "normal"}  # noqa: E731
+        windows = [{"pid": old.pid, "workspace": ws("9")}, {"pid": 0, "workspace": ws("9")},
+                   {"pid": 1, "workspace": ws("special:hypr-computer")}, {"pid": os.getpid(), "workspace": ws("9")},
+                   {"pid": os.getpgrp(), "workspace": ws("9")}]
+        (tmp_path / "windows.json").write_text(json.dumps(windows))
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "hyprctl").write_text(FAKE_HYPRCTL.format(python=sys.executable,
+                                                              windows=str(tmp_path / "windows.json")))
+        (bin_dir / "hyprctl").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+        run = lambda *a: subprocess.run([sys.executable, FIXTURE, *a], capture_output=True, text=True)  # noqa: E731
+        before = run("windows")
+        assert before.returncode == 0
+        (tmp_path / "before").write_text(before.stdout)
+        (tmp_path / "windows.json").write_text(json.dumps(windows + [{"pid": new.pid, "workspace": ws("9")}]))
+        closed = run("close-windows", str(tmp_path / "before"), "9", "special:hypr-computer")
+        assert closed.returncode == 0, closed.stderr
+        assert new.wait(5) is not None  # the new window's process was ended
+        assert old.poll() is None  # a window open before prep is left alone
+    finally:
+        for p in (old, new):
+            p.kill()
+            p.wait()
