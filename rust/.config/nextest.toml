@@ -2,9 +2,9 @@
 # daemons, screens and browsers and then wait, so one test at a time leaves the
 # runner idle; nextest runs them in parallel across all test binaries.
 [profile.ci]
-# Twice the cores: most tests wait on a daemon, a screen or a browser rather than
+# Twice the runners' 4 cores: most tests wait on a daemon, a screen or a browser rather than
 # use the CPU. Not more, because some tests are timing-sensitive under load.
-test-threads = "num-cpus * 2"
+test-threads = 8
 # Never retry: a flake must fail the run, not be hidden.
 retries = 0
 # Print a SLOW line for any test running over 30 s; never kill one.
