@@ -53,7 +53,7 @@ hypr-computer update
 It runs the installer that came with your install, as `bash install.sh --update`, and installs the newest tagged release. Then restart your agents: each keeps the daemon and shim it started with. If the new version fails its self-check, or the update stops partway (a failed copy, Ctrl-C, the terminal closed), everything it changed is put back as it was, and the command fails. An interrupted first install leaves nothing behind.
 
 - **Already current.** If the release's files are identical to the installed ones, nothing changes.
-- **Your agents' settings are kept.** `update` registers no new agents. It points the agents that already have a `hypr-computer` entry at the shim, and leaves other servers and the entry's own settings, such as `env`, as they are.
+- **Your agents' settings are kept.** `update` registers no new agents. It points the agents that already have a `hypr-computer` entry at the shim, and leaves other servers and the entry's own settings, such as `env`, as they are. An agent it can't point at the new install keeps the entry it had and is named at the end. Moving from v0.8, such an agent would be left on the removed Python server, so the whole update is put back instead.
 - **The Claude Code plugin** is updated too, if you use it.
 - **Another release.** Arguments go to the installer, so `hypr-computer update --ref=v1.0.1` installs that release. This is also how you go back to an earlier one.
 
