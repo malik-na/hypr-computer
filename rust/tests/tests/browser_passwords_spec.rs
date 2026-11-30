@@ -89,8 +89,18 @@ fn encrypted(password: &str) -> Vec<u8> {
     let key = run(
         "openssl",
         &[
-            "kdf", "-keylen", "16", "-kdfopt", "digest:SHA1", "-kdfopt", "pass:peanuts",
-            "-kdfopt", "salt:saltysalt", "-kdfopt", "iter:1", "PBKDF2",
+            "kdf",
+            "-keylen",
+            "16",
+            "-kdfopt",
+            "digest:SHA1",
+            "-kdfopt",
+            "pass:peanuts",
+            "-kdfopt",
+            "salt:saltysalt",
+            "-kdfopt",
+            "iter:1",
+            "PBKDF2",
         ],
         b"",
     );
@@ -269,7 +279,10 @@ fn a_saved_password_is_never_filled_in_and_saving_is_off() {
     assert!(copied.success());
 
     let mut agent = world.agent();
-    let screen = world.env.runtime_dir().join("hypr-computer/screen-1/wayland");
+    let screen = world
+        .env
+        .runtime_dir()
+        .join("hypr-computer/screen-1/wayland");
     {
         let plain = Ended(
             Command::new(&real)
