@@ -403,32 +403,54 @@ fn nothing_outlives_the_session(program: Program, end: End) {
 
     let ended = Instant::now();
     match end {
+        // Not waited for here: the daemon must be gone within the bound
+        // too, which is checked once the processes have been.
         End::DaemonSigterm => {
-            let status = daemon.terminate();
-            assert!(
-                status.success(),
-                "the daemon exited with {status} on SIGTERM:\n{}",
-                daemon.log()
-            );
+            let ok = Command::new("kill")
+                .args(["-TERM", &daemon.pid().to_string()])
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "kill -TERM of the daemon failed");
         }
         End::AgentDisconnects => agent.disconnect(),
         End::AgentKilled => agent.kill_9(),
     }
 
+    // Gone by `ended + bound`: the look that finds nothing must have started
+    // within the bound, so a call above that blocked past it fails too.
     let bound = program.bound(end);
-    let mut left = marked(&mark.0);
+    let (mut after, mut left) = (ended.elapsed(), marked(&mark.0));
     while !left.is_empty() && ended.elapsed() < bound {
         thread::sleep(Duration::from_millis(10));
-        left = marked(&mark.0);
+        (after, left) = (ended.elapsed(), marked(&mark.0));
     }
-    let after = ended.elapsed();
     assert!(
         left.is_empty(),
         "{after:?} after the session's end was set off ({end:?}; the bound is {bound:?}), \
-         {program:?} left these running, which the agent started on its screen:\n{}\ndaemon log:\n{}",
+         {program:?} left these running, which the agent started on its screen:\n{}\n\
+         daemon log:\n{}",
         describe(&left),
         daemon.log()
     );
+    assert!(
+        after <= bound,
+        "what {program:?} started was gone only {after:?} after the session's end was set off \
+         ({end:?}); the bound is {bound:?}:\ndaemon log:\n{}",
+        daemon.log()
+    );
+
+    if let End::DaemonSigterm = end {
+        let status = daemon.wait_exit(TIMEOUT);
+        let took = ended.elapsed();
+        let log = daemon.log();
+        let status = status.unwrap_or_else(|| panic!("the daemon ignored SIGTERM:\n{log}"));
+        assert!(
+            status.success() && took <= CLEANUP_BOUND,
+            "the daemon exited with {status}, {took:?} after SIGTERM; it must exit 0 within \
+             {CLEANUP_BOUND:?}:\n{log}"
+        );
+    }
 }
 
 #[test]
