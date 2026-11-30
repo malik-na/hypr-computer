@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use ports::{Action, Point, ScreenError};
+use ports::{Action, InputGate, Point, ScreenError};
 
 use crate::off_screen;
 use crate::process::{Pipe, ScreenChild};
@@ -66,25 +66,32 @@ pub(crate) fn parts(action: Action) -> Result<Vec<Request>, ScreenError> {
 }
 
 impl ScreenChild {
-    /// Waits until the app has read the input given so far.
-    pub(crate) async fn wait_read(&self, pipe: &mut Option<Pipe>) -> Result<(), ScreenError> {
+    /// Waits until the app has read the input given so far, or `gate`'s
+    /// call is stopped.
+    pub(crate) async fn wait_read(
+        &self,
+        pipe: &mut Option<Pipe>,
+        gate: &dyn InputGate,
+    ) -> Result<(), ScreenError> {
         let start = Instant::now();
-        while self.status_on(pipe).await?.unread && start.elapsed() < READ_LIMIT {
+        while !gate.stopped() && self.status_on(pipe).await?.unread && start.elapsed() < READ_LIMIT
+        {
             tokio::time::sleep(POLL).await;
         }
         Ok(())
     }
 
     /// Waits until the screen has settled after an input given when apps had
-    /// drawn `since` times.
+    /// drawn `since` times, or `gate`'s call is stopped.
     pub(crate) async fn settle(
         &self,
         pipe: &mut Option<Pipe>,
         since: u64,
+        gate: &dyn InputGate,
     ) -> Result<(), ScreenError> {
         let start = Instant::now();
         let mut read = None;
-        loop {
+        while !gate.stopped() {
             let status = self.status_on(pipe).await?;
             let now = Instant::now();
             if !status.unread {
@@ -103,5 +110,6 @@ impl ScreenChild {
             }
             tokio::time::sleep(POLL).await;
         }
+        Ok(())
     }
 }

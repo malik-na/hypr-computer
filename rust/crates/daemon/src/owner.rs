@@ -136,6 +136,9 @@ struct Live {
     held: Option<oneshot::Sender<Admission>>,
     /// The user took its screen over since its last call was let through.
     taken_over: bool,
+    /// Cancelled when the user stops its call in progress, so the call stops
+    /// waiting for the screen at once.
+    call_stopped: CancellationToken,
 }
 
 /// A handle to the owner. Cheap to clone.
@@ -429,6 +432,7 @@ impl State {
             calls: 0,
             held: None,
             taken_over: false,
+            call_stopped: CancellationToken::new(),
         };
         let (id, effect) = self.sessions.connect(self.clock.now(), live);
         info!("{id} started; {} open", self.sessions.open_count());

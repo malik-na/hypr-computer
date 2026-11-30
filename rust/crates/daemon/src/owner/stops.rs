@@ -10,6 +10,7 @@ use domain::stop::{Call, Effect, Event, Run};
 use domain::takeover::{self, Effect as TakeOverEffect};
 use ports::{Screen, ScreenProcess};
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 use tools::Refusal;
 use tracing::info;
 
@@ -154,6 +155,11 @@ impl State {
     /// Answers the stops whose sessions are stopped, resumed or gone, and
     /// lets through the tool calls that may run now.
     pub(super) fn after_stop_step(&mut self) {
+        for (id, live) in self.sessions.iter() {
+            if self.stops.get(id).is_some_and(|s| s.call == Call::Aborting) {
+                live.call_stopped.cancel();
+            }
+        }
         self.finish_calls();
         let stops = &self.stops;
         for waiter in &mut self.stop_waiters {
@@ -237,11 +243,13 @@ impl State {
     pub(super) fn pass(&mut self, id: SessionId, screen: Arc<dyn ScreenProcess>) -> Admission {
         match self.stops.step(Event::ToolCall(id)).as_slice() {
             [Effect::Admit(_)] => {
+                let stopped = CancellationToken::new();
                 let (call, took_over) = self.sessions.data_mut(id).map_or((0, false), |live| {
                     live.calls += 1;
+                    live.call_stopped = stopped.clone();
                     (live.calls, std::mem::take(&mut live.taken_over))
                 });
-                let pass = Pass::new(id, call, screen, self.tx.clone(), took_over);
+                let pass = Pass::new(id, call, screen, self.tx.clone(), took_over, stopped);
                 Ok(Arc::new(pass) as Arc<dyn Screen>)
             }
             _ => Err(stopped()),

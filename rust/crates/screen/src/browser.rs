@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use command_fds::{CommandFdExt, FdMapping};
 use domain::profiles::ProfileName;
-use ports::{Launched, OpenedPage, ScreenError, WebPage};
+use ports::{InputGate, Launched, OpenedPage, ScreenError, WebPage};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -107,7 +107,13 @@ struct Page {
 }
 
 impl ScreenChild {
-    pub(crate) async fn open_web_page(&self, page: WebPage) -> Result<OpenedPage, ScreenError> {
+    /// Opens `page`, unless `gate` says the call was stopped by the time the
+    /// browser is ready for it.
+    pub(crate) async fn open_web_page(
+        &self,
+        page: WebPage,
+        gate: &dyn InputGate,
+    ) -> Result<OpenedPage, ScreenError> {
         let mut running = self.browser.lock().await;
         let profile = match (&page.profile, &page.lock) {
             (None, _) => None,
@@ -127,6 +133,9 @@ impl ScreenChild {
         let Some(browser) = running.as_mut() else {
             return Err(ScreenError("the browser has exited".to_owned()));
         };
+        if gate.stopped() {
+            return Err(ScreenError("the call was stopped".to_owned()));
+        }
         let opened = browser.navigate(&tab, &page.url).await?;
         if on_start_page {
             // The history holds only pages the agent opened: Back can't

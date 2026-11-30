@@ -197,6 +197,11 @@ pub trait InputGate: Send + Sync {
     fn ask(&self, holds: bool) -> BoxFuture<'_, bool>;
     /// Everything the call held down is released.
     fn released(&self) -> BoxFuture<'_, ()>;
+    /// Whether the call was stopped while it waits for the app between
+    /// inputs: it stops waiting, and asks no more.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// What the user did in a screen's live view, as taking it over cares.
@@ -255,6 +260,13 @@ pub trait ScreenProcess: Screen {
         action: Action,
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<(), ScreenError>>;
+    /// `Screen::open_page`, which opens nothing once `gate` says the call was
+    /// stopped, even if the browser is still starting then.
+    fn open_page_gated(
+        &self,
+        page: WebPage,
+        gate: Arc<dyn InputGate>,
+    ) -> BoxFuture<'_, Result<OpenedPage, ScreenError>>;
     /// `Effect::Teardown`: kills the screen and everything it started, waits
     /// until they are gone, and removes the files they leave. Needs nothing
     /// from the screen itself.

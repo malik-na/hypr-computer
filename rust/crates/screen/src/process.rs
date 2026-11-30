@@ -291,7 +291,7 @@ impl ScreenChild {
         let mut held = None;
         for (n, part) in parts(action)?.into_iter().enumerate() {
             if n > 0 {
-                self.wait_read(&mut pipe).await?;
+                self.wait_read(&mut pipe, gate).await?;
             }
             let release = matches!(part, Request::Release(_));
             if !release && !gate.ask(matches!(part, Request::Press(_))).await {
@@ -314,7 +314,7 @@ impl ScreenChild {
                 gate.released().await;
             }
         }
-        self.settle(&mut pipe, since).await
+        self.settle(&mut pipe, since, gate).await
     }
 
     /// Waits until what the apps are drawing now is on the screen, so the
@@ -322,7 +322,7 @@ impl ScreenChild {
     pub(crate) async fn settled(&self) -> Result<(), ScreenError> {
         let mut pipe = self.pipe.lock().await;
         let since = self.status_on(&mut pipe).await?.commits;
-        self.settle(&mut pipe, since).await
+        self.settle(&mut pipe, since, &Open).await
     }
 
     async fn ask_on(
@@ -384,7 +384,7 @@ impl Screen for ScreenChild {
     }
 
     fn open_page(&self, page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
-        Box::pin(self.open_web_page(page))
+        Box::pin(self.open_web_page(page, &Open))
     }
 
     fn front_app(&self) -> BoxFuture<'_, Option<String>> {
@@ -457,6 +457,14 @@ impl ScreenProcess for ScreenChild {
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<(), ScreenError>> {
         Box::pin(self.act_and_settle(action, gate))
+    }
+
+    fn open_page_gated(
+        &self,
+        page: WebPage,
+        gate: Arc<dyn InputGate>,
+    ) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
+        Box::pin(async move { self.open_web_page(page, gate.as_ref()).await })
     }
 
     fn user_input(&self) -> BoxFuture<'_, Option<UserInput>> {
