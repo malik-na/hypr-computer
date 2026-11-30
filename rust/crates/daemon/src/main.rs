@@ -4,10 +4,13 @@
 
 mod config;
 mod control;
+mod landing;
+mod limits;
 mod listen;
 mod log;
 mod mcp;
 mod owner;
+mod proxy;
 mod serve;
 
 use std::io::IsTerminal;
@@ -19,9 +22,9 @@ use adapters::SystemClock;
 use adapters::profiles::ProfileStore;
 use config::Settings;
 use domain::paths;
+use limits::LimitsFile;
 use listenfd::ListenFd;
 use log::ActionLog;
-use owner::Outside;
 use rustix::fs::Mode;
 use rustix::process::umask;
 use screen::ScreenProcesses;
@@ -99,6 +102,24 @@ fn main() -> ExitCode {
         }
     };
     info!("{}", listening.describe());
+    let browser = std::env::var_os("HYPR_COMPUTER_BROWSER")
+        .filter(|b| !b.is_empty())
+        .map(PathBuf::from);
+    let limits = Arc::new(LimitsFile::new(
+        listening.dir.join(paths::LIMITS_NAME),
+        browser.clone(),
+    ));
+    // The proxy every agent's browser goes through: on loopback only.
+    let proxy = match std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|proxy| {
+        let address = proxy.local_addr()?;
+        Ok((proxy, address))
+    }) {
+        Ok(proxy) => proxy,
+        Err(e) => {
+            eprintln!("hypr-computer-daemon: can't start the proxy on 127.0.0.1: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let desktop = paths::desktop_socket(
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         runtime_dir.as_deref(),
@@ -111,9 +132,8 @@ fn main() -> ExitCode {
         program,
         listening.dir.clone(),
         desktop.clone(),
-        std::env::var_os("HYPR_COMPUTER_BROWSER")
-            .filter(|b| !b.is_empty())
-            .map(PathBuf::from),
+        browser,
+        proxy.1,
         profiles.clone(),
     ));
     let desktop = adapters::desktop(
@@ -126,14 +146,17 @@ fn main() -> ExitCode {
         runtime_dir.as_deref(),
     ));
 
-    let outside = Outside {
+    let wiring = serve::Wiring {
         clock: Arc::new(SystemClock),
         screens,
         desktop,
+        log,
         notifications,
+        limits,
+        proxy: proxy.0,
         profiles: profiles.map(ProfileStore::new),
     };
-    match runtime.block_on(serve::run(listening, outside, stop, log)) {
+    match runtime.block_on(serve::run(listening, stop, wiring)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hypr-computer-daemon: {e}");

@@ -29,6 +29,8 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, timeout, timeout_at};
 
+use domain::limits::BROWSER;
+
 use crate::devtools::{CLOSED, DevTools, Event};
 use crate::process::ScreenChild;
 
@@ -228,12 +230,21 @@ impl ScreenChild {
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--password-store=basic",
+            ])
+            // Every request through the daemon's proxy, which keeps to the
+            // user's site limits: pages on this machine too, and nothing on
+            // QUIC or WebRTC's UDP, which would go around it.
+            .arg(format!("--proxy-server=http://{}", self.proxy))
+            .args([
+                "--proxy-bypass-list=<-loopback>",
+                "--disable-quic",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 START_PAGE,
             ])
             .fd_mappings(fds)
             .map_err(|e| ScreenError(format!("can't hand the browser its pipe: {e}")))?;
         let before = self.status().await?.windows;
-        match self.run_app(command).await {
+        match self.run_app(command, BROWSER).await {
             Ok(launched @ (Launched::Window { .. } | Launched::NoWindow { .. })) => Ok(Browser {
                 devtools,
                 tab: None,
@@ -242,6 +253,9 @@ impl ScreenChild {
                 no_window_yet: matches!(launched, Launched::NoWindow { .. }).then_some(before),
                 saved: saved.is_some(),
             }),
+            Ok(Launched::PasswordManager) => Err(ScreenError(format!(
+                "the browser {shown}'s window was refused as a password manager's"
+            ))),
             Ok(Launched::Exited { status, output, .. }) => Err(ScreenError(format!(
                 "the browser {shown} exited ({status}) before it opened a window: {output}"
             ))),

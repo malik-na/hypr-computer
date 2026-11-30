@@ -6,6 +6,7 @@
 //! stdin and stdout, in the format in [`protocol`].
 #![forbid(unsafe_code)]
 
+mod apps;
 mod browser;
 mod devtools;
 mod launch;
@@ -15,6 +16,7 @@ mod settle;
 mod strays;
 mod user;
 
+pub use apps::start_time;
 pub use process::ScreenProcesses;
 
 /// Every screen's size in pixels, width by height.
