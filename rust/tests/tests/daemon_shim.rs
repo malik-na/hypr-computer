@@ -31,7 +31,8 @@ fn handshake_then_the_tool_list() {
             "key",
             "scroll",
             "drag",
-            "open_url"
+            "open_url",
+            "batch"
         ]
     );
 
