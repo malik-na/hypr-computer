@@ -205,20 +205,25 @@ pub struct Env {
 }
 
 impl Drop for Env {
-    /// Ends what [`Env::fake_browser`] left running: each launch is a
-    /// `sleep 600` (the script `exec`s it, keeping its pid), which outlives
-    /// the daemon and its screen, and would hold the machine's test slots for
-    /// ten minutes. Only a pid whose environment names this env's dir is
-    /// ended, so a reused pid or another test's browser is left alone.
+    /// Ends what the test left running in this env: a fake browser (see
+    /// [`Env::fake_browser`]) is a `sleep 600` that outlives the daemon and
+    /// its screen, and would hold the test machine's slots for ten minutes.
+    /// The daemon is gone by now (a `World` drops it first), so any process
+    /// whose environment names this env's dir is a leftover; the pids the
+    /// browser notes are no help, as it may see itself under another pid.
     fn drop(&mut self) {
-        let pids = fs::read_to_string(self.path("fake-browser").join("pids")).unwrap_or_default();
         let ours = self.dir.path().to_string_lossy().into_owned();
-        for pid in pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
-            let environ = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let Ok(procs) = fs::read_dir("/proc") else {
+            return;
+        };
+        for entry in procs.filter_map(Result::ok) {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().filter(|n| n.parse::<u32>().is_ok()) else {
+                continue;
+            };
+            let environ = fs::read(entry.path().join("environ")).unwrap_or_default();
             if String::from_utf8_lossy(&environ).contains(&ours) {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .status();
+                let _ = Command::new("kill").args(["-KILL", pid]).status();
             }
         }
     }
