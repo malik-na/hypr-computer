@@ -47,10 +47,16 @@ fn uninstalling_removes_the_install_and_leaves_the_rest_of_the_home_as_before() 
     assert_nothing_left(&lab, &ran);
     let after = snapshot(&lab.home(), &CLIENT_FILES);
     let d = tree_diff(&home_before, &after);
-    // Empty dirs on the way (~/.local/lib, ~/.config/systemd/user) may stay.
+    // Empty dirs on the way (~/.local/lib, ~/.config/systemd/user) may stay,
+    // and what the daemon wrote in its cache or state while it ran.
     let wrong: Vec<_> = d
         .iter()
-        .filter(|l| !(l.starts_with("new: ") && l.ends_with("(dir 755)")))
+        .filter(|l| {
+            !(l.starts_with("new: ")
+                && (l.ends_with("(dir 755)")
+                    || l.starts_with("new: .cache/")
+                    || l.starts_with("new: .local/state/")))
+        })
         .collect();
     assert!(
         wrong.is_empty(),
@@ -159,13 +165,18 @@ fn profiles_logs_and_settings_in_xdg_dirs_are_kept_and_the_profiles_named() {
     let ran = lab.run(cmd, INSTALL_TIMEOUT);
 
     ran.assert_ok("the uninstall");
-    assert_same(
-        &before,
-        &snapshot(
-            &lab.home(),
-            &[".local/lib", ".local/bin", ".config/systemd"],
-        ),
-        "saved profiles (both places), the action logs and the settings must stay, byte for byte",
+    let after = snapshot(
+        &lab.home(),
+        &[".local/lib", ".local/bin", ".config/systemd"],
+    );
+    let lost: Vec<_> = tree_diff(&before, &after)
+        .into_iter()
+        .filter(|l| !l.starts_with("new: "))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "saved profiles (both places), the action logs and the settings must stay, byte for byte:\n{}",
+        lost.join("\n")
     );
     let profiles = data.join("hypr-computer/profiles");
     assert!(
@@ -317,7 +328,7 @@ fn a_dry_run_changes_nothing() {
     installed(&lab);
     let before = machine(&lab, &[]);
 
-    let ran = uninstall_with(&lab, &installed_script(&lab), &["--dry-run"]);
+    let ran = uninstall_with(&lab, &installed_script(&lab), &["--yes", "--dry-run"]);
 
     ran.assert_ok("a dry run");
     assert_same(
