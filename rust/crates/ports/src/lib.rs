@@ -264,6 +264,9 @@ pub trait Desktop: Send + Sync {
     /// Takes the user to the views. Returns where they are, in words for
     /// the user, such as "workspace 10".
     fn show_views(&self) -> BoxFuture<'_, Result<String, DesktopError>>;
+    /// Shows `message` in the desktop's own notice, which goes away by
+    /// itself: for when the notification service can't show one.
+    fn notify(&self, message: String) -> BoxFuture<'_, Result<(), DesktopError>>;
 }
 
 /// Starts screens: one per session.
@@ -271,4 +274,48 @@ pub trait Screens: Send + Sync {
     /// `Effect::SpawnScreen`. Returns as soon as the process exists, so a
     /// teardown can stop it while it is still starting.
     fn spawn(&self, session: SessionId) -> Result<Arc<dyn ScreenProcess>, ScreenError>;
+}
+
+/// A desktop notification, for the notification service to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub summary: String,
+    pub body: String,
+    /// Its buttons, as (key, label).
+    pub actions: Vec<(String, String)>,
+    /// How long it stays, in milliseconds; `None`: until the user answers it.
+    pub expires_ms: Option<u32>,
+    /// The notification it takes the place of.
+    pub replaces: Option<u32>,
+}
+
+/// What the notification service did, in the order it did it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// It showed the session's notification, with this id.
+    Shown(SessionId, u32),
+    /// It didn't, and why: no session bus, no service on it, or an error.
+    Failed(SessionId, String),
+    /// The user pressed the button with this key on notification `id`,
+    /// whichever app's it is.
+    Action(u32, String),
+    /// Notification `id` was closed, whichever app's it is.
+    Closed(u32),
+    /// The service went away, and every notification it showed with it: a
+    /// new one starts its ids again.
+    Gone,
+}
+
+/// The desktop's notification service. Nothing here waits for it: what it
+/// does comes back from [`Notifications::heard`], in the order it did it.
+pub trait Notifications: Send + Sync {
+    /// Asks the service to show the session's notification. Its answer,
+    /// whenever it comes, is heard as `Shown` or `Failed`.
+    fn show(&self, session: SessionId, notification: Notification);
+    /// Shows `notification`, needing no answer.
+    fn send(&self, notification: Notification);
+    /// Resolves once everything asked for so far has been sent.
+    fn flush(&self) -> BoxFuture<'_, ()>;
+    /// The next thing heard from the service. One task at a time asks.
+    fn heard(&self) -> BoxFuture<'_, Heard>;
 }
