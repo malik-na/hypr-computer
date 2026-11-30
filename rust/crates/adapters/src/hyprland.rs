@@ -1,8 +1,16 @@
 //! The user's desktop when it is Hyprland, reached through its IPC socket as
 //! `hyprctl` does: one request per connection, answered with `ok`.
+//!
+//! Each Hyprland instance has its dir, `hypr/<signature>/` beside its
+//! Wayland socket, holding its IPC socket `.socket.sock` and `hyprland.lock`
+//! (its pid, then its Wayland socket's name). A Hyprland that restarts is a
+//! new instance on the same Wayland socket, so when the instance the daemon
+//! knows doesn't take a request, it is sent to the one that does.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use domain::view::APP_ID;
@@ -31,7 +39,12 @@ const RULE: &str = "hypr-computer-live-views";
 
 #[derive(Debug)]
 pub struct Hyprland {
-    socket: PathBuf,
+    /// Where every instance has its dir: `hypr/`, beside the Wayland socket.
+    instances: PathBuf,
+    /// The Wayland socket's name, which a restarted instance keeps.
+    wayland: OsString,
+    /// The instance asked last.
+    signature: Mutex<OsString>,
 }
 
 impl Hyprland {
@@ -39,31 +52,80 @@ impl Hyprland {
     /// `wayland_socket`. Its IPC socket is next to it, in the runtime dir
     /// Hyprland itself uses, which may not be the daemon's.
     pub fn new(wayland_socket: &Path, signature: &OsStr) -> Option<Self> {
-        let dir = wayland_socket.parent()?;
         Some(Hyprland {
-            socket: dir.join("hypr").join(signature).join(".socket.sock"),
+            instances: wayland_socket.parent()?.join("hypr"),
+            wayland: wayland_socket.file_name()?.to_owned(),
+            signature: Mutex::new(signature.to_owned()),
         })
     }
 
+    fn socket(&self, signature: &OsStr) -> PathBuf {
+        self.instances.join(signature).join(".socket.sock")
+    }
+
+    /// A connection to the instance asked last, or else to the first other
+    /// instance on the same Wayland socket that takes one: Hyprland restarted.
+    /// The IPC socket it is on, and the connection, or why the instance asked
+    /// last didn't take one.
+    async fn connect(&self) -> (PathBuf, io::Result<UnixStream>) {
+        let known = self.known();
+        let socket = self.socket(&known);
+        let refused = match UnixStream::connect(&socket).await {
+            Ok(stream) => return (socket, Ok(stream)),
+            Err(e) => e,
+        };
+        for signature in self.restarted(&known) {
+            let restarted = self.socket(&signature);
+            if let Ok(stream) = UnixStream::connect(&restarted).await {
+                *self.signature.lock().unwrap_or_else(|e| e.into_inner()) = signature;
+                return (restarted, Ok(stream));
+            }
+        }
+        (socket, Err(refused))
+    }
+
+    fn known(&self) -> OsString {
+        self.signature
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The other instances whose lock names the same Wayland socket. A few
+    /// small files, read only when the instance asked last is gone.
+    fn restarted(&self, known: &OsStr) -> Vec<OsString> {
+        let Ok(dirs) = std::fs::read_dir(&self.instances) else {
+            return Vec::new();
+        };
+        dirs.flatten()
+            .filter(|dir| dir.file_name() != known)
+            .filter(|dir| {
+                std::fs::read_to_string(dir.path().join("hyprland.lock")).is_ok_and(|lock| {
+                    lock.lines().nth(1).map(OsStr::new) == Some(self.wayland.as_os_str())
+                })
+            })
+            .map(|dir| dir.file_name())
+            .collect()
+    }
+
     async fn ask(&self, request: String) -> Result<(), DesktopError> {
-        let failed = |e: &dyn std::fmt::Display| {
-            DesktopError(format!(
-                "Hyprland at {} didn't answer: {e}",
-                self.socket.display()
-            ))
-        };
         let asked = async {
-            let mut stream = UnixStream::connect(&self.socket).await?;
-            stream.write_all(request.as_bytes()).await?;
-            stream.shutdown().await?;
-            let mut reply = String::new();
-            stream.read_to_string(&mut reply).await?;
-            Ok::<_, std::io::Error>(reply)
+            let (socket, stream) = self.connect().await;
+            let answer = async {
+                let mut stream = stream?;
+                stream.write_all(request.as_bytes()).await?;
+                stream.shutdown().await?;
+                let mut reply = String::new();
+                stream.read_to_string(&mut reply).await?;
+                Ok::<_, io::Error>(reply)
+            };
+            (socket, answer.await)
         };
-        let reply = timeout(ANSWER_TIME, asked)
-            .await
-            .map_err(|e| failed(&e))?
-            .map_err(|e| failed(&e))?;
+        let reply = match timeout(ANSWER_TIME, asked).await {
+            Ok((_, Ok(reply))) => reply,
+            Ok((socket, Err(e))) => return Err(unanswered(&socket, &e)),
+            Err(e) => return Err(unanswered(&self.socket(&self.known()), &e)),
+        };
         match reply.trim() {
             "ok" => Ok(()),
             refused => Err(DesktopError(format!(
@@ -71,6 +133,13 @@ impl Hyprland {
             ))),
         }
     }
+}
+
+fn unanswered(socket: &Path, e: &dyn std::fmt::Display) -> DesktopError {
+    DesktopError(format!(
+        "Hyprland at {} didn't answer: {e}",
+        socket.display()
+    ))
 }
 
 impl Desktop for Hyprland {
