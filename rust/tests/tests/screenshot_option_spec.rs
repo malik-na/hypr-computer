@@ -240,7 +240,7 @@ fn a_refused_call_gets_no_screenshot() {
         );
         assert_eq!(images(&raw), 0, "{tool}: a refusal has no image: {raw}");
     }
-    world.user_runs(&["allow", "--read-write"]);
+    world.user_runs(&["allow", "--off"]);
 
     world.user_runs(&["stop"]);
     for (tool, args) in calls() {
