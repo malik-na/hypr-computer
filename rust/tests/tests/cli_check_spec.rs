@@ -30,14 +30,25 @@ fn assert_passes(ran: &Ran) {
         ran.said()
     );
     assert_eq!(
-        ran.stdout.lines().filter(|l| !l.trim().is_empty()).next_back().map(str::trim),
+        ran.stdout
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .next_back()
+            .map(str::trim),
         Some(READY),
         "a passing check ends with {READY:?}\n{}",
         ran.said()
     );
-    for line in ran.stdout.lines().map(str::trim).filter(|l| !l.is_empty() && *l != READY) {
+    for line in ran
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != READY)
+    {
         assert!(
-            ["PASS ", "WARN ", "FAIL "].iter().any(|k| line.starts_with(k)),
+            ["PASS ", "WARN ", "FAIL "]
+                .iter()
+                .any(|k| line.starts_with(k)),
             "each line of the check starts with PASS, WARN or FAIL: {line:?}\n{}",
             ran.said()
         );
@@ -102,7 +113,10 @@ fn a_missing_or_unrunnable_binary_fails_and_is_named() {
         lab.activate_socket();
 
         let missing = lab.binaries("missing", &[name], &[]);
-        assert_fails_with(&check(&lab, &missing.join("hypr-computer"), &lab.path()), name);
+        assert_fails_with(
+            &check(&lab, &missing.join("hypr-computer"), &lab.path()),
+            name,
+        );
 
         let unrunnable = lab.binaries("unrunnable", &[], &[]);
         fs::set_permissions(unrunnable.join(name), fs::Permissions::from_mode(0o644)).unwrap();
@@ -122,7 +136,10 @@ fn a_broken_daemon_fails_even_while_a_working_one_serves_the_socket() {
     lab.activate_socket();
     let dir = lab.binaries("lib", &[], &["hypr-computer-daemon"]);
 
-    assert_fails_with(&check(&lab, &dir.join("hypr-computer"), &lab.path()), "daemon");
+    assert_fails_with(
+        &check(&lab, &dir.join("hypr-computer"), &lab.path()),
+        "daemon",
+    );
 }
 
 #[test]
@@ -132,7 +149,10 @@ fn a_screen_that_cannot_start_fails() {
     lab.activate_socket();
     let dir = lab.binaries("lib", &[], &["hypr-computer-screen"]);
 
-    assert_fails_with(&check(&lab, &dir.join("hypr-computer"), &lab.path()), "screen");
+    assert_fails_with(
+        &check(&lab, &dir.join("hypr-computer"), &lab.path()),
+        "screen",
+    );
 }
 
 #[test]
