@@ -39,6 +39,13 @@ cargo test --workspace       # unit tests, black-box tests of the real binaries,
 
 The `rust` workflow runs all three on x86-64 and ARM64. It runs only on demand (`gh workflow run rust --ref <branch>`), at each merge batch and at the release candidate, not on pull requests. They need Linux, with pixman, GBM (EGL and GLES are loaded at run time, when there is a GPU), libxkbcommon and xkeyboard-config for the agent's screen, foot, a real app the tests run on it, and dbus-daemon, for the private session bus of the notice's tests (Debian and Ubuntu: `libpixman-1-dev libgbm-dev libxkbcommon-dev xkb-data foot fonts-dejavu-core dbus-daemon`; Arch: `pixman mesa libxkbcommon xkeyboard-config foot ttf-dejavu dbus`).
 
+CI has no GPU, so there the screen renders with pixman. On a machine with a render node it renders with GLES; run the suites on each path there, so a change that breaks one shows (`rust/tests/spec38/renderer.rs`):
+
+```bash
+HC_TEST_RENDERER=pixman cargo test --workspace
+HC_TEST_RENDERER=gles HC_REQUIRE_GPU=1 cargo test --workspace
+```
+
 Rules and what enforces them (each fails CI or `cargo test` when broken).
 
 | Rule | Fails when broken |
