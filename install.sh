@@ -20,6 +20,9 @@
 #   --ref=TAG        install this release instead of the latest
 #   --update         update an existing install (what `hypr-computer update` runs):
 #                    implies --yes and --clients=none
+#   --uninstall      remove the install and every agent's hypr-computer server
+#                    (what `hypr-computer uninstall` runs; takes only --yes and
+#                    --dry-run). Saved browser profiles, settings and logs stay.
 set -euo pipefail
 
 # Everything runs inside main(): bash reads a script lazily, and an update
@@ -34,9 +37,12 @@ BIN="$HOME/.local/bin"
 OLD="$HOME/.local/share/hypr-computer"
 BINARIES=(hypr-computer hypr-computer-daemon hypr-computer-shim hypr-computer-screen)
 ALL_CLIENTS=(claude codex opencode gemini cursor)
-YES=0 DRY=0 CLIENTS="auto" UPDATE=0 REF="" FROM=""
+YES=0 DRY=0 CLIENTS="auto" UPDATE=0 REF="" FROM="" UNINSTALL=0 INSTALLING=()
 for arg in "$@"; do
+  # Options that only make sense for an install.
+  case "$arg" in --clients=*|--update|--ref=*|--dir=*|--from=*) INSTALLING+=("$arg") ;; esac
   case "$arg" in
+    --uninstall) UNINSTALL=1 ;;
     --yes|-y) YES=1 ;;
     --dry-run) DRY=1 ;;
     --no-system) ;;
@@ -51,11 +57,15 @@ for arg in "$@"; do
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+if [ "$UNINSTALL" = 1 ] && [ "${#INSTALLING[@]}" -gt 0 ]; then
+  echo "--uninstall takes only --yes and --dry-run, not ${INSTALLING[*]}" >&2; exit 2
+fi
 [ "$UPDATE" = 1 ] && [ "$CLIENTS" = auto ] && CLIENTS=none
 
 case "${HOME:-}" in /*) ;; *) die "HOME isn't set to an absolute path" ;; esac
 [ "$(id -u)" != 0 ] || die "run it as yourself, not as root: it installs for your user only"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+[ "$UNINSTALL" = 0 ] || { uninstall; exit; }
 
 # v0.8 is here: handing over to us, or still installed.
 PYTHON=0
@@ -132,7 +142,7 @@ fi
 step "The hypr-computer command"
 mkdir -p "$BIN"
 ln -sfn "$LIB/hypr-computer" "$BIN/hypr-computer"
-info "$BIN/hypr-computer (update, check, watch, stop, resume, take, give, allow, profile, log, version)"
+info "$BIN/hypr-computer (update, uninstall, check, watch, stop, resume, take, give, allow, profile, log, version)"
 case ":$PATH:" in *":$BIN:"*) ;; *) warn "$BIN is not on your PATH; add it to use the command" ;; esac
 
 FAILED=()
@@ -170,6 +180,103 @@ step() { printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 warn() { printf '    \033[33m%s\033[0m\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Removes the install: the socket and service, their units, the runtime dir,
+# $LIB, the command's link and every client's hypr-computer server. Keeps the
+# user's data: saved browser profiles, the action log, settings.
+uninstall() {
+  local runtime="$XDG_RUNTIME_DIR/hypr-computer" link="$BIN/hypr-computer"
+  local profiles="${XDG_DATA_HOME:-$HOME/.local/share}/hypr-computer/profiles"
+  local units=() files=() plan=() left=() f out ours=0 enabled=0 ans
+  for f in "$UNITS/hypr-computer.socket" "$UNITS/hypr-computer.service"; do [ -e "$f" ] && units+=("$f"); done
+  systemctl --user is-enabled --quiet hypr-computer.socket 2>/dev/null && enabled=1
+  # The link is ours only if it leads into $LIB; anything else there is the user's.
+  if [ -L "$link" ]; then
+    case "$(readlink -m "$link")" in "$(readlink -m "$LIB")"/*) ours=1 ;; esac
+  fi
+  for f in "$(client_file codex)" "$(client_file opencode)" "$(client_file gemini)" "$(client_file cursor)"; do
+    has_entry "$f" && files+=("$f")
+  done
+
+  { [ "$enabled" = 1 ] || [ "${#units[@]}" -gt 0 ]; } && plan+=("stop and disable hypr-computer.socket and hypr-computer.service, and remove their units")
+  [ -e "$runtime" ] && plan+=("$runtime")
+  [ -e "$LIB" ] && plan+=("$LIB")
+  [ "$ours" = 1 ] && plan+=("$link")
+  has_agent claude && plan+=("claude's hypr-computer server, if it has one")
+  for f in "${files[@]}"; do plan+=("the hypr-computer server in $f"); done
+
+  step "Uninstalling hypr-computer"
+  if [ "${#plan[@]}" = 0 ]; then
+    info "hypr-computer isn't installed: nothing to remove"
+    keep_note "$profiles"
+    exit 0
+  fi
+  info "This removes:"
+  for f in "${plan[@]}"; do info "  $f"; done
+  info "It keeps your saved browser profiles, settings and action logs."
+  if [ "$DRY" = 1 ]; then info "[dry-run] nothing was changed"; exit 0; fi
+  if [ "$YES" = 0 ]; then
+    ( : </dev/tty ) 2>/dev/null || die "no terminal to confirm on; re-run with --yes"
+    printf '\nRemove hypr-computer? [y/N] '; read -r ans </dev/tty || ans=n
+    case "$ans" in y|Y|yes) ;; *) echo "nothing was changed"; exit 1 ;; esac
+  fi
+
+  # The clients first: the file clients are edited by the CLI in $LIB.
+  if has_agent claude; then
+    agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 && info "claude: removed hypr-computer"
+  fi
+  if [ "${#files[@]}" -gt 0 ]; then
+    if [ -x "$LIB/hypr-computer" ] && out=$("$LIB/hypr-computer" register --remove codex opencode gemini cursor 2>&1); then
+      [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/    /'
+    else
+      [ -z "${out:-}" ] || printf '%s\n' "$out" | sed 's/^/    /'
+      for f in "${files[@]}"; do has_entry "$f" && left+=("the hypr-computer server in $f"); done
+    fi
+  fi
+
+  if [ "$enabled" = 1 ] || [ "${#units[@]}" -gt 0 ]; then
+    systemctl --user disable --now hypr-computer.socket >/dev/null 2>&1 || true
+    systemctl --user stop hypr-computer.service >/dev/null 2>&1 || true
+    rm -f "${units[@]}"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user is-enabled --quiet hypr-computer.socket 2>/dev/null && left+=("hypr-computer.socket is still enabled")
+    info "stopped and removed hypr-computer.socket and hypr-computer.service"
+  fi
+  for f in "$runtime" "$LIB"; do
+    [ -e "$f" ] || continue
+    rm -rf "$f" 2>/dev/null || true
+    if [ -e "$f" ]; then left+=("$f"); else info "removed $f"; fi
+  done
+  if [ "$ours" = 1 ]; then rm -f "$link" && info "removed $link"; fi
+
+  keep_note "$profiles"
+  if [ "${#left[@]}" -gt 0 ]; then
+    for f in "${left[@]}"; do warn "couldn't remove: $f"; done
+    die "hypr-computer is partly uninstalled; remove what is named above by hand"
+  fi
+  step "hypr-computer is uninstalled"
+}
+
+# Says where the saved browser profiles stay: deleting logins is the user's act.
+keep_note() {
+  [ -d "$1" ] && info "Your saved browser profiles stay in $1; delete that folder yourself to remove them."
+  return 0
+}
+
+# The config file of a client `hypr-computer register` edits.
+client_file() {
+  case "$1" in
+    codex) echo "${CODEX_HOME:-$HOME/.codex}/config.toml" ;;
+    opencode) echo "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" ;;
+    gemini) echo "$HOME/.gemini/settings.json" ;;
+    cursor) echo "$HOME/.cursor/mcp.json" ;;
+  esac
+}
+
+# Whether config file `$1` seems to name a hypr-computer server.
+has_entry() {
+  [ -f "$1" ] && grep -qE '"hypr-computer"[[:space:]]*:|mcp_servers\.("?)hypr-computer' "$1"
+}
 
 # Fails before anything was installed: v0.8, if it handed over, gets its
 # folder back as it was.

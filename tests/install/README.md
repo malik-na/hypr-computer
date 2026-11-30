@@ -267,10 +267,162 @@ The repo has no `server.py`, `server.py.lock`, `atspi_helper.py`,
 and `tests/`. `bench/` and `tests/test_bench.py` stay: the benchmark still
 runs v0.8 as its baseline, which it can take from the tag `v0.8.0`.
 
+## #170: uninstall, interrupted installs, safe re-pointing
+
+Written by the test agent from #170, before any implementation, as a stack
+on top of the above (one feature per PR):
+
+| Branch | Feature | Tests |
+|---|---|---|
+| `tests/170-1` | `install.sh --uninstall` and `hypr-computer uninstall` | `rust/tests/tests/uninstall_spec.rs`, `cli_uninstall_spec.rs` |
+| `tests/170-2` | an interrupted install or update leaves the previous version in place | `rust/tests/tests/install_interrupted_spec.rs` |
+| `tests/170-3` | re-pointing a client never loses its registration | `rust/tests/tests/install_repoint_spec.rs` |
+
+Helpers: `rust/tests/spec170/` (on top of `spec40`). All of them run in a
+`Lab`: a throwaway `HOME` and `XDG_RUNTIME_DIR`, the fakes first on `PATH`.
+
+### 170-1: uninstall
+
+**`install.sh --uninstall [--yes] [--dry-run]`** (the checkout's copy, the
+one `curl -fsSL malik-na.github.io/hypr-computer | bash -s -- --uninstall`
+runs, or the installed `~/.local/lib/hypr-computer/install.sh`) removes the
+v1.0 install. It downloads nothing and needs no network. Every other option
+with `--uninstall` (`--no-system` excepted, accepted and ignored) is a usage
+error: exit 2, nothing changed.
+
+**`hypr-computer uninstall [ARGS...]`** (the Rust CLI) runs
+`bash <dir>/install.sh --uninstall ARGS...`, `<dir>` the folder of the CLI's
+own executable with symlinks resolved, and exits with its status, exactly as
+`update` does with `--update`. If that `install.sh` is missing it fails and
+names the command that uninstalls without it,
+`curl -fsSL malik-na.github.io/hypr-computer | bash -s -- --uninstall`. It is
+listed in `hypr-computer --help`. (Why the CLI offers it: the user finds
+every other command there, and `update`'s precedent keeps one
+implementation, in `install.sh`, so the curl form and the command can't
+drift apart.)
+
+Like the install, it asks on the terminal before changing anything unless
+`--yes`; with no terminal and no `--yes` it changes nothing and exits 1,
+saying to re-run with `--yes`. With `--dry-run` it says what it would remove
+and changes nothing.
+
+It removes, in this order of effect (the order of the steps is free):
+
+- the socket and the service: `systemctl --user disable --now
+  hypr-computer.socket` and `systemctl --user stop hypr-computer.service`,
+  so no daemon runs the removed binaries; then the unit files
+  `~/.config/systemd/user/hypr-computer.{socket,service}` and a
+  `systemctl --user daemon-reload`;
+- the daemon's runtime dir `$XDG_RUNTIME_DIR/hypr-computer/` (no
+  `daemon.sock`, `control.sock` or dir is left);
+- all of `~/.local/lib/hypr-computer/`: the binaries, `install.sh`, a
+  developer install's `mcp.json`, temp files of an interrupted install — the
+  dir itself;
+- `~/.local/bin/hypr-computer` if it is a symlink into
+  `~/.local/lib/hypr-computer/` (anything else there is the user's: kept);
+- the `hypr-computer` server of every client, and nothing else in their
+  files: claude through its CLI (`claude mcp remove --scope user
+  hypr-computer`, only if the CLI is really installed — a mise lazy shim is
+  run only if `mise which claude` succeeds); codex, opencode (either place),
+  gemini and cursor in their files, every other server and key kept as it
+  was (compared as parsed TOML/JSON; the layout may change as `register`
+  changes it). A client file that has a `hypr-computer` entry but isn't
+  plain JSON (comments) is left byte for byte as it was and named in the
+  output; everything else is still removed and the exit status is 1.
+
+It **keeps**, byte for byte, and no option changes that: saved browser
+profiles (`$XDG_DATA_HOME/hypr-computer/profiles`, the owner's rule that
+nothing ever deletes them), the action log (`$XDG_STATE_HOME/hypr-computer/`),
+user settings (`$XDG_CONFIG_HOME/hypr-computer/`), anything else under
+`~/.local/share/hypr-computer`, and everything else in `$HOME`. When
+profiles exist, the output names their folder, so the user can delete them
+by hand. (There is no `--purge` in v1.0: deleting logins is the user's own
+act.)
+
+It runs no `sudo`, package manager, Python, `uv`, `cargo` or agent CLI other
+than `claude mcp remove`. It is idempotent: run again, or with nothing
+installed, it exits 0 and changes nothing. Exit status: 0 when everything is
+removed (or nothing was installed), 1 when something couldn't be (named in
+the output) or the user said no, 2 for a usage error.
+
+### 170-2: an interrupted install changes nothing
+
+An install or update that stops before its end — a failed copy (disk full),
+SIGINT (Ctrl-C), SIGTERM or SIGHUP (the terminal closed) — leaves what was
+there before, as layer 4's rollback does:
+
+- a **v1.x → v1.y update**: every file under `$HOME` as before (paths,
+  bytes, modes; `~/.cache` and `~/.local/state` excepted): the previous
+  binaries and `install.sh`, all of one version, byte for byte; the units as
+  they were; no temp file in `~/.local/lib`; the socket's enabled state as
+  before; the clients unchanged;
+- a **fresh install**: no `~/.local/lib/hypr-computer`, unit,
+  `~/.local/bin/hypr-computer`, runtime dir or enabled socket is left: the
+  home is as before;
+- the **v0.8 → v1.0 cutover**, also when v0.8's tarball fallback had moved
+  v0.8 to `<dir>.prev` and put v1.0.0's tree in `<dir>` before handing over
+  (`--dir=<dir> --from=prev-dir`): v0.8 is put back in `<dir>` as it was
+  before v0.8's installer started (its files, `profiles/` inside it), no
+  `<dir>.prev`, `<dir>.new` or `<dir>.failed` is left, and nothing of v1.0
+  (binaries, units, the `~/.local/bin` link, an enabled socket, a runtime
+  dir) remains.
+
+It exits non-zero (SIGINT: 130, SIGTERM: 143, SIGHUP: 129 by convention; a
+failed copy: 1) and, for an update or the cutover, says the previous version
+was `restored`.
+
+How the tests interrupt it, which the installer must allow:
+
+- **A failed copy.** `tests/install/fakes/diskfull` is put on `PATH` as `cp`
+  and `install`. The installer puts every file it installs under
+  `~/.local/lib/` with `cp` or `install` from `PATH` (not `cat >` or
+  `tar -C`), so the fault reaches it. When `$HC_FAKE_STATE/disk-full-after`
+  holds `N`, the copy after the first `N` copies into `~/.local/lib/` writes
+  half of the file, fails with `No space left on device` and removes the
+  trigger (one fault, as when space is freed again); the rest pass through to
+  the real program. Calls are in `$HC_FAKE_STATE/cp.log`. The tests check the
+  fault fired.
+- **A signal.** The installer runs in its own process group. When
+  `$HC_FAKE_STATE/systemctl-interrupt` holds `VERB SIGNAL` (for example
+  `daemon-reload INT`), the fake `systemctl`'s first call with that verb
+  removes the trigger and sends `SIGNAL` to its process group, as the
+  terminal does on Ctrl-C, then dies of it. A test also sends SIGINT to the
+  group the moment anything under `~/.local/lib/hypr-computer` changes (in
+  the middle of the copies). Any of these may land at any point before the
+  install's end; the result must be the same.
+
+### 170-3: re-pointing never loses a registration
+
+Whenever the installer points a client's `hypr-computer` server at the shim
+(a fresh install, `--clients`, an update re-pointing a stale entry, the
+cutover) and that fails, the client keeps the registration it had:
+
+- **claude**: if `claude mcp add ... hypr-computer -- <shim>` fails after
+  the old entry was removed, the old entry is added back (same scope,
+  command and arguments), or the add happens first; either way, afterwards
+  `claude`'s `hypr-computer` is what it was. The fake `claude` makes that
+  add fail: while `$HC_FAKE_STATE/claude-add-fails` exists, an `mcp add`
+  whose arguments contain the file's text (empty: every add) fails and
+  changes nothing. The installer may read the old entry with `claude mcp get
+  hypr-computer` (the fake prints `Scope:`, `Command:` and `Args:` as the
+  real one does).
+- **file clients** (codex, opencode, gemini, cursor): a write that fails
+  (the folder read-only, the file system full) leaves the file byte for byte
+  as it was, with its mode, and no temp file in its folder.
+  `hypr-computer register` exits non-zero then, naming the file.
+- The install names each client it couldn't point (the "Needs manual setup"
+  line) and otherwise ends as it would have.
+- **In the cutover**, a client still registered to the Python server would
+  be left pointing at a deleted program, so a client that can't be
+  re-pointed makes the cutover roll back as a failed self-check does: exit
+  non-zero, `restored`, everything as before (layer 4's rollback), the
+  client named.
+
 ## Running them
 
 - Layer 1: `uv run --no-project --with pytest --with 'mcp<2' --with pillow pytest -q tests/test_install_profiles.py`
 - Layers 2–6: `cargo test -p workspace-tests --test <name>` from `rust/`, as in CI.
+- #170: `cargo test -p workspace-tests --test uninstall_spec --test cli_uninstall_spec --test install_interrupted_spec --test install_repoint_spec` from `rust/`.
 - Layer 4's end-to-end: `bash tests/e2e/update.sh` (or with
   `HC_BINARIES=<dir of release binaries>`). It needs no Hyprland session any
   more, only Linux, git, curl, tar, python3 and the tag `v0.8.0`.

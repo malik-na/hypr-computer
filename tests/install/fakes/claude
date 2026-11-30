@@ -8,11 +8,19 @@
 #   claude plugin list          (no plugins)
 # Like the real one, `mcp add` refuses a name that exists, and `remove` one
 # that doesn't. Anything else is recorded in forbidden.log and fails.
+# While $HC_FAKE_STATE/claude-add-fails exists, an `mcp add` whose arguments
+# contain its text (empty: every add) fails and changes nothing (#170).
 s=${HC_FAKE_STATE:?the install fakes need HC_FAKE_STATE}
 printf '%s\n' "$*" >> "$s/claude.log"
 d="$s/claude"; mkdir -p "$d"
 case "${1:-} ${2:-}" in
   "mcp add")
+    if [ -e "$s/claude-add-fails" ]; then
+      want=$(cat "$s/claude-add-fails")
+      if [ -z "$want" ] || [[ "$*" == *"$want"* ]]; then
+        echo "error: failed to write the MCP config (told to fail)" >&2; exit 1
+      fi
+    fi
     shift 2; scope=local name="" cmd=()
     while [ $# -gt 0 ]; do
       case "$1" in
