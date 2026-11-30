@@ -204,6 +204,26 @@ pub struct Env {
     dir: tempfile::TempDir,
 }
 
+impl Drop for Env {
+    /// Ends what [`Env::fake_browser`] left running: each launch is a
+    /// `sleep 600` (the script `exec`s it, keeping its pid), which outlives
+    /// the daemon and its screen, and would hold the machine's test slots for
+    /// ten minutes. Only a pid whose environment names this env's dir is
+    /// ended, so a reused pid or another test's browser is left alone.
+    fn drop(&mut self) {
+        let pids = fs::read_to_string(self.path("fake-browser").join("pids")).unwrap_or_default();
+        let ours = self.dir.path().to_string_lossy().into_owned();
+        for pid in pids.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+            let environ = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            if String::from_utf8_lossy(&environ).contains(&ours) {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+        }
+    }
+}
+
 impl Env {
     pub fn new() -> Self {
         let dir = tempfile::Builder::new()
