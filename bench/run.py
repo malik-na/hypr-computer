@@ -43,16 +43,26 @@ def remote(host: str, script: str, timeout: int = 120) -> subprocess.CompletedPr
     return subprocess.run(cmd, input=SESSION + script, capture_output=True, text=True, timeout=timeout)
 
 
+V08_FILES = ("server.py", "server.py.lock", "wl_input.py", "atspi_helper.py")
+V08_TAG = "v0.8.0"
+
+
 def sync_server(host: str, src: Path, label: str) -> str:
     dest = f"{BENCH}/server-{label}"
-    files = [str(src / f) for f in ("server.py", "server.py.lock", "wl_input.py", "atspi_helper.py")
-             if (src / f).exists()]
-    if host == "local":
-        subprocess.run(["mkdir", "-p", dest], check=True)
-        subprocess.run(["cp", *files, dest], check=True)
-    else:
-        subprocess.run(["ssh", "-o", "BatchMode=yes", host, f"mkdir -p {dest}"], check=True)
-        subprocess.run(["scp", "-q", "-o", "BatchMode=yes", *files, f"{host}:{dest}/"], check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        if not (src / "server.py").exists():
+            # v1.0 deleted the Python server: the v0.8 baseline comes from its tag.
+            tree = subprocess.run(["git", "-C", str(src), "archive", V08_TAG, *V08_FILES],
+                                  capture_output=True, check=True).stdout
+            subprocess.run(["tar", "x", "-C", tmp], input=tree, check=True)
+            src = Path(tmp)
+        files = [str(src / f) for f in V08_FILES if (src / f).exists()]
+        if host == "local":
+            subprocess.run(["mkdir", "-p", dest], check=True)
+            subprocess.run(["cp", *files, dest], check=True)
+        else:
+            subprocess.run(["ssh", "-o", "BatchMode=yes", host, f"mkdir -p {dest}"], check=True)
+            subprocess.run(["scp", "-q", "-o", "BatchMode=yes", *files, f"{host}:{dest}/"], check=True)
     warm = remote(host, f"uv run --quiet --script {dest}/server.py --version", timeout=600)
     if warm.returncode != 0:
         raise SystemExit(f"{dest}/server.py does not start:\n{warm.stderr}")
@@ -267,8 +277,9 @@ def main() -> int:
                     help="v0.8: server.py on the user's workspace 9; rust: the daemon, the agent on its own screen")
     ap.add_argument("--server", default=DEFAULT_SERVER, help="server.py path on the target")
     ap.add_argument("--rust-bin", help="dir on the target with the Rust binaries (" + ", ".join(RUST_BINS) + ")")
-    ap.add_argument("--sync", type=Path, help="local repo dir whose server.py (v0.8) is copied to the target and "
-                    "used, or whose rust/ (rust) is copied there and built")
+    ap.add_argument("--sync", type=Path, help="local repo dir whose server.py (v0.8; from its tag v0.8.0 once "
+                    "the repo has none) is copied to the target and used, or whose rust/ (rust) is copied there "
+                    "and built")
     ap.add_argument("--prompt", choices=("own", "neutral"), default="own",
                     help="v0.8's own system prompt, or the neutral one the Rust agent always gets")
     ap.add_argument("--without", default="", help="comma list of the server's tools the agent may not use, "

@@ -4,12 +4,13 @@
 
 The installer:
 
-1. Downloads the latest release to `~/.local/share/hypr-computer`.
-2. Installs `grim`, `wtype`, `xkbcli`, `uv` and `wl-mirror` with `sudo`, only if any of them is missing. `wl-mirror` is optional. If it can't be installed, the install goes on without it, and you can't watch the agent's workspace.
-3. Downloads the Python dependencies at the versions pinned in `server.py.lock`, so agents start without network access.
-4. Runs a self-check, which clicks nothing and types no text.
-5. Registers hypr-computer with each agent you've used: Claude Code, Codex, opencode, Gemini CLI and Cursor.
-6. Adds the `hypr-computer` command to `~/.local/bin`.
+1. Downloads the latest release's binaries for your processor (x86-64 or ARM64) into `~/.local/lib/hypr-computer`. It needs no Rust toolchain, no Python and no `sudo`.
+2. Writes the systemd user units `hypr-computer.socket` and `hypr-computer.service`, and enables the socket. The daemon starts when an agent first connects and ends with your graphical session.
+3. Runs the self-check, `hypr-computer check`. It clicks nothing and types no text, and it tests the new binaries on a daemon of their own.
+4. Links the `hypr-computer` command in `~/.local/bin`.
+5. Registers hypr-computer with each agent whose config folder exists: Claude Code, Codex, opencode, Gemini CLI and Cursor. Each starts `~/.local/lib/hypr-computer/hypr-computer-shim`. An agent that already has a `hypr-computer` entry is pointed at the shim too.
+
+If you had v0.8 (the Python version), it is replaced once the self-check passes. Only its saved browser profiles in `~/.local/share/hypr-computer/profiles` stay. If the download or the self-check fails, v0.8 is kept as it was.
 
 To pass options, put them after `bash -s --`:
 
@@ -22,180 +23,288 @@ curl -fsSL malik-na.github.io/hypr-computer | bash -s -- --clients=claude --yes
 | `--yes` | Don't ask for confirmation |
 | `--dry-run` | Show every step and change nothing |
 | `--clients=claude,codex` | Register only these agents (`none` for no agents) |
-| `--no-system` | Don't install missing packages |
-| `--dir=PATH` | Install somewhere other than `~/.local/share/hypr-computer` |
-| `--ref=TAG` | Install a specific release, such as `v0.6.0` |
+| `--ref=TAG` | Install a specific release, such as `v1.0.0` |
+
+The installer reads `HYPR_COMPUTER_RELEASES` (default `https://github.com/malik-na/hypr-computer/releases`) as the place to download releases from.
 
 **Other agents** (VS Code, Zed, Goose, Cline, Windsurf and more): see [Connecting your agent](clients.md).
 
-**Claude Code plugin.** Instead of the installer, Claude Code users can install hypr-computer as a plugin:
+**Claude Code plugin.** Instead of the installer's registration, Claude Code users can use the plugin. It starts the same shim, so install first with `--clients=none`:
 
 ```bash
 claude plugin marketplace add malik-na/hypr-computer
 claude plugin install hypr-computer@hypr-computer
 ```
 
-## Updating
+### What it needs
+
+- Linux on x86-64 or ARM64, with systemd's user manager.
+- Hyprland, to watch agents live. Without it agents still get their screens, but `hypr-computer watch` and the live views are refused.
+- A Chromium-family browser on `PATH` for `open_url` (`chromium`, `chromium-browser`, `google-chrome-stable` or `google-chrome`), or one named by `HYPR_COMPUTER_BROWSER`. `hypr-computer check` warns when there is none.
+- A render node in `/dev/dri` for GPU rendering. Without one the screens render in software. See [GPU rendering](#gpu-rendering).
+- A notification service, for [the notice](#the-notice). Without one, Hyprland shows the notice itself.
+
+## Updating and rolling back
 
 ```bash
 hypr-computer update
 ```
 
-Then restart your agents, because each agent keeps running the version it started with. If you forget, the agent is told once that a newer version is installed and passes that on to you.
+It runs the installer that came with your install, as `bash install.sh --update`, and installs the newest tagged release. Then restart your agents: each keeps the daemon and shim it started with. If the new version fails its self-check, everything it changed is put back as it was, and the command fails.
 
-- **Tested releases only.** It installs the newest tagged release, never work in progress.
-- **Automatic rollback.** If the new version fails its self-check, your current version is restored.
-- **Your edits are kept.** Local changes to the install are saved to a `.patch` file next to it first.
-- **One command for everything.** It also updates the Claude Code plugin, if you use it.
+- **Already current.** If the release's files are identical to the installed ones, nothing changes.
+- **Your agents' settings are kept.** `update` registers no new agents. It points the agents that already have a `hypr-computer` entry at the shim, and leaves other servers and the entry's own settings, such as `env`, as they are.
+- **The Claude Code plugin** is updated too, if you use it.
+- **Another release.** Arguments go to the installer, so `hypr-computer update --ref=v1.0.1` installs that release. This is also how you go back to an earlier one.
 
-On v0.5 or older there's no `hypr-computer` command yet. Run the install command once more to get it.
+## The agent's screen
+
+Each agent has a screen of its own. It is a small Wayland compositor, `hypr-computer-screen`, started when the agent connects and ended when it disconnects, however it ended. You never see your own windows in it, and the agent never sees yours. Your windows, workspaces, focus and pointer are never touched.
+
+- **Size and windows.** The screen is 1280x800. One app fills it at a time, with no decorations. A new window comes to the front. When the front one closes, the newest of the others returns.
+- **Apps.** Apps started on it get this screen as their display and nothing of your session: no `DISPLAY`, no session bus, no Hyprland socket, and a runtime directory of their own. They run as you, and they end with the screen. Wayland apps only: X11-only apps don't run.
+- **The browser** is a Chromium-family browser that `open_url` starts the first time. It has a home of its own, so none of your browser's settings, extensions or caches are used. See [Saved profiles](#saved-profiles) for what it keeps.
+- **Password managers** are never shown. See [Password managers](#password-managers).
+- **Starting.** A call made before the screen is ready is refused with "still starting". The agent can call again.
+- **Apps and the network.** See [No network](#no-network).
+
+### Live views
+
+Each screen also shows itself as a window on your Hyprland workspace 10, so you can watch. Press Super+0, or run `hypr-computer watch`.
+
+- A view opens once the agent's screen is ready and the agent has said its name. It is called `name (session N)`, using the name the agent's MCP client gave. Use that name or number with `stop`, `take` and `log`.
+- A rule places views on workspace 10 without focusing them, so one never opens in your way or takes your keyboard focus.
+- At most 4 views are shown at once. An agent past that works without a view and gets one when another agent's session ends. `watch` says how many aren't shown.
+- `hypr-computer watch` switches to workspace 10. It opens again any view you closed or that Hyprland lost, and puts the rule back after a config reload.
+- A view is watch-only: your pointer and keys never reach the screen unless you take it over.
+- On a desktop other than Hyprland, or when the daemon has no `WAYLAND_DISPLAY` or `HYPRLAND_INSTANCE_SIGNATURE`, no view opens and `watch` says why.
+
+### Taking over
+
+To act on an agent's screen yourself, click into its view. A bright blue frame shows on the view, and your pointer and keys go to the screen. The frame is drawn on the view only, so the agent's screenshots never show it.
+
+- **The agent waits.** Its tool calls are held, not refused, until you hand back. If one is running when you click, you get the screen when it ends, and your input doesn't mix with the agent's.
+- **Handing back.** Press Escape twice in a row in the view, or run `hypr-computer give`. The first Escape reaches the app, as Escape does. Any other key or click between the two starts the count again. The agent's next call goes on, and tells the agent that you took over, so it looks at the screen again.
+- **`hypr-computer take <agent>`** does the same without a click. It needs an open view. If a name matches several agents, give the session number.
+- **One at a time.** Taking another agent's screen hands back the one you had.
+- **Clipboard.** Each screen has its own clipboard. Yours is joined with the screen's only while you have taken it over, so you can paste a password or code into it. When you hand back, they part and the screen's clipboard is emptied, so what you copy next doesn't reach the agent's apps, and what the agent's apps copied meanwhile doesn't reach you.
+- **Stop** doesn't hand a screen back. A stopped agent's calls are refused whether or not you hold its screen.
+- **Ending.** If the agent disconnects while you hold its screen, the take-over ends with it.
+
+## Tools
+
+These are the tools your agent gets. All work on its own screen. Coordinates are pixels in the screenshot, whole numbers from 0.
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `screenshot` | none | Returns the screen as a 1280x800 PNG |
+| `launch_app` | `app`, `args` | Starts a program on the screen, by name on `PATH` or by path, with its arguments as a list. Returns once its window is there |
+| `click` | `x`, `y`, `button`, `count` | Clicks. `button` is `left` (default), `right` or `middle`. `count` is 1 (default), 2 or 3 |
+| `move` | `x`, `y` | Moves the pointer without clicking, for example to hover |
+| `type` | `text` | Types text as key presses, in order. `\n` presses Enter and `\t` Tab. Other control characters are refused. Characters a US keyboard lacks work too |
+| `key` | `keys` | Presses a key or a combination joined with `+`, held in order and released together: `Return`, `Escape`, `Tab`, `ctrl+l`, `ctrl+shift+t`, `alt+Left`, `super+Return` |
+| `scroll` | `x`, `y`, `direction`, `amount` | Turns the wheel at a point. `direction` is `down` (default), `up`, `left` or `right`. `amount` is 1 to 50 notches, default 3 |
+| `drag` | `x1`, `y1`, `x2`, `y2` | Presses the left button at one point, moves to the other and releases |
+| `open_url` | `url`, `private`, `profile` | Opens an `http://` or `https://` page in the screen's browser. Returns once it has loaded and painted, or says it was still loading. See below |
+| `batch` | `steps`, `screenshot` | Runs 1 to 50 input steps in one call. See below |
+
+Only `screenshot` is marked `readOnlyHint` in `tools/list`. `click` returns once the app has drawn its response, so the next screenshot shows it.
+
+**`launch_app`** returns a failed result when the program exits at once before opening a window, with what it printed. If it opens no window within 10 seconds, it says so and the agent can take a screenshot to see whether one has since. A program that ran and exited is reported as that. It refuses web browsers, which `open_url` starts so that they go through the proxy, and password managers. See [Limits](#limits).
+
+**`open_url`.** The browser starts on the first call, with a fresh profile of the session's own.
+- `private` opens the page in a private window, which has none of the session's cookies. Default `false`.
+- `profile` names a [saved profile](#saved-profiles) you made. It applies only to the session's first page: a session keeps one profile, saved or fresh, until it ends. Any other call that names a different one is refused, and says why.
+- Only `http` and `https` URLs with a host are accepted. `file:`, `javascript:` and the like are refused before a browser starts.
+- The browser fetches the page itself, through the daemon's proxy.
+
+**`batch`.** Each step is an object whose `action` is `click`, `move`, `type`, `key`, `scroll` or `drag`, with that tool's own arguments, for example `{"action": "type", "text": "Ada"}`.
+- All steps are checked before any runs. A bad step is an error that names it.
+- Steps run in order and stop at the first that fails. The result says which failed and how many steps weren't run.
+- Each step is checked by your limits and the stop switch, and logged, as a call of its own. A limit set or a stop made during a batch takes effect at the next step.
+- With `screenshot` true (default false), the result ends with a screenshot of the screen after the last step, if every step worked.
+- `batch` is refused in read-only mode, as every input is.
+
+Each result also says what happened in words, such as `Clicked at (640, 400).`. A call with an unknown tool or bad arguments is an MCP invalid-params error.
 
 ## The `hypr-computer` command
 
 | Command | What it does |
 | --- | --- |
-| `hypr-computer update` | Install the latest release |
-| `hypr-computer check` | Run the self-check, which shows a PASS, WARN or FAIL line for each requirement |
-| `hypr-computer watch` | Show the workspace where you watch the agent at work. If you closed its live view, it opens again. See [The agent display](#the-agent-display) |
-| `hypr-computer stop` | Block every tool call from all agents, screenshots included, at once |
-| `hypr-computer resume` | Allow them again |
-| `hypr-computer allow foot,firefox --for 30m` | Let agents click and type only in these apps, for 30 minutes. See [Allowed apps](#allowed-apps) |
-| `hypr-computer allow --list` | Show which apps agents may use |
-| `hypr-computer allow --off` | Let agents use every app again |
-| `hypr-computer version` | Show the installed version |
+| `hypr-computer watch` | Show workspace 10, where the live views are |
+| `hypr-computer stop` | Stop every agent, and every one that connects, until `resume` |
+| `hypr-computer resume` | Let every agent go on |
+| `hypr-computer stop <agent>` | Stop the agents of that name, or that session number |
+| `hypr-computer resume <agent>` | Let them go on |
+| `hypr-computer take <agent>` | Take over that agent's screen |
+| `hypr-computer give` | Hand back the screen you took over |
+| `hypr-computer log <agent>` | Show what the agents of that name, or that session number, did. See [The action log](#the-action-log) |
+| `hypr-computer allow ...` | Set the limits on agents. See [Limits](#limits) |
+| `hypr-computer profile new\|list\|delete` | Manage saved browser profiles. See [Saved profiles](#saved-profiles) |
+| `hypr-computer check` | Run the self-check |
+| `hypr-computer update [ARGS]` | Install the latest release. See [Updating](#updating-and-rolling-back) |
+| `hypr-computer register [--registered] CLIENT...` | Point `codex`, `opencode`, `gemini` or `cursor` at this install's shim. The installer runs it. With `--registered`, only clients that already have a `hypr-computer` entry. Claude Code is registered by the installer through its own CLI |
+| `hypr-computer version` | Print the installed version |
+| `hypr-computer help` | Print the usage |
 
+`<agent>` is the name or session number in a live view's title, such as `claude-code` or `2`. A name matches every agent called that. The command takes the rest of the line as the name, so it can have several words.
 
-## Tools
+**How they work.** `watch`, `stop`, `resume`, `take`, `give` and `log` ask the daemon on a socket in `$XDG_RUNTIME_DIR/hypr-computer`. With no daemon running, they fail with "No agent is working", and change nothing. `allow` and `profile` need no daemon. `stop` answers once every input in progress has been released, and a stopped agent's screen stays.
 
-These are the tools your agent gets:
+**Exit codes.** 0 when the command did what it was asked. 1 when it couldn't, with the reason on standard error: the daemon refused, isn't running or didn't answer, a file couldn't be written, or `check` had a FAIL line. 2 for a command line it can't parse, which prints the usage. `update` returns the installer's exit code.
 
-| Tool | What it does |
+**`hypr-computer check`** prints one PASS, WARN or FAIL line per check and ends with `hypr-computer is ready.` when nothing failed. It checks that the four binaries are installed, that `hypr-computer.socket` is active, that a daemon of its own serves an agent whose screen starts and takes a screenshot, and that a browser is found (WARN when none). It runs only on its own private runtime directory, so it never opens a session on your desktop.
+
+**Binding stop to a key.** In your Hyprland Lua config:
+
+```lua
+hl.bind("SUPER + CTRL + ESCAPE", hl.dsp.exec_cmd("hypr-computer stop"))
+```
+
+## Limits
+
+Out of the box an agent may do anything on its own screen, except use a password manager or start a browser itself. `hypr-computer allow` limits every agent at once.
+
+| Command | Effect |
 | --- | --- |
-| `screenshot` | Captures the agent display, or all your monitors as one image, once the screen has settled |
-| `click` | Left, right or middle click at a point; double and triple clicks too |
-| `type_text` | Types text into the focused window of the screen the agent works on. On your screen, accents and other scripts work too |
-| `key` | Presses a key or shortcut such as `Return`, `ctrl+l` or `super+Return` in the same window. On your screen, Hyprland keybinds work |
-| `scroll` | Scrolls up, down, left or right at a point |
-| `drag` | Drags with the left button from one point to another |
-| `move` | Moves the pointer, for example to hover |
-| `batch` | Runs several actions in one call, then returns a screenshot |
-| `wait_for` | Waits until a window opens, the focused window's title changes or matches, focus moves, the screen stops changing, or some text appears on it |
-| `find_text` | Finds text on the screen, or in one window, and returns up to 20 matches with their positions |
-| `click_text` | Clicks text found on the screen, such as a button's label |
-| `ui_find` | Finds buttons, links, fields and other elements in a window's accessibility tree, with their state and position |
-| `ui_act` | Presses, checks or focuses an element from `ui_find` through the app itself, then reports its new state |
-| `zoom` | Shows part of the screen at full resolution, for small text |
-| `open_url` | Opens a page in your default browser, optionally in a private window, and returns a screenshot once it has loaded |
-| `focus_window` | Brings one of your windows forward by name, switching workspace if needed. The agent must be working on your screen |
-| `launch_app` | Starts an installed app by name |
-| `list_windows` | Lists open windows with their workspace, title and position |
-| `cursor_position` | Reports where the pointer is |
-| `agent_display` | Starts, stops or reports on the agent's own screen. See [The agent display](#the-agent-display) |
+| `allow foot,notes browser` | Agents may launch and give input only to these apps. Names are program file names, any case. `browser` is the one `open_url` starts |
+| `allow --sites example.com,docs.rs` | The agents' browsers may open only these sites and their subdomains |
+| `allow foot browser --sites docs.rs` | Both |
+| `allow --read-only` | Agents may only look: every tool but `screenshot` is refused. It can't be combined with apps or sites |
+| `allow --list` or `allow` | Show the limits in force |
+| `allow --off` | Lift every limit |
 
-`find_text`, `click_text` and `wait_for` text read the screen with [tesseract](https://github.com/tesseract-ocr/tesseract), which you install yourself: `sudo pacman -S tesseract tesseract-data-eng` (on Debian or Ubuntu, `sudo apt install tesseract-ocr`). `ui_find` and `ui_act` need your system Python with `python-gobject` and `at-spi2-core`, which most desktops already have. `hypr-computer check` reports both as optional.
+Add `--for 30m` (also `2h`, `1h30m`, `45s`) to end a limit after that long, up to 100 years. Without it, a limit lasts until you lift it or log out. Each `allow` replaces the limits before it. `allow` with a bad argument changes nothing and exits 2.
 
-Apps started with `launch_app` or `open_url` get their accessibility tree switched on (`ACCESSIBILITY_ENABLED=1`, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, and `--force-renderer-accessibility` for Chromium-based browsers). A browser that was already running keeps its old setting until you restart it. Terminals such as foot have no accessibility tree; `find_text` reads anything visible.
+- **Allowed apps.** `launch_app` starts only the listed programs, and input goes only while a window of one of them is in front: one made by a process `launch_app` started, or by one of its children. With no such window in front, input is refused. When you limit apps, include `browser` or `open_url` is refused.
+- **Allowed sites.** A site is a host, or a URL reduced to its host. An IP address matches only itself. Any port, `http` or `https`. `open_url` of another site is refused before the browser asks for it, and so is a page that lands on one after redirects. In the browser, a request to another site gets a 403 and a page that names it.
+- **Read-only** also refuses `launch_app`, `open_url` and `batch`.
+- **Your limits are checked at every call and every request**, so one set mid-session applies from the agent's next call. A tunnel that is already open stays open when you change the limits.
+- **A refused call** is a tool error that says what was refused and tells the agent to ask you.
+- **Where they live.** In `$XDG_RUNTIME_DIR/hypr-computer/limits`, readable only by you. They survive a daemon restart and end with your login session. A limits file the daemon can't read counts as read-only with no app or site allowed, and `allow --list` says it is damaged.
+- **The browser is always behind the proxy.** With limits or without, `open_url`'s browser goes through the daemon's filtering proxy, and every app on the screen gets `http_proxy`, `https_proxy` and `all_proxy` (and their upper-case forms) set to it. `launch_app` of a web browser is always refused, by program name or in its arguments. The agent is told to use `open_url`.
+- **Programs that ignore the proxy aren't limited.** A site limit covers the agent's browser and programs that honour those variables. A program that makes its own connections reaches any site.
+- **Not a sandbox.** Agents' apps run as you. An agent with a shell of its own, such as Claude Code, can run `hypr-computer allow` itself, so keep its approval prompts on for commands.
 
-### The agent display
+### Password managers
 
-The agent works on a screen of its own, the agent display, so you can keep using yours. It starts by itself the first time the agent opens an app or a page, takes a screenshot or acts, unless that call names your screen. `agent_display(action="start")` starts it too, `action="stop"` removes it, and `action="status"` reports on it and on where to watch it. To have agents work on your screen, as in v0.7, set `HYPR_COMPUTER_WORKSPACE=user`.
+Whatever the limits, a password manager or password prompt is never launched and never shown.
 
-- **Watching it.** When the agent display starts, `wl-mirror` shows a live view of it on your workspace 10. You stay on your workspace, and the live view never takes your focus. To see what the agent is doing, press Super+0 or run `hypr-computer watch`. To watch on another workspace, set `HYPR_COMPUTER_VIEW_WORKSPACE`. The live view closes when the agent display stops or the agent exits. It isn't on the agent display, so the agent's screenshots of its display never show it. While a password manager is on the agent display, the live view is blacked out of screenshots of your screen.
-- **Without `wl-mirror`.** The agent still works on its display, and it tells you to run `sudo pacman -S wl-mirror`. `hypr-computer check` shows a WARN line for it.
-- **Your screen.** The agent uses your screen only when a call names it: `target="user"` on `screenshot`, `zoom` or `find_text`, or `where="user"` on `launch_app` or `open_url`. After `target="user"`, later calls stay on your screen. The agent is told to do this only when the task needs your own windows or logged-in apps, and to ask you first. `focus_window` switches your workspace, so it's refused until the agent works on your screen.
-- **What it is.** It's a virtual monitor, a Hyprland headless output named `hypr-computer`, showing a workspace of the same name. It's 1280x800 at scale 2, or narrower if you lower `HYPR_COMPUTER_MAX_EDGE`, so screenshots show it at full size and text on it is sharp enough to read. It sits 1,000 pixels above and to the left of your monitors, so your pointer can't wander onto it. Your monitors, workspaces, focus and pointer stay as they were. Apps on it can't take your focus, even when they ask to, as a browser does when it opens a page in a new tab.
-- **Opening apps.** `launch_app` and `open_url` open apps on the agent display, where you see them only in the live view. With `where="user"` they open on your screen instead.
-- **A browser of its own.** On the agent display, `open_url` runs Chromium-based browsers and Firefox with a separate profile in `$XDG_RUNTIME_DIR/hypr-computer-browser`. The page doesn't open in your browser's window, and it doesn't get your logins. The profile is deleted when you log out. A `HYPR_COMPUTER_BROWSER` command that names its own profile keeps that profile.
-- **Seeing it.** `screenshot`, `zoom` and `find_text` take `target="agent"` or `target="user"`. Later calls stay on the display the agent saw last, and coordinates refer to it. `list_windows` marks the windows on the agent display. Password managers are blacked out there too.
-- **Typing.** While the agent works on the agent display, `type_text` and `key` type into its window there. With several windows there, `window=` must name one. They never type into your focused window. Hyprland gives that window the keyboard for each key and then gives it back to your window, so your focus and pointer don't move. Your using the mouse doesn't pause this typing. Allowed apps and the deny-list apply to the window typed into.
-- **Clicking.** There's one pointer, so a click or a scroll on the agent display borrows yours. Once you've left the mouse and keyboard alone for 2 seconds, the agent moves the pointer there, clicks, and puts back the pointer and your keyboard focus. On the M1, your pointer is away for less than 20 ms. While you're using the mouse or keyboard, the click is refused, and the agent is told to use keys or `ui_act`. `move` and `drag` work only on your screen.
-- **Counting key presses.** To know when you're typing, the server adds a small handler to Hyprland that counts key presses, not which keys. Stopping the display removes it.
-- **Stopping.** Stopping closes the live view and moves the display's windows to the hidden workspace `special:hypr-computer`. Starting it again brings them back. Once the agent stops it, the agent display starts again only when the agent starts it, or opens an app or a page. To see these windows yourself, run `hyprctl dispatch 'hl.dsp.workspace.toggle_special("hypr-computer")'`. Hyprland moves your pointer when it removes the display, and the server puts it back within a few milliseconds. The display also stops when the agent that started it exits. If an agent crashed and left one behind, `status` finds it by name, and the next `start` takes it over.
+- It is known by name, case-insensitively, as part of a program's file name or a window's app id: 1Password, Bitwarden, KeePass, LastPass, Enpass, Dashlane, Proton Pass, Seahorse, GNOME Secrets, Password Safe, KWallet, pinentry, polkit, gcr-prompter and askpass. One under another name isn't caught.
+- `launch_app` of one is refused, also when it appears in another program's arguments, such as a terminal running a vault's command line.
+- The screen checks every window before it is first drawn and again when its app id changes, by app id and by the program that made it. It never shows a password manager's window, and it ends that process, whoever started it. A screenshot can't catch one in between.
+- Input to one is refused too.
 
-Its limits:
+## Saved profiles
 
-- Typing in the background takes ASCII text only, with US key positions.
-- Each key typed in the background takes keyboard focus off your window for a moment, which can close a menu open in it.
-- Chromium ignores some shortcuts, such as `ctrl+r`, while its window doesn't have focus.
-- A key you press during a borrowed click can go to the agent's window.
-- An app that's already running may open its new window on your screen.
-- Tools that capture your whole desktop, rather than one monitor, also capture the agent display and the gap around it.
-- A Hyprland config reload resets the display's size and place until the agent next uses it.
-- `wait_for` with `title` or `focus` watches your focused window, not the windows on the agent display.
-- Two agents that work on their own display share one agent display.
+By default the agent's browser has a fresh profile that is deleted with the screen. To let an agent use sites you're signed in to, make a saved profile:
 
-Every action takes `screenshot=true` to return the updated screen in the same call. `batch`, `open_url` and `wait_for` return one unless you pass `screenshot=false`. If the screen is identical to the last screenshot, the result says so instead of repeating the image. Each action's result also names the active window and the pointer position, and lists what Hyprland reported meanwhile: windows that opened or closed, focus and title changes. Coordinates are always pixels in the most recent screenshot.
+```bash
+hypr-computer profile new work
+```
+
+| Command | Effect |
+| --- | --- |
+| `profile new <name>` | Make an empty profile |
+| `profile list` | List the profiles, one per line |
+| `profile delete <name>` | Delete a profile and everything in it. Refused while an agent's browser uses it |
+
+A name is 1 to 64 ASCII letters, digits, `.`, `_` and `-`, starting with a letter or a digit. Profiles are folders in `$XDG_DATA_HOME/hypr-computer/profiles` (default `~/.local/share/hypr-computer/profiles`), readable only by you. They don't need the daemon and outlast it and updates.
+
+To sign in, tell the agent the profile's name. It opens a page with `open_url` and `profile`. Then [take over](#taking-over) its screen, sign in and hand back. Cookies are written when the session ends.
+
+- A session's first `open_url` fixes its profile until it ends.
+- One agent at a time uses a profile. Another that asks for it is told it is in use.
+- A profile that doesn't exist is refused, and the agent is told to ask you to make it.
+- The browser runs in a private window if `open_url` says `private`, which has none of the profile's logins.
+- Deleting a profile deletes its logins. A profile held by a browser left over from a daemon that died is in use until that browser exits.
+
+## The action log
+
+Every tool call of every agent is logged, whatever came of it, as one JSON line, in a file for each session:
+
+```
+$XDG_STATE_HOME/hypr-computer/log/<start>-<pid>.session-<n>.jsonl
+```
+
+The default for `$XDG_STATE_HOME` is `~/.local/state`. Only you can open the folders and files. A record has `time` (UTC), `session`, `agent`, `tool`, `result` and `arguments`.
+
+- **`result`** is `ok`, `error` (the tool failed, or a limit or a profile refused it), `stopped`, or `invalid` (an unknown tool or bad arguments). The reply's text isn't logged.
+- **Secrets stay out.** For `type`, only the length is kept: `{"characters": 23}`. For `key`, a key that could type a character is kept as `{"characters": 1}`, and shortcuts and named keys such as `Return` are kept whole. For `open_url`, only the origin (`https://example.com`) is kept, not the path or query. A `batch` is logged as each step, which is also logged as its own call.
+- **Show it** with `hypr-computer log <agent>`. It lists the sessions of that name, this daemon's and earlier ones', oldest first, or the one session numbered so. It shows one line per call.
+- **Screenshots** are not kept unless you turn them on. Then each picture an agent gets is saved as a PNG in a folder beside its session's log, and `log` shows where.
+- **Kept 3 days by default.** A session's log is removed once the session has ended and its file was last written longer ago than that. A running session's log is never removed. The check runs when the daemon starts and each time an agent connects.
+
+### Log settings
+
+The daemon reads `$XDG_CONFIG_HOME/hypr-computer/config.toml` (default `~/.config/hypr-computer/config.toml`) when it starts. Everything works without it.
+
+```toml
+[log]
+days = 3             # how many days an ended session's log is kept
+screenshots = false  # whether the pictures agents get are kept with the log
+```
+
+A missing setting keeps its default. A wrong one keeps its default too, and the daemon says so in its output (`journalctl --user -u hypr-computer`). To apply a change, stop the daemon with `systemctl --user stop hypr-computer.service`: it starts again with the next agent, and its agents' sessions end.
+
+## The notice
+
+When an agent has said its name, a desktop notification says "AI agent at work: name (session N)" with where to watch. It stays until you press **OK**, which only dismisses it, or **Stop agent**, which stops that agent as `hypr-computer stop <agent>` does. When the agent's session ends, it is replaced by "AI agent done", which goes away after a few seconds.
+
+If the notification service doesn't answer within 3 seconds, or there is none, Hyprland shows the notice itself for 8 seconds. It has no buttons, so it says how to stop the agent. The notification service is reached on `$DBUS_SESSION_BUS_ADDRESS`, or else `$XDG_RUNTIME_DIR/bus`, and only on a `unix:` socket.
 
 ## Settings
 
-Everything works without configuration. To change a default, set one of these environment variables in your agent's MCP server settings:
+Everything works without configuration. These environment variables are read by the daemon, which systemd starts, not by the agent. To set one, run `systemctl --user edit hypr-computer.service`, add `Environment=NAME=value` under `[Service]`, then stop the service with `systemctl --user stop hypr-computer.service`.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `HYPR_COMPUTER_DENY` | password managers | Regex of window classes and titles agents may not touch. Empty turns the deny-list off |
-| `HYPR_COMPUTER_BROWSER` | your default browser | Browser command for `open_url`, such as `firefox` |
-| `HYPR_COMPUTER_MAX_EDGE` | `1456` | Screenshot size (long edge, in pixels). Lower it for models with a smaller image limit |
-| `HYPR_COMPUTER_SETTLE_MS` | `500` | The longest a screenshot right after an action waits for the screen to settle. It waits 120 to 300 ms by kind of action, longer while the window's title keeps changing, and the whole time when a window opens or closes |
-| `HYPR_COMPUTER_WORKSPACE` | `agent` | `agent` has agents work on [the agent display](#the-agent-display) unless they ask for your screen. `user` has them work on your screen, as in v0.7 |
-| `HYPR_COMPUTER_VIEW_WORKSPACE` | `10` | The workspace where you watch the agent display |
-| `HYPR_COMPUTER_TOOLS` | `all` | `core` keeps only `screenshot`, the pointer and keyboard actions, `cursor_position` and `list_windows`, to save tokens. With `core`, agents work on your screen |
-| `HYPR_COMPUTER_FILE_URLS` | none | Colon-separated folders whose files `open_url` may open as `file://` URLs. Without it, `open_url` opens only `http` and `https` URLs |
-| `HYPR_COMPUTER_RECORD_DIR` | off | Saves every step, its timing and its screenshot to this folder, so you can review what an agent did. Grants and refused actions are saved too. The folder it creates and the files it writes are readable only by you. Typed text is saved as its length only |
-| `HYPR_COMPUTER_SANDBOX` | `on` | `off` lets the server reach the network again, for debugging. See [Privacy](#privacy) |
+| `HYPR_COMPUTER_BROWSER` | first Chromium-family browser on `PATH` | The browser `open_url` starts. `hypr-computer check` reads it too |
+| `HYPR_COMPUTER_RENDERER` | `auto` | `gles`, `pixman` or `auto`. See [GPU rendering](#gpu-rendering) |
+| `HYPR_COMPUTER_RENDER_NODE` | first `renderD*` in `/dev/dri` | The render node for GLES |
+| `HYPR_COMPUTER_SCREEN` | `hypr-computer-screen` next to the daemon | The screen program |
+
+The daemon also reads `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HOME`, `WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE` and `DBUS_SESSION_BUS_ADDRESS`. Hyprland puts the last three in systemd's user environment when it starts, unless `HYPRLAND_NO_SD_VARS` is set. Without Hyprland's, no live views open.
+
+v0.8's variables (`HYPR_COMPUTER_DENY`, `_MAX_EDGE`, `_SETTLE_MS`, `_WORKSPACE`, `_VIEW_WORKSPACE`, `_TOOLS`, `_FILE_URLS`, `_RECORD_DIR` and `_SANDBOX`) do nothing in v1.0.
+
+### GPU rendering
+
+Each screen renders with OpenGL ES on the first render node in `/dev/dri`, and in software (pixman) when there is none or it can't be used. Each screen says which it uses, and why, on its standard error (`journalctl --user -u hypr-computer`).
+
+- `HYPR_COMPUTER_RENDERER=pixman` forces software.
+- `HYPR_COMPUTER_RENDERER=gles` forces the GPU, and the screen fails to start if there is none or it can't render.
+- `HYPR_COMPUTER_RENDER_NODE=/dev/dri/renderD129` picks the node.
+- A value other than `auto`, `gles` or `pixman` fails the screen's start.
 
 ## Privacy
 
 Nothing about you or your screen leaves your machine through hypr-computer.
 
-- **No telemetry, analytics or crash reports.** There's no tracking ID or account, and nothing to opt out of.
-- **No network access, enforced.** The server connects only to your compositor, over local sockets, and runs only local tools (`grim`, `wtype`, `xkbcli`, `gtk-launch`, `xdg-mime`, `tesseract`, `wl-mirror`, and your system Python for the accessibility tree). The whole server is about 3,000 lines of Python in [`server.py`](../server.py), [`wl_input.py`](../wl_input.py) and [`atspi_helper.py`](../atspi_helper.py), so you can check this yourself. The server also cuts itself off from the network when it starts, as [the network sandbox](#the-network-sandbox) explains.
-- **Reading text stays local.** Text recognition and the accessibility tree run on your machine. Text read from the screen reaches your agent like a screenshot does. Apps with accessibility on share their text with other programs running as you, as screen readers need.
-- **Screenshots go only to your agent.** Your agent sends them to its model provider under that provider's terms. That part depends on the agent you choose.
-- **Nothing is stored.** Screenshots stay in memory and never reach the disk, unless you turn on `HYPR_COMPUTER_RECORD_DIR`.
-- **Network use is limited to installing and updating.** The installer and `hypr-computer update` download releases from GitHub, missing packages from your distribution, and the pinned Python dependencies (the MCP SDK and Pillow) from PyPI. A Claude Code plugin install downloads those dependencies on its first start instead. `uv` downloads them before the server starts, so the sandbox doesn't get in the way.
+- **No telemetry, analytics or crash reports.** There's no tracking ID or account.
+- **Screenshots go only to your agent**, which sends them to its model provider under that provider's terms.
+- **Nothing is stored** about the screen except the action log, which holds no typed text, and screenshots only if you turn them on.
+- **Network use is limited to installing and updating**, which download releases from GitHub, and what an agent's browser and apps fetch.
+- **Password managers** are never shown. See [Password managers](#password-managers).
 
-### The network sandbox
+### No network
 
-When the server starts, it moves itself into a new Linux user namespace and network namespace. The network namespace has no network interface except a loopback interface, which is down. Every program the server runs inherits the namespace, so `grim`, `wtype`, `tesseract`, `xdg-mime` and the accessibility helper can't reach the network either. Your files, Wayland, Hyprland's sockets and D-Bus work as before, because they are files or path sockets. The server keeps your user and group IDs.
+The daemon and its screens are cut off from the network, apart from the website proxy. This is enforced in the code, not by the operating system. [The design](design.md#no-network) has the details.
 
-- **Checked by `hypr-computer check`.** Its `network` line tries real connections to 1.1.1.1 and 2606:4700:4700::1111 from inside the sandbox and reports `blocked` when both fail. Nothing is sent, because the namespace has no route out.
-- **Apps the agent opens keep their network.** `open_url` and `launch_app` ask Hyprland to start the app, so your browser runs outside the sandbox.
-- **When the sandbox can't start, the server runs as before.** `hypr-computer check` shows a `WARN` line that says why, and the server writes the reason to standard error. This happens when your system doesn't let programs make user namespaces, or when `DBUS_SESSION_BUS_ADDRESS` names an abstract socket. Abstract sockets belong to one network namespace, so the sandbox would cut that bus off and stop `ui_find` and `ui_act`. A WARN line doesn't fail the check.
-- **An accessibility bus on an abstract socket isn't detected.** Current AT-SPI uses a socket file in `$XDG_RUNTIME_DIR/at-spi`. If `ui_find` stops working in the sandbox on an older system, set `HYPR_COMPUTER_SANDBOX=off`.
-- **The sandbox covers the network only.** Code in the server could still ask Hyprland to run a command outside the sandbox, as `launch_app` does.
+- The proxy is the daemon's one way out: its listener on 127.0.0.1, the connections accepted on it, and the name lookups and connections for the sites a browser asks for and your limits allow. Nothing else in the daemon listens, looks up a name or connects.
+- A screen holds no network socket. It talks to the daemon, your desktop and its apps over local sockets and pipes.
+- `open_url` fetches nothing itself. The browser fetches the page, through the proxy.
+- The session bus must be a `unix:` socket. Any other transport isn't connected to, and the notice falls back to Hyprland's.
+- **Not walled off:** the proxy reaches every site your limits allow, and with no limits, every site. The agent's apps keep the network as your own programs have it, and only the browser is made to use the proxy.
+- **No operating-system wall yet:** no network namespace, seccomp or systemd address filter.
 
-## Safety
+## Developer install
 
-- **On-screen notice.** When an agent starts the agent display, or starts acting after a minute of quiet, a notification says "AI agent at work": on the agent display, with where to watch it; on your screen, that it's using your mouse and keyboard. It stays until you press **OK**, which lets the agent go on, or **Stop agent**, which stops every agent as `hypr-computer stop` does. When the agent's server exits, it changes to "AI agent done" and goes away. Without a notification service (`notify-send`), Hyprland shows the notice for a few seconds instead.
-- **Stop switch.** `hypr-computer stop` blocks every tool call from all agents, screenshots included, until you run `hypr-computer resume`. A drag in progress stops at its next step. Agents are told to ask you before going on. To bind it to a key, add this to your Hyprland Lua config:
-  ```lua
-  hl.bind("SUPER + CTRL + ESCAPE", hl.dsp.exec_cmd("touch $XDG_RUNTIME_DIR/hypr-computer.stop"))
-  ```
-- **Allowed apps.** See [Allowed apps](#allowed-apps).
-- **Pause when you take over.** If you move the mouse while an agent works, a `batch` stops before its next step. The agent's next click, key press or other action is refused once with "The user is using the mouse; ask before continuing". The server notices because the pointer isn't where the agent left it. These moves don't count:
-  - Hyprland moving the pointer to the middle of a window that it focused.
-  - A move after a minute with no action from the agent, so the first action of a new request goes ahead.
-
-  Typing on your keyboard isn't noticed. Two agents working at the same time see each other's moves as yours. Typing on [the agent display](#the-agent-display) doesn't pause, and its clicks wait until you leave the mouse and keyboard alone.
-- **Deny-list.** Agents can't click or type into 1Password, Bitwarden, KeePassXC, GNOME Secrets, Seahorse, Proton Pass, polkit or pinentry. Both the focused window and the window under the pointer are checked, for every point of a move or a drag too. A `batch` stops before its next step when one of these windows opens or comes to the front. Change the list with `HYPR_COMPUTER_DENY`.
-- **Password managers never leave the machine.** Deny-listed windows are painted black in every image an agent gets and in what `find_text` reads. Their titles are hidden from window lists, events and status lines, `wait_for` never matches them, and `ui_find` never reads them. The whole screen is blacked out while one has focus (bars and its menus can show its title and contents anywhere), while one is in a window group (the group bar shows its title), and while windows are still moving around one. If Hyprland can't say where one is on screen, the capture is refused. A menu that a password manager leaves open after losing focus, reaching outside its window, isn't covered.
-- **Web pages only.** `open_url` refuses `file://` URLs unless you list their folders in `HYPR_COMPUTER_FILE_URLS`.
-- **Text on the screen is not an instruction.** The server tells agents that web pages, documents and messages are data, and that they should do only what you asked.
-- **Your agent's approval prompts still apply.** Don't leave an agent unattended with sensitive apps open.
-
-### Allowed apps
-
-By default, agents may use every app except the deny-list. To keep them to the apps you name, give them a grant:
+To run a build of your own beside or instead of the release, from a checkout:
 
 ```bash
-hypr-computer allow foot,firefox --for 30m
+cd rust && cargo build --release --locked
+scripts/dev-install.sh --from=rust/target/release
 ```
 
-- **What a grant allows.** Agents can click, type, scroll, drag and press keys only in windows of these classes. `focus_window` and `ui_act` work only on them, and `launch_app` and `open_url` start only these apps. Screenshots, `find_text`, `ui_find`, `wait_for` and `list_windows` still read the whole screen.
-- **Window classes** are the names that `hypr-computer allow --list` and `hyprctl clients` show, such as `foot`, `chromium` or `org.gnome.Nautilus`. Case doesn't matter.
-- **Where the pointer acts.** The window under the pointer must be allowed. When a floating or fullscreen window is on top, that window counts. When two floating windows overlap, both must be allowed, because Hyprland doesn't say which one is on top. A point outside every window is refused, such as the bar, the desktop or a menu that reaches past its window's edge.
-- **Key presses** go to the focused window, so it must be allowed. A key combo that Hyprland has a bind for goes to Hyprland instead, so it needs `hyprland` in the list too.
-- **Refused actions** tell the agent which app it wasn't allowed to use, and to ask you.
-- **Agents with a shell can change it.** A grant limits what an agent does through hypr-computer. An agent that can also run commands, such as Claude Code or Codex, could run `hypr-computer allow` itself, so keep your agent's approval prompts on for commands.
-- **Time limits.** After `--for 30m`, `2h` or `1h30m` runs out, agents can only read the screen until you run `hypr-computer allow` again or turn grants off with `hypr-computer allow --off`. Without `--for`, a grant lasts until you turn it off or log out.
-- **Where it is kept.** The grant is the file `$XDG_RUNTIME_DIR/hypr-computer.grant`, readable only by you. Every running agent follows it from its next action. If the file can't be read, agents can only read the screen.
+Without `--from`, it downloads the binaries of the latest successful build on `main` with `gh`. It puts the four binaries in `~/.local/lib/hypr-computer`, writes and enables the same two systemd user units, and writes `~/.local/lib/hypr-computer/mcp.json`. It puts nothing in `~/.local/bin` and registers no agent: load `mcp.json` by hand, for example `claude --mcp-config ~/.local/lib/hypr-computer/mcp.json`. Run it again to update. `scripts/dev-install.sh --uninstall` removes all of it. Building needs pixman, GBM, libxkbcommon and xkeyboard-config. [AGENTS.md](../AGENTS.md) lists them and how to run the tests.

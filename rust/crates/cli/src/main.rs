@@ -1,12 +1,16 @@
 //! hypr-computer: the user's commands. The daemon owns every agent's
 //! session, so each command asks it, on its control socket, and prints the
 //! answer. Without a daemon, no agent is working. `allow` and `profile` are
-//! the exceptions: the limits are a file the daemon reads (`allow.rs`), and
-//! profiles are the user's folders (`profile.rs`).
+//! the exceptions: the limits are a file the daemon reads (`allow.rs`),
+//! profiles are the user's folders (`profile.rs`), `check` tests the install
+//! itself (`check.rs`), and `version` is this build's.
 #![forbid(unsafe_code)]
 
 mod allow;
+mod check;
 mod profile;
+mod register;
+mod update;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -21,6 +25,11 @@ use domain::paths;
 const ANSWER_TIME: Duration = Duration::from_secs(30);
 
 const COMMANDS: &str = "usage: hypr-computer <command>
+
+  update [ARGS]    install the latest release; if it fails its self-check, the
+                   version you have now is put back (ARGS: install.sh's, e.g. --ref=v1.0.1)
+  check            check that this install works (it clicks nothing, types nothing)
+  version          print this version
 
   watch            show the agents' screens (workspace 10)
   stop             stop every agent, and every one that starts, until resume
@@ -44,7 +53,7 @@ const COMMANDS: &str = "usage: hypr-computer <command>
   them after that long. Password managers are never allowed.";
 
 fn main() -> ExitCode {
-    let usage = format!("{COMMANDS}\n{}", profile::USAGE);
+    let usage = format!("{COMMANDS}\n{}\n{}", profile::USAGE, register::USAGE);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [word, rest @ ..] = args.as_slice()
         && word == "allow"
@@ -55,6 +64,18 @@ fn main() -> ExitCode {
         [help] if ["help", "-h", "--help"].contains(&help.as_str()) => {
             println!("{usage}");
             return ExitCode::SUCCESS;
+        }
+        [word] if word == "check" => return check::run(),
+        [word] if word == "version" => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        [word, rest @ ..] if word == "update" => return update::run(rest),
+        [word, rest @ ..] if word == "register" => {
+            return register::run(rest).unwrap_or_else(|| {
+                eprintln!("{usage}");
+                ExitCode::from(2)
+            });
         }
         [word, rest @ ..] if word == "profile" => {
             return profile::run(rest).unwrap_or_else(|| {

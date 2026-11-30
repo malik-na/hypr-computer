@@ -1,58 +1,35 @@
 # How it works
 
-- **Screenshots** come from `grim` at full resolution. [Pillow](https://python-pillow.org) scales them down to a size the model won't shrink again, which takes about half the time of `grim`'s own scaling. That keeps screenshot pixels mapped exactly onto your layout, HiDPI and multiple monitors included.
-- **Window, monitor and pointer information** comes straight from Hyprland's IPC socket, one short connection per request. A request takes about 0.1 ms, where starting `hyprctl` takes 4 to 5 ms.
-- **Waiting** follows Hyprland's event socket, which reports windows opening and closing, focus and title changes. A screenshot after an action waits a short floor measured for that kind of action, longer while the window's title keeps changing, and through the animation when a window opens or closes. `wait_for` returns as soon as the awaited event arrives.
-- **Pointer placement** uses Hyprland's own cursor dispatcher, so pointer acceleration can't throw it off.
-- **Clicks, scrolling and typing** go through [`wl_input.py`](../wl_input.py), a small Wayland client that creates a virtual pointer and keyboard through the standard `zwlr_virtual_pointer_v1` and `zwp_virtual_keyboard_v1` protocols. A click takes about 7 ms.
-  - The keyboard uses its own US keymap, so shortcuts and ASCII text come out right whatever layout you've selected.
-  - Text with accents or other scripts is typed with `wtype`.
-- **Reading text.** `find_text` and `click_text` run tesseract on the full-resolution capture of the screen or one window, so the positions they return map exactly onto screenshot pixels. A frame that was already read isn't read again. On the M1, reading a 621x750 window takes about 0.3 s, and the whole screen 0.4 to 0.75 s.
-- **Accessibility.** `ui_find` and `ui_act` read AT-SPI through [`atspi_helper.py`](../atspi_helper.py), run by the system Python, which has PyGObject. Each call reads one window, up to 5,000 elements or 3 seconds, and takes 0.1 to 0.25 s on the M1. A position is the window's place in Hyprland plus the element's place in the window, checked against the window's size. When they don't fit, as with GTK4's zeros or Chromium's mix of logical and device pixels, the position is left out rather than guessed.
-- **Deny-listed windows** are found in Hyprland's window list just before and just after each capture, and both places are painted black. A capture first waits out Hyprland's own animation time (read from its config) after anything moves, because Hyprland reports where a window is going, not where it is drawn.
-- **Session discovery.** The server finds your Hyprland session on its own, so it works even when the agent runs from SSH, tmux or a systemd service.
+[The design](design.md) has the whole picture. In short:
+
+- **One daemon per login session.** A systemd user socket starts `hypr-computer-daemon` when the first agent connects, and starts it again if it crashes.
+- **A tiny shim per agent.** Each agent starts `hypr-computer-shim` as its MCP server. The shim only joins the agent's input and output to the daemon's socket, so a session ends the moment its agent does, however it died.
+- **A screen of its own for each agent.** `hypr-computer-screen` is a small Wayland compositor built on [Smithay](https://github.com/Smithay/smithay). The agent's apps run on it, one at a time at full size, and the daemon reads its pixels and gives it input directly. Your windows, focus, workspace and pointer are never touched.
+- **Live views.** Each screen also shows itself as a window on workspace 10 of your Hyprland desktop, watch-only until you click into it to take over.
+- **One guard.** Every tool call passes through one check in the daemon for the stop switch, your limits and a take-over, and is written to your private action log.
+- **One proxy.** The daemon's only way onto the network is a filtering proxy on 127.0.0.1 that the agents' browsers use. See [No network](reference.md#no-network).
 
 ## Benchmarks
 
-The [`bench/`](../bench/README.md) folder runs real desktop tasks with Claude Code in headless mode, using only hypr-computer's tools. The tasks are navigating, filling in a form, finding a value in a long page, typing in a terminal, copying between apps, and accepting a cookie banner in a private window. Each answer is checked automatically on the machine.
+The [`bench/`](../bench/README.md) folder runs six real desktop tasks with Claude Code in headless mode, using only hypr-computer's tools. Each answer is checked on the machine. It runs against v1.0 and v0.8, with the same tasks and seeds, so the two can be compared.
 
-**Batching and the extra tools.** MacBook Air M1, Hyprland 0.57.2, `claude-opus-5-5`, first five tasks, 3 repetitions:
+```bash
+# v1.0: builds rust/ on the target, or use binaries there with --rust-bin DIR
+python3 bench/run.py --host <ssh-host> --target rust --sync . --label v1 --reps 3
+# v0.8, from the tag v0.8.0 (the Python server is no longer in the repo), with the same system prompt
+python3 bench/run.py --host <ssh-host> --sync . --prompt neutral --label v08 --reps 3
+python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
+```
 
-| Per full run | Core tools only | All tools |
-| --- | --- | --- |
-| Tasks passed | 15/15 | 15/15 |
-| Agent turns | 32.3 | **21.0** (−35%) |
-| Cost (notional API) | $0.335 | **$0.324** |
-| Time | **58 s** | 64 s |
-
-**`open_url` (v0.6).** Same machine. Open a page in a private window and answer its cookie banner, 3 repetitions:
-
-| Per task | v0.5 | v0.6 |
-| --- | --- | --- |
-| Passed | 3/3 | 3/3 |
-| Agent turns | 4.3 | **3** |
-| Time | 18 s | **12 s** |
-| Cost (notional API) | $0.085 | **$0.063** |
-
-**Compared with cua-driver 0.57.** Hyprland 0.56.2, first five tasks, 2 repetitions. [cua-driver](https://github.com/trycua/cua) ran as shipped, without its optional Hyprland plugin:
-
-| Per task | hypr-computer v0.4 | cua-driver 0.57 |
-| --- | --- | --- |
-| Passed | **10/10** | 8/10 |
-| Turns | **9.0** | 13.7 |
-| Time | **17 s** | 53 s |
-| Cost (notional API) | **$0.07** | $0.38 |
-
-Without its plugin, cua-driver refuses mouse input to Chromium on Hyprland, so its agent fell back to the keyboard. Its plugin would likely change this result. cua-driver also has features hypr-computer lacks, such as accessibility trees and support for other operating systems.
-
-These benchmarks are small: a handful of tasks on two machines. Run them yourself with `python3 bench/run.py`.
+With `--target rust` the runner starts a headless daemon of its own, and the agent works on its own screen. [The bench's README](../bench/README.md) has the options, such as `--without` and `--setup-only`. Results of the v1.0 run are in [PR #120](https://github.com/malik-na/hypr-computer/pull/120#issuecomment-7271834345).
 
 ## Limitations
 
-- Hyprland only.
-- Shortcuts use US key positions: `ctrl+z` always means the key labelled Z on a US keyboard.
-- Accessibility trees depend on the app. Chromium shows its pages only when started with accessibility on, and terminals have none.
-- One agent at a time. Agents share your real pointer and keyboard focus, except for typing on [the agent display](reference.md#the-agent-display), which borrows your pointer only to click. Two agents that work on their own display share one agent display.
+- Hyprland only, for the live views, `watch` and the fallback notice. Agents' screens work without it.
+- Chromium-family browsers only, for `open_url`.
+- X11-only apps don't run on an agent's screen.
+- At most 4 live views are shown at once.
+- The proxy limits only what goes through it. See [Limits](reference.md#limits).
 
 ## Acknowledgements
 
@@ -60,17 +37,12 @@ hypr-computer is a thin layer over these projects:
 
 | Project | Used for | License |
 | --- | --- | --- |
-| [Hyprland](https://github.com/hyprwm/Hyprland) | Pointer placement, monitor and window information | BSD-3-Clause |
-| [grim](https://gitlab.freedesktop.org/emersion/grim) | Screenshots | MIT |
-| [Pillow](https://github.com/python-pillow/Pillow) | Scaling and encoding screenshots | MIT-CMU |
-| [wtype](https://github.com/atx/wtype) | Typing non-ASCII text | MIT |
-| [libxkbcommon](https://github.com/xkbcommon/libxkbcommon) | Compiling the virtual keyboard's keymap | MIT |
-| [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols), [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | The virtual pointer and keyboard protocols | MIT |
-| [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | The MCP server | MIT |
-| [uv](https://github.com/astral-sh/uv) | Running the server and its Python dependencies | MIT or Apache-2.0 |
-| [Tesseract](https://github.com/tesseract-ocr/tesseract) | Reading text on screen (optional) | Apache-2.0 |
-| [AT-SPI](https://gitlab.gnome.org/GNOME/at-spi2-core), [PyGObject](https://gitlab.gnome.org/GNOME/pygobject) | Accessibility trees (optional) | LGPL-2.1-or-later |
-| [pytest](https://github.com/pytest-dev/pytest) | Tests | MIT |
+| [Hyprland](https://github.com/hyprwm/Hyprland) | Placing the live views | BSD-3-Clause |
+| [Smithay](https://github.com/Smithay/smithay) | The agents' screens | MIT |
+| [rmcp](https://github.com/modelcontextprotocol/rust-sdk) | The MCP server | Apache-2.0 |
+| [Tokio](https://github.com/tokio-rs/tokio) | The daemon's runtime | MIT |
+| [zbus](https://github.com/dbus2/zbus) | Notifications | MIT |
+| [pixman](https://gitlab.freedesktop.org/pixman/pixman), [libxkbcommon](https://github.com/xkbcommon/libxkbcommon) | Software rendering and keymaps | MIT |
 
 The ideas for batching, returning a screenshot with an action, `zoom`, window focus, app launching and recording came from [cua](https://github.com/trycua/cua)'s cua-driver (MIT). No code was copied. None of these projects are bundled or modified here; each keeps its own license.
 

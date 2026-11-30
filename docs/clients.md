@@ -7,10 +7,8 @@ The [installer](../README.md#install) registers hypr-computer with Claude Code, 
 - **Image support.** `screenshot` returns MCP `image` content. Both the client
   and the model must accept images in tool results. Without that, the model
   can't see the screen, and clicking blind doesn't work.
-- **Screenshot size.** The default long edge of 1456 px is below the size where
-  Claude shrinks images, so click coordinates stay accurate. If your model
-  shrinks images at a smaller size, set `HYPR_COMPUTER_MAX_EDGE` in the server's
-  environment (for example `1024`). Coordinates follow that size automatically.
+- **Screenshot size.** `screenshot` returns a 1280x800 PNG, below the size where
+  Claude shrinks images, so click coordinates stay accurate. The size is fixed.
 
 ## Configuration snippets
 
@@ -35,17 +33,19 @@ whether it can see the screen.
 
 ### Claude Code
 
-As a plugin (installs from this repo, no clone needed for the server itself):
+As a plugin. It starts the shim the [installer](../README.md#install) puts in
+`~/.local/lib/hypr-computer`, so install first, with `--clients=none` to leave
+Claude Code to the plugin:
 
 ```bash
 claude plugin marketplace add malik-na/hypr-computer
 claude plugin install hypr-computer@hypr-computer
 ```
 
-Or as a plain MCP server, using the copy the installer put in `~/.local/share/hypr-computer`:
+Or as a plain MCP server, the shim the installer put in `~/.local/lib/hypr-computer`:
 
 ```bash
-claude mcp add --transport stdio --scope user hypr-computer -- uv run --quiet --script /home/USER/.local/share/hypr-computer/server.py
+claude mcp add --transport stdio --scope user hypr-computer -- /home/USER/.local/lib/hypr-computer/hypr-computer-shim
 ```
 
 Use only one of the two, or the tools show up twice.
@@ -53,29 +53,25 @@ Use only one of the two, or the tools show up twice.
 ### Codex CLI
 
 ```bash
-codex mcp add hypr-computer -- uv run --quiet --script /home/USER/.local/share/hypr-computer/server.py
+codex mcp add hypr-computer -- /home/USER/.local/lib/hypr-computer/hypr-computer-shim
 ```
 
 Or in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.hypr-computer]
-command = "uv"
-args = ["run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"]
+command = "/home/USER/.local/lib/hypr-computer/hypr-computer-shim"
 ```
 
 ### Gemini CLI
 
-In `~/.gemini/settings.json`, merged into any existing `mcpServers`. Prefer the
-file to `gemini mcp add`, which may read `--quiet` and `--script` as its own
-flags.
+In `~/.gemini/settings.json`, merged into any existing `mcpServers`:
 
 ```json
 {
   "mcpServers": {
     "hypr-computer": {
-      "command": "uv",
-      "args": ["run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"]
+      "command": "/home/USER/.local/lib/hypr-computer/hypr-computer-shim"
     }
   }
 }
@@ -90,8 +86,7 @@ In `~/.cursor/mcp.json`:
   "mcpServers": {
     "hypr-computer": {
       "type": "stdio",
-      "command": "uv",
-      "args": ["run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"]
+      "command": "/home/USER/.local/lib/hypr-computer/hypr-computer-shim"
     }
   }
 }
@@ -106,8 +101,7 @@ In `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`):
   "mcpServers": {
     "hypr-computer": {
       "type": "stdio",
-      "command": "uv",
-      "args": ["run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"],
+      "command": "/home/USER/.local/lib/hypr-computer/hypr-computer-shim",
       "tools": ["*"]
     }
   }
@@ -115,12 +109,12 @@ In `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`):
 ```
 
 The older per-profile setup still works:
-`code --add-mcp '{"name":"hypr-computer","type":"stdio","command":"uv","args":["run","--quiet","--script","/home/USER/.local/share/hypr-computer/server.py"]}'`
+`code --add-mcp '{"name":"hypr-computer","type":"stdio","command":"/home/USER/.local/lib/hypr-computer/hypr-computer-shim"}'`
 
 ### opencode
 
 ```bash
-opencode mcp add hypr-computer --global -- uv run --quiet --script /home/USER/.local/share/hypr-computer/server.py
+opencode mcp add hypr-computer --global -- /home/USER/.local/lib/hypr-computer/hypr-computer-shim
 ```
 
 Or in `~/.config/opencode/opencode.json` (arguments go in the `command` array):
@@ -132,7 +126,7 @@ Or in `~/.config/opencode/opencode.json` (arguments go in the `command` array):
     "servers": {
       "hypr-computer": {
         "type": "local",
-        "command": ["uv", "run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"]
+        "command": ["/home/USER/.local/lib/hypr-computer/hypr-computer-shim"]
       }
     }
   }
@@ -147,8 +141,7 @@ In Zed's settings file (open it with `zed: open settings file`):
 {
   "context_servers": {
     "hypr-computer": {
-      "command": "uv",
-      "args": ["run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"],
+      "command": "/home/USER/.local/lib/hypr-computer/hypr-computer-shim",
       "env": {}
     }
   }
@@ -164,8 +157,8 @@ extensions:
   hypr-computer:
     name: hypr-computer
     type: stdio
-    cmd: uv
-    args: [run, --quiet, --script, /home/USER/.local/share/hypr-computer/server.py]
+    cmd: /home/USER/.local/lib/hypr-computer/hypr-computer-shim
+    args: []
     enabled: true
     timeout: 300
 ```
@@ -173,7 +166,7 @@ extensions:
 ### Cline
 
 ```bash
-cline mcp add hypr-computer --yes -- uv run --quiet --script /home/USER/.local/share/hypr-computer/server.py
+cline mcp add hypr-computer --yes -- /home/USER/.local/lib/hypr-computer/hypr-computer-shim
 ```
 
 In the IDE extension, use MCP Servers → Configure → Configure MCP Servers and
@@ -181,8 +174,7 @@ add the following under `mcpServers`:
 
 ```json
 "hypr-computer": {
-  "command": "uv",
-  "args": ["run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"],
+  "command": "/home/USER/.local/lib/hypr-computer/hypr-computer-shim",
   "disabled": false,
   "autoApprove": []
 }
@@ -195,14 +187,13 @@ build. Add the following under `mcpServers`, then press refresh:
 
 ```json
 "hypr-computer": {
-  "command": "uv",
-  "args": ["run", "--quiet", "--script", "/home/USER/.local/share/hypr-computer/server.py"]
+  "command": "/home/USER/.local/lib/hypr-computer/hypr-computer-shim"
 }
 ```
 
 ### Any other MCP client
 
-Register a **stdio** server named `hypr-computer`. Its command is `uv` and its
-arguments are `run --quiet --script /home/USER/.local/share/hypr-computer/server.py`.
-To shrink screenshots for a model with a smaller image limit, add
-`HYPR_COMPUTER_MAX_EDGE=<pixels>` to the server's environment.
+Register a **stdio** server named `hypr-computer`. Its command is
+`/home/USER/.local/lib/hypr-computer/hypr-computer-shim`, with no arguments.
+The shim only joins the client's input and output to the daemon, so the server
+takes no environment: [settings](reference.md#settings) go to the daemon.

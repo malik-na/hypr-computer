@@ -105,6 +105,8 @@ Documentation=https://github.com/malik-na/hypr-computer/issues/35
 ListenStream=%t/hypr-computer/daemon.sock
 SocketMode=0600
 DirectoryMode=0700
+# Without it, a stale daemon.sock stays after the socket stops.
+RemoveOnStop=yes
 
 [Install]
 WantedBy=sockets.target
@@ -187,6 +189,8 @@ uninstall() {
       || say "Warning: can't stop hypr-computer.service" >&2
     rm -f "$UNITS/hypr-computer.socket" "$UNITS/hypr-computer.service"
     systemctl --user daemon-reload || say "Warning: can't reload your systemd user manager" >&2
+    # The daemon's runtime files: its sockets, its screens', the limits.
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then rm -rf "$XDG_RUNTIME_DIR/hypr-computer"; fi
     say "Stopped and removed hypr-computer.socket and hypr-computer.service"
   fi
   if [ -d "$LIB" ]; then

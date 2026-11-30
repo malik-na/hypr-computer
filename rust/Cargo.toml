@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -28,7 +28,10 @@ screen = { path = "crates/screen" }
 
 listenfd = "1.0.2"
 rmcp = { version = "3.11.0", default-features = false, features = ["server"] }
-serde_json = "1.0.154"
+# preserve_order: `hypr-computer register` keeps the keys of a client's config file in their order. Asked for
+# here, not by the cli alone, so a build of any subset of crates (tests build `-p daemon -p screen`) gets the
+# same serde_json, and doesn't relink binaries a workspace build made.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 tracing = "0.1.44"
