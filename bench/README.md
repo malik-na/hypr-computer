@@ -13,12 +13,18 @@ makes computer use better.
 
 | Task | What the agent must do | Checked by |
 | --- | --- | --- |
-| `navigate` | Open https://example.com in a blank Chromium window | Window title |
-| `form` | Fill in a sign-up form (two text fields, a dropdown, a checkbox) and submit it | Page title set by the form |
-| `scroll-find` | Find one code in a 500-row table, then enter it in a form at the bottom | Page title set by the form |
-| `terminal` | Create a file with given contents by typing in a terminal | File contents |
-| `cross-app` | Read a code in Chromium and write it to a file with the terminal | File contents |
-| `private-cookie` | Open a page in a private window and answer its cookie banner | Page title, which also says whether the window was private |
+| `navigate` | Open a page | The page's record of its visit |
+| `form` | Fill in a sign-up form (two text fields, a dropdown, a checkbox) and submit it | The form's record of what was sent |
+| `scroll-find` | Find one code in a 500-row table, then enter it in a form at the bottom | The form's record of what was sent |
+| `terminal` | Start a terminal and create a file with given contents by typing in it | File contents |
+| `cross-app` | Read a code in the browser and write it to a file with a terminal | File contents |
+| `private-cookie` | Open a start page, then a page in a private window, and answer its cookie banner | The banner's record of the answer, and of whether it saw the start page's mark in the browser's storage (a private window can't) |
+
+The agent opens every page and app itself: nothing is on the screen when it
+starts. The pages come from the bench's own server (`bench/fixture.py`), which
+setup starts on the target at `http://127.0.0.1:47137` and teardown stops. A
+page records what it is sent there, in `/tmp/hcb/out/records.jsonl`, and the
+checks read that file and the agent's output files, never a window title.
 
 Names, codes and target rows are random for each repetition, so a pass can't
 come from guessing. Each run's values depend on `--seed`, so two versions see
@@ -33,7 +39,14 @@ python3 bench/run.py --host <ssh-host> --label baseline
 # against this working copy (copies the server's files to the target)
 python3 bench/run.py --host <ssh-host> --sync . --label my-change --reps 3
 
-# check setup and teardown only, without an agent
+# against the Rust daemon: copies rust/ to the target and builds it there,
+# or use binaries already on the target with --rust-bin DIR
+python3 bench/run.py --host <ssh-host> --target rust --sync . --label rust --reps 3
+
+# v0.8 without some of its extra tools (--disallowedTools for each)
+python3 bench/run.py --host <ssh-host> --without batch,wait_for --label v08-no-batch --reps 3
+
+# check setup, teardown and every check, without an agent
 python3 bench/run.py --host <ssh-host> --setup-only
 
 python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
@@ -41,10 +54,27 @@ python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
 
 - `--host local` runs on the Hyprland machine itself. Otherwise the runner uses
   SSH, and the MCP server runs on the target over that SSH connection.
-- Setup opens its windows on **workspace 9**, using a throwaway Chromium profile
-  (`/tmp/hcb/chrome`) and a foot terminal with app-id `hcbench`. Teardown closes
-  only those windows, then returns to the workspace you were on. Don't use the
-  machine while a run is going.
+- Setup switches to **workspace 9**, where the agent's windows open; its browser
+  uses a throwaway Chromium profile (`/tmp/hcb/chrome`). Teardown closes every
+  window on workspace 9, deletes that profile, then returns to the workspace you
+  were on. Keep nothing of yours on workspace 9, and don't use the machine while
+  a run is going.
+- With `--target rust`, the agent connects through `hypr-computer-shim` and works
+  on a screen of its own; nothing on your desktop is touched, and teardown only
+  stops the bench's server. The runner starts `hypr-computer-daemon` if nothing
+  answers on `$XDG_RUNTIME_DIR/hypr-computer/daemon.sock`, and stops it at the
+  end. If a daemon, or its systemd socket, is already there, that one is used,
+  and the runner says so. The daemon it starts is headless: no live view or
+  notice on your desktop. Its system prompt names no desktop or tool; give v0.8
+  the same one with `--prompt neutral` to compare the two.
+  `server_ms` there is each call's time from reaching the daemon (the action
+  log's `time`) to its result reaching the runner, so it includes the trip back;
+  the target's clock is matched to the runner's at the start.
+- `--without` takes the tools from one configuration. Give each configuration its
+  own `--label`; every row also records `target` and `without`.
+- `--setup-only` runs each check on the untouched setup, where it must fail,
+  then does the task's end state directly (`fixture.py solve`), where it must
+  pass.
 - The runner uses your Claude Code login, so runs count against your plan.
   One full run cost about $0.50 in notional API terms with `claude-opus-5-5`.
 - Results go to `bench/results/` (git-ignored). Raw transcripts include
