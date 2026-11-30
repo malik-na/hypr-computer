@@ -111,3 +111,24 @@ pub fn choice<'a>(
             }),
     }
 }
+
+/// An optional true or false; none given is `false`.
+pub fn flag(args: &Map<String, Value>, name: &str) -> Result<bool, CallError> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(invalid(format!(
+            "`{name}` must be true or false, not {other}"
+        ))),
+    }
+}
+
+/// The `screenshot` argument of a tool that takes it, as its schema says it.
+pub fn screenshot_schema() -> Value {
+    json!({
+        "type": "boolean",
+        "default": false,
+        "description": "Also return a screenshot of your screen taken after the action, \
+                        so you see its result without another call. Default false.",
+    })
+}

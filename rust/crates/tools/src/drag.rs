@@ -17,6 +17,7 @@ impl Tool for Drag {
                 "y1": {"type": "integer", "description": "Where to press: pixels from the top."},
                 "x2": {"type": "integer", "description": "Where to release: pixels from the left."},
                 "y2": {"type": "integer", "description": "Where to release: pixels from the top."},
+                "screenshot": args::screenshot_schema(),
             },
             "required": ["x1", "y1", "x2", "y2"],
         });
@@ -26,6 +27,10 @@ impl Tool for Drag {
                           and release: to select text, move a slider, or drag something.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    fn takes_screenshot(&self) -> bool {
+        true
     }
 
     fn call<'a>(

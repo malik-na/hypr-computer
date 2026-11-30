@@ -14,6 +14,7 @@ impl Tool for Type {
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "What to type. \\n presses Enter, \\t Tab."},
+                "screenshot": args::screenshot_schema(),
             },
             "required": ["text"],
         });
@@ -22,6 +23,10 @@ impl Tool for Type {
             description: "Type text into the app on your screen, as key presses, in order.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    fn takes_screenshot(&self) -> bool {
+        true
     }
 
     fn call<'a>(
@@ -48,10 +53,17 @@ impl Tool for Type {
     }
 
     /// What was typed may be a password: only its length is kept, of
-    /// every argument, so a misnamed `text` is kept no better.
+    /// every argument, so a misnamed `text` is kept no better; but for a
+    /// `screenshot` of true or false, which is no secret.
     fn logged(&self, args: &Map<String, Value>) -> Map<String, Value> {
         args.iter()
-            .map(|(name, value)| (name.clone(), args::characters(value)))
+            .map(|(name, value)| {
+                let kept = match value {
+                    Value::Bool(_) if name == "screenshot" => value.clone(),
+                    _ => args::characters(value),
+                };
+                (name.clone(), kept)
+            })
             .collect()
     }
 }

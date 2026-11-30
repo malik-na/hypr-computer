@@ -30,6 +30,7 @@ impl Tool for OpenUrl {
                                     page: a session keeps one profile, named or fresh, until \
                                     it ends. Default: a fresh profile.",
                 },
+                "screenshot": args::screenshot_schema(),
             },
             "required": ["url"],
         });
@@ -48,6 +49,10 @@ impl Tool for OpenUrl {
 
     fn effect(&self) -> Effect {
         Effect::Open
+    }
+
+    fn takes_screenshot(&self) -> bool {
+        true
     }
 
     fn call<'a>(

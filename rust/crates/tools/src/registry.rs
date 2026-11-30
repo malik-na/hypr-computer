@@ -11,6 +11,7 @@ use domain::limits::{
 use ports::{BoxFuture, Png, Screen};
 use serde_json::{Map, Value};
 
+use crate::args;
 use crate::{batch, click, drag, key, launch_app, r#move, open_url, screenshot, scroll, r#type};
 
 /// Every tool, one line each: `&screenshot::Screenshot,`. A tool's file is
@@ -43,17 +44,35 @@ pub(crate) trait Tool: Send + Sync {
         screen: &'a dyn Screen,
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>>;
+    /// Whether the tool takes `screenshot`: true ends a call that worked with
+    /// a screenshot taken after it, made through the guard as a call of its
+    /// own. Its schema says so with [`crate::args::screenshot_schema`].
+    fn takes_screenshot(&self) -> bool {
+        false
+    }
     /// Runs the call the guard let through on `screen`. A tool made of other
     /// tools' calls overrides this to make each of them through `guard`, as
-    /// a call of its own; the default is [`Tool::call`].
+    /// a call of its own; the default is [`Tool::call`], then the screenshot
+    /// a tool that [takes one](Tool::takes_screenshot) was asked for.
     fn call_guarded<'a>(
         &'a self,
         screen: &'a dyn Screen,
         guard: &'a Guard<'a>,
-        args: Map<String, Value>,
+        mut args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
-        let _ = guard;
-        self.call(screen, args)
+        Box::pin(async move {
+            if !self.takes_screenshot() {
+                return self.call(screen, args).await;
+            }
+            let shot = args::flag(&args, "screenshot")?;
+            args.remove("screenshot");
+            let output = self.call(screen, args).await?;
+            Ok(if shot {
+                guard.then_screenshot(screen, output).await
+            } else {
+                output
+            })
+        })
     }
     /// The call's arguments as the action log keeps them: anything that can
     /// hold a secret is replaced by its length. Pure.
@@ -328,6 +347,29 @@ impl Guard<'_> {
     /// The tool called `name`.
     pub(crate) fn tool(&self, name: &str) -> Option<&'static dyn Tool> {
         self.registry.tool(name)
+    }
+
+    /// `output`, of a call on `screen` that asked for a screenshot after it,
+    /// with that screenshot: the call's turn ends, and the screenshot is a
+    /// call of its own. A call that failed gets none.
+    pub(crate) async fn then_screenshot(
+        &self,
+        screen: &dyn Screen,
+        mut output: ToolOutput,
+    ) -> ToolOutput {
+        if output.is_error {
+            return output;
+        }
+        if let Some(why) = screen.end_call().await {
+            return ToolOutput::error(why);
+        }
+        let shot = match self.call("screenshot", Map::new()).await {
+            Ok(shot) => shot,
+            Err(e) => ToolOutput::error(e.to_string()),
+        };
+        output.is_error = shot.is_error;
+        output.content.extend(shot.content);
+        output
     }
 }
 
