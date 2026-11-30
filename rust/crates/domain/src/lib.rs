@@ -2,7 +2,7 @@
 //!
 //! Pure: no I/O, no async, no clock reads, no dependency on another workspace
 //! crate. Everything the rules need from the outside world comes in as an
-//! argument. `rust/tests/architecture.rs` enforces this.
+//! argument. `rust/tests/tests/architecture.rs` enforces this.
 #![forbid(unsafe_code)]
 
 pub mod control;
