@@ -201,9 +201,19 @@ fn saved_profiles_and_user_settings_are_not_touched() {
     let config = lab.home().join(".config/hypr-computer");
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("config.toml"), "[screen]\nwidth = 1440\n").unwrap();
-    let log = lab.home().join(".local/state/hypr-computer/log");
+    // The log as the daemon makes it (#34): the user's only, 0700 dirs and
+    // 0600 files, since the daemon the install starts makes it so.
+    let state = lab.home().join(".local/state/hypr-computer");
+    let log = state.join("log");
     fs::create_dir_all(&log).unwrap();
     fs::write(log.join("2026-11-29.jsonl"), "{\"tool\":\"click\"}\n").unwrap();
+    for (path, mode) in [
+        (&state, 0o700),
+        (&log, 0o700),
+        (&log.join("2026-11-29.jsonl"), 0o600),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
     let keep = |lab: &Lab| {
         [
             snapshot(&lab.data_dir(), &[]),
