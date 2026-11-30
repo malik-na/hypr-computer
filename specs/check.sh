@@ -150,6 +150,12 @@ expect_invariant Notice           CloseOnEnd                   NoNoticeOutlivesI
 expect_invariant Notice           ForgetLateAnswer             NoNoticeOutlivesItsSession
 expect_liveness  Notice           WaitForever                  UserIsTold
 expect_invariant Notice           StopStopsAll                 StopOnlyItsOwn
+expect_pass      Limits
+expect_invariant Limits           HideOnlyBeforeCapture        PasswordManagerNeverShown
+expect_invariant Limits           ExpiredLimitStillApplies     RefusedOnlyIfForbidden
+expect_invariant Limits           LimitsReadAtConnect          CallsKeepToLimits
+expect_invariant Limits           CheckOnlyRequestedUrl        OnlyListedSitesReached
+
 expect_pass      Profiles
 expect_invariant Profiles         TwoSessionsBothAcquire       OneBrowserPerProfile
 expect_invariant Profiles         ReleaseAtDisconnect          OneBrowserPerProfile
