@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use crate::support::{self, Env, wait_exit};
 
+pub mod install;
+
 /// The four binaries of an install.
 pub const BINARIES: [&str; 4] = [
     "hypr-computer",

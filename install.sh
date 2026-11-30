@@ -3,75 +3,70 @@
 #
 #   curl -fsSL malik-na.github.io/hypr-computer | bash
 #
+# It downloads the release's binaries for this machine (no Rust toolchain, no
+# Python), puts them in ~/.local/lib/hypr-computer, enables the systemd user
+# socket that starts the daemon on an agent's first connection, runs the
+# self-check, links ~/.local/bin/hypr-computer, and registers the shim with
+# your agents. It uses no sudo.
+#
 # Options (pass after `bash -s --`):
 #   --yes            don't ask for confirmation (for agents / unattended use)
 #   --dry-run        print what would happen, change nothing
-#   --no-system      skip installing missing system packages
+#   --no-system      accepted for older installers; this one changes no system package
 #   --clients=LIST   comma list of clients to register: claude,codex,opencode,gemini,cursor
 #                    default: each of those whose config folder exists; "none" to skip
-#   --dir=PATH       install location (default ~/.local/share/hypr-computer)
+#   --ref=TAG        install this release instead of the latest
 #   --update         update an existing install (what `hypr-computer update` runs):
 #                    implies --yes and --clients=none
-#   --ref=REF        install this tag or branch instead of the latest release
 set -euo pipefail
 
 # Everything runs inside main(): bash reads a script lazily, and an update
 # rewrites this very file, so it must be fully parsed before anything runs.
 main() {
-REPO="${HYPR_COMPUTER_REPO:-https://github.com/malik-na/hypr-computer}"
-DIR="${HOME}/.local/share/hypr-computer"
-YES=0 DRY=0 SYSTEM=1 CLIENTS="auto" UPDATE=0 REF="" FROM="" FETCHED=0
-ARGS=("$@")
+RELEASES="${HYPR_COMPUTER_RELEASES:-https://github.com/malik-na/hypr-computer/releases}"
+DOCS="https://github.com/malik-na/hypr-computer/blob/main/docs/clients.md"
+LIB="$HOME/.local/lib/hypr-computer"
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+BIN="$HOME/.local/bin"
+BINARIES=(hypr-computer hypr-computer-daemon hypr-computer-shim hypr-computer-screen)
+YES=0 DRY=0 CLIENTS="auto" UPDATE=0 REF=""
 for arg in "$@"; do
   case "$arg" in
     --yes|-y) YES=1 ;;
     --dry-run) DRY=1 ;;
-    --no-system) SYSTEM=0 ;;
+    --no-system) ;;
     --clients=*) CLIENTS="${arg#*=}" ;;
-    --dir=*) DIR="${arg#*=}" ;;
     --update) UPDATE=1 YES=1 ;;
     --ref=*) REF="${arg#*=}" ;;
-    --from=*) FROM="${arg#*=}" FETCHED=1 ;;
-    -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" 2>/dev/null || echo "see $REPO"; exit 0 ;;
+    # From a v0.8 installer handing over.
+    --dir=*|--from=*) ;;
+    -h|--help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" 2>/dev/null || echo "see $RELEASES"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
 [ "$UPDATE" = 1 ] && [ "$CLIENTS" = auto ] && CLIENTS=none
 
-bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 step() { printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 warn() { printf '    \033[33m%s\033[0m\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-run()  { if [ "$DRY" = 1 ]; then info "[dry-run] $*"; else "$@"; fi; }
-# Saved browser profiles (the Rust version's, #124) live in $DIR/profiles: whenever
-# the install folder is swapped, they move with it, never copied and never deleted.
-keep_profiles() { if [ -e "$1/profiles" ] && [ ! -e "$2/profiles" ]; then mv "$1/profiles" "$2/profiles"; fi; }
-version_of() { sed -n 's/.*"version": *"\([^"]*\)".*/v\1/p' "$1/.claude-plugin/plugin.json" 2>/dev/null | head -1 || true; }
+
+case "${HOME:-}" in /*) ;; *) die "HOME isn't set to an absolute path" ;; esac
+[ "$(id -u)" != 0 ] || die "run it as yourself, not as root: it installs for your user only"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 step "Checking this machine"
-command -v hyprctl >/dev/null || die "hyprctl not found: hypr-computer needs Hyprland."
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
-  sig=$(ls -t "$XDG_RUNTIME_DIR/hypr" 2>/dev/null | head -1 || true)
-  [ -n "$sig" ] && export HYPRLAND_INSTANCE_SIGNATURE="$sig"
+ARCH=$(uname -m)
+case "$ARCH" in x86_64|aarch64) ;; *) die "there are no hypr-computer binaries for $ARCH (only x86_64 and aarch64)" ;; esac
+info "Linux on $ARCH"
+if ver=$(hyprctl version 2>/dev/null | sed -n 's/^Hyprland \([0-9.]*\).*/\1/p' | head -1) && [ -n "$ver" ]; then
+  info "Hyprland $ver"
+else
+  warn "Hyprland isn't reachable from here: agents still get their own screens, but you can watch them live only in Hyprland"
 fi
-ver=$(hyprctl version 2>/dev/null | sed -n 's/^Hyprland \([0-9.]*\).*/\1/p' | head -1)
-[ -n "$ver" ] || die "Hyprland isn't running (hyprctl can't reach it). Log in to Hyprland first."
-minor=$(echo "$ver" | cut -d. -f2)
-[ "$(echo "$ver" | cut -d. -f1)" -gt 0 ] || [ "${minor:-0}" -ge 55 ] ||
-  die "Hyprland $ver is too old; 0.55 or newer is required."
-info "Hyprland $ver"
-MISSING=()
-for t in grim wtype xkbcli uv; do command -v "$t" >/dev/null || MISSING+=("$t"); done
-if [ "$SYSTEM" = 1 ] && [ "${#MISSING[@]}" -gt 0 ] && ! command -v pacman >/dev/null; then
-  die "missing ${MISSING[*]}; install them with your package manager, then re-run with --no-system."
-fi
-INSTALL=("${MISSING[@]}")
-if command -v pacman >/dev/null && ! command -v wl-mirror >/dev/null; then INSTALL+=(wl-mirror); fi
+command -v curl >/dev/null || die "curl is needed to download the release"
+command -v systemctl >/dev/null || die "hypr-computer's daemon starts through your systemd user manager, and systemctl isn't here"
 
-# Checking `command -v` is not enough: Omarchy (mise "lazy" tools) puts shims on PATH for
-# agents that aren't installed yet, and running one downloads the whole agent.
 detect() {
   local found=()
   { [ -f "$HOME/.claude.json" ] || [ -d "$HOME/.claude" ]; } && found+=(claude)
@@ -84,162 +79,119 @@ detect() {
 [ "$CLIENTS" = "auto" ] && CLIENTS=$(detect)
 [ "$CLIENTS" = "none" ] && CLIENTS=""
 
-if [ -z "$REF" ] && [ "$FETCHED" = 0 ]; then
-  REF=$(git ls-remote --tags --refs "$REPO" 'v*' 2>/dev/null | sed 's#.*refs/tags/##' | sort -V | tail -1 || true)
-  REF=${REF:-main}
-fi
+ASSET="hypr-computer-linux-$ARCH.tar.gz"
+if [ -n "$REF" ]; then URL="$RELEASES/download/$REF/$ASSET"; else URL="$RELEASES/latest/download/$ASSET"; fi
 
-if [ "$FETCHED" = 0 ]; then
-bold ""
-bold "hypr-computer will:"
-if [ -e "$DIR" ]; then info "1. update $DIR (now $(version_of "$DIR")) to $REF"
-else info "1. download $REF of $REPO to $DIR"; fi
-if [ "$SYSTEM" = 1 ] && [ "${#INSTALL[@]}" -gt 0 ]; then
-  info "2. use sudo to install missing packages: ${INSTALL[*]}"
-else
-  info "2. no system changes needed (no sudo)"
-fi
+printf '\n\033[1m%s\033[0m\n' "hypr-computer will:"
+info "1. download ${REF:-the latest release} for $ARCH into $LIB"
+info "2. enable the systemd user socket hypr-computer.socket (no sudo)"
 info "3. run a self-check (it clicks nothing and types no text)"
 info "4. register the MCP server with: ${CLIENTS:-no clients}"
-if [ "$YES" = 0 ] && [ "$DRY" = 0 ]; then
+if [ "$DRY" = 1 ]; then info "[dry-run] nothing was changed"; exit 0; fi
+if [ "$YES" = 0 ]; then
   [ -r /dev/tty ] || die "no terminal to confirm on; re-run with --yes"
   printf '\nContinue? [Y/n] '; read -r ans </dev/tty || ans=n
   case "${ans:-y}" in y|Y|yes) ;; *) echo "aborted"; exit 1 ;; esac
 fi
-fi
 
-if [ "$FETCHED" = 0 ]; then
-step "Downloading $REF to $DIR"
-if [ -d "$DIR/.git" ]; then
-  FROM=$(git -C "$DIR" rev-parse HEAD)
-  if [ -n "$(git -C "$DIR" status --porcelain --untracked-files=no)" ]; then
-    patch="$DIR.local-changes-$(date +%Y%m%d-%H%M%S).patch"
-    run sh -c "git -C '$DIR' diff HEAD > '$patch'"
-    warn "local edits in $DIR were saved to $patch and will be replaced"
-  fi
-  if git ls-remote --exit-code --tags --refs "$REPO" "refs/tags/$REF" >/dev/null 2>&1; then
-    run git -C "$DIR" fetch --quiet --depth 1 --force origin "refs/tags/$REF:refs/tags/$REF"
-  else
-    run git -C "$DIR" fetch --quiet --depth 1 --force origin "$REF"
-  fi
-  run git -C "$DIR" -c advice.detachedHead=false checkout --quiet --force FETCH_HEAD
-elif [ -e "$DIR" ] && [ ! -f "$DIR/server.py" ]; then
-  die "$DIR exists and is not a hypr-computer install; move it away or use --dir="
-elif command -v git >/dev/null && [ ! -e "$DIR" ]; then
-  run mkdir -p "$(dirname "$DIR")"
-  run git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$REF" "$REPO" "$DIR"
-else
-  kind=heads; [ "$REF" = main ] || kind=tags
-  if [ "$DRY" = 0 ]; then
-    rm -rf "$DIR.new" && mkdir -p "$DIR.new"
-    curl -fsSL "$REPO/archive/refs/$kind/$REF.tar.gz" | tar xz -C "$DIR.new" --strip-components 1
-    rm -rf "$DIR.prev"; [ -e "$DIR" ] && mv "$DIR" "$DIR.prev"; mv "$DIR.new" "$DIR"
-    [ -e "$DIR.prev" ] && FROM=prev-dir && keep_profiles "$DIR.prev" "$DIR"
-  fi
-fi
-if [ "$DRY" = 0 ] && [[ $REF == v* ]] && [ "$(version_of "$DIR")" != "$REF" ]; then
-  found=$(version_of "$DIR")
-  if [ "$FROM" = prev-dir ]; then keep_profiles "$DIR" "$DIR.prev" && rm -rf "$DIR" && mv "$DIR.prev" "$DIR"
-  elif [ -n "$FROM" ]; then git -C "$DIR" -c advice.detachedHead=false checkout --quiet --force "$FROM"
-  else rm -rf "$DIR"; fi
-  die "release $REF is broken: its plugin.json says ${found:-no version}. Nothing was changed; please report it at $REPO/issues"
-fi
-if [ "$DRY" = 0 ] && [ -n "$FROM" ] && [ "$FROM" != prev-dir ] && [ "$(git -C "$DIR" rev-parse HEAD)" = "$FROM" ]; then
-  info "already up to date ($(version_of "$DIR"))"
-  FROM=""
-elif [ "$DRY" = 0 ]; then
-  info "now at $(version_of "$DIR")"
-  [ -n "$FROM" ] && exec bash "$DIR/install.sh" "${ARGS[@]}" --from="$FROM"
-fi
-fi
-# v0.8.0's installer, handing over, left the profiles in $DIR.prev.
-[ "$FROM" = prev-dir ] && [ "$DRY" = 0 ] && keep_profiles "$DIR.prev" "$DIR"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
 
-if [ "$SYSTEM" = 1 ]; then
-  step "System packages"
-  if [ "$DRY" = 1 ]; then info "[dry-run] $DIR/scripts/install-system.sh"
-  else bash "$DIR/scripts/install-system.sh"; fi
-fi
-command -v uv >/dev/null || [ "$DRY" = 1 ] || die "uv is not on PATH; install it and re-run with --no-system"
+step "Downloading ${REF:-the latest release}"
+curl -fsSL "$URL" -o "$TMP/$ASSET" || die "can't download $URL"
+mkdir "$TMP/new"
+tar xzf "$TMP/$ASSET" -C "$TMP/new" || die "$ASSET isn't a release archive"
+for f in "${BINARIES[@]}" install.sh; do
+  [ -f "$TMP/new/$f" ] || die "$ASSET has no $f; please report it at https://github.com/malik-na/hypr-computer/issues"
+done
+info "$("$TMP/new/hypr-computer" version 2>/dev/null || echo "an unknown version") for $ARCH"
 
-step "Python dependencies"
-if [ "$DRY" = 1 ]; then info "[dry-run] uv sync --script $DIR/server.py"
-elif uv sync --quiet --script "$DIR/server.py"; then info "downloaded, so agents start without network access"
-else warn "uv could not download them; the self-check below tries again"; fi
+step "Installing in $LIB"
+install_files "$TMP/new"
+install_units
 
 step "Self-check"
-if [ "$DRY" = 1 ]; then info "[dry-run] uv run --quiet --script $DIR/server.py --check"
-elif ! uv run --quiet --script "$DIR/server.py" --check | sed 's/^/    /'; then
-  if [ "$FROM" = prev-dir ]; then
-    keep_profiles "$DIR" "$DIR.prev"
-    rm -rf "$DIR.failed"; mv "$DIR" "$DIR.failed"; mv "$DIR.prev" "$DIR"
-    die "the new version failed its self-check, so the previous one was restored. See the FAIL lines above."
-  elif [ -n "$FROM" ]; then
-    git -C "$DIR" -c advice.detachedHead=false checkout --quiet --force "$FROM"
-    die "the new version failed its self-check, so $(version_of "$DIR") was restored. See the FAIL lines above."
-  fi
-  die "self-check failed. Fix the FAIL lines above (often: log out and back in), then re-run."
+if ! "$LIB/hypr-computer" check | sed 's/^/    /'; then
+  die "self-check failed. Fix the FAIL lines above, then re-run the install."
 fi
-[ "$FROM" = prev-dir ] && rm -rf "$DIR.prev"
 
 step "The hypr-computer command"
-BIN="$HOME/.local/bin"
-run mkdir -p "$BIN"
-run ln -sfn "$DIR/bin/hypr-computer" "$BIN/hypr-computer"
-info "$BIN/hypr-computer (update, check, stop, resume, watch, version)"
+mkdir -p "$BIN"
+ln -sfn "$LIB/hypr-computer" "$BIN/hypr-computer"
+info "$BIN/hypr-computer (update, check, watch, stop, resume, take, give, allow, profile, log, version)"
 case ":$PATH:" in *":$BIN:"*) ;; *) warn "$BIN is not on your PATH; add it to use the command" ;; esac
 
-SERVER="$DIR/server.py"
-CMD=(uv run --quiet --script "$SERVER")
+FAILED=()
+if [ -n "$CLIENTS" ]; then
+  IFS=, read -r -a list <<<"$CLIENTS"
+  for c in "${list[@]}"; do
+    step "Registering with $c"
+    register "$c" || { warn "could not register with $c; add the snippet from $DOCS by hand"; FAILED+=("$c"); }
+  done
+fi
 
-write_config() {
-  local kind="$1" file="$2"
-  if [ "$DRY" = 1 ]; then info "[dry-run] add hypr-computer to $file"; return; fi
-  mkdir -p "$(dirname "$file")"
-  python3 - "$kind" "$file" "$SERVER" <<'PY'
-import json, os, shutil, sys
-kind, path, server = sys.argv[1:4]
-args = ["run", "--quiet", "--script", server]
-exists = os.path.exists(path) and os.path.getsize(path) > 0
+# Claude Code plugin installs keep their own copy; bring it up to date too.
+if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer"; then
+  step "Claude Code plugin"
+  agent claude plugin marketplace update hypr-computer >/dev/null || warn "can't update the hypr-computer marketplace"
+  agent claude plugin update hypr-computer@hypr-computer | sed 's/^/    /' || warn "can't update the Claude Code plugin"
+fi
 
-def save(text):
-    if exists:
-        shutil.copy(path, path + ".bak-hypr-computer")
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
-    print(f"    added to {path}")
+step "Done"
+info "hypr-computer $("$LIB/hypr-computer" version) in $LIB. Update any time with: hypr-computer update"
+[ -n "$CLIENTS" ] && info "Restart ${CLIENTS//,/, } to load the hypr-computer tools."
+[ "${#FAILED[@]}" -gt 0 ] && warn "Needs manual setup: ${FAILED[*]}"
+info "Other clients (VS Code, Zed, Goose, Cline, Windsurf): $DOCS"
+}
 
-if kind == "codex":
-    text = open(path).read() if exists else ""
-    if "[mcp_servers.hypr-computer]" in text:
-        print("    already registered"); sys.exit(0)
-    block = ("[mcp_servers.hypr-computer]\n" 'command = "uv"\n'
-             "args = " + json.dumps(args) + "\n")
-    save(text + ("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "") + block)
-    sys.exit(0)
+# Puts the release in `$1` in $LIB: each file through a temp file and a
+# rename, so a running daemon keeps its old binary and nothing is half written.
+install_files() {
+  local from=$1 f mode tmp
+  mkdir -p "$LIB"
+  for f in "${BINARIES[@]}" install.sh; do
+    mode=0755; [ "$f" = install.sh ] && mode=0644
+    if [ -f "$LIB/$f" ] && cmp -s "$from/$f" "$LIB/$f"; then chmod "$mode" "$LIB/$f"; continue; fi
+    tmp=$(mktemp "$LIB/.$f.XXXXXX")
+    cp "$from/$f" "$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$LIB/$f"
+  done
+  info "${BINARIES[*]} and install.sh"
+}
 
-data = {}
-if exists:
-    try:
-        data = json.load(open(path))
-    except json.JSONDecodeError:
-        sys.exit(f"{path} is not plain JSON (comments?); add the snippet from docs/clients.md by hand")
-if kind == "opencode":
-    data.setdefault("$schema", "https://opencode.ai/config.json")
-    servers = data.setdefault("mcp", {}).setdefault("servers", {})
-    entry = {"type": "local", "command": ["uv", *args]}
-else:
-    servers = data.setdefault("mcpServers", {})
-    entry = {"command": "uv", "args": args}
-    if kind == "cursor":
-        entry = {"type": "stdio", **entry}
-if servers.get("hypr-computer") == entry:
-    print("    already registered"); sys.exit(0)
-servers["hypr-computer"] = entry
-save(json.dumps(data, indent=2) + "\n")
-PY
+SOCKET_UNIT='[Unit]
+Description=hypr-computer daemon socket
+Documentation=https://github.com/malik-na/hypr-computer
+
+[Socket]
+ListenStream=%t/hypr-computer/daemon.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+'
+
+# Started only by the socket, on the first agent connection. It ends with the
+# graphical session, so the next one starts with that session's environment.
+SERVICE_UNIT='[Unit]
+Description=hypr-computer daemon
+Documentation=https://github.com/malik-na/hypr-computer
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/lib/hypr-computer/hypr-computer-daemon
+Restart=on-failure
+'
+
+# Writes the units and enables the socket. The service is the socket's to start.
+install_units() {
+  mkdir -p "$UNITS"
+  printf '%s' "$SOCKET_UNIT" > "$UNITS/hypr-computer.socket"
+  printf '%s' "$SERVICE_UNIT" > "$UNITS/hypr-computer.service"
+  systemctl --user daemon-reload || die "can't reach your systemd user manager (systemctl --user)"
+  systemctl --user enable --now hypr-computer.socket || die "can't enable and start hypr-computer.socket"
+  info "hypr-computer.socket listens; the daemon starts on the first agent connection"
 }
 
 # A mise "lazy" shim on PATH downloads the whole agent the moment it runs, so
@@ -253,49 +205,19 @@ has_agent() {
 }
 agent() { has_agent "$1" || return 127; "$@"; }
 
+SHIM_OF() { printf '%s' "$LIB/hypr-computer-shim"; }
+
 register() {
   case "$1" in
     claude)
       has_agent claude || { warn "claude is not installed; skipped (install it, then re-run this command)"; return 0; }
-      if agent claude mcp list 2>/dev/null | grep -q "hypr-computer"; then info "already registered"
-      else run agent claude mcp add --transport stdio --scope user hypr-computer -- "${CMD[@]}"; fi ;;
-    codex) write_config codex "${CODEX_HOME:-$HOME/.codex}/config.toml" ;;
-    opencode)
-      local oc="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-      if [ -f "$oc/opencode.jsonc" ] && [ ! -f "$oc/opencode.json" ]; then
-        warn "$oc/opencode.jsonc may contain comments; add the snippet from docs/clients.md by hand"; return 1
-      fi
-      write_config opencode "$oc/opencode.json" ;;
-    gemini) write_config mcpServers "$HOME/.gemini/settings.json" ;;
-    cursor) write_config cursor "$HOME/.cursor/mcp.json" ;;
-    *) warn "unknown client '$1'; see docs/clients.md for its config" ;;
+      # Re-adding is the one way the CLI offers to change a server, and it
+      # never connects to it (`mcp list` and `get` would start a session).
+      agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 || true
+      agent claude mcp add --scope user hypr-computer -- "$(SHIM_OF)" | sed 's/^/    /' ;;
+    codex|opencode|gemini|cursor) "$LIB/hypr-computer" register "$1" 2>&1 | sed 's/^/    /' ;;
+    *) warn "unknown client '$1'"; return 1 ;;
   esac
-}
-
-FAILED=()
-if [ -n "$CLIENTS" ]; then
-  IFS=, read -r -a list <<<"$CLIENTS"
-  for c in "${list[@]}"; do
-    step "Registering with $c"
-    register "$c" || { warn "could not register with $c; see docs/clients.md for a manual snippet"; FAILED+=("$c"); }
-  done
-fi
-
-# Claude Code plugin installs keep their own copy; bring it up to date too.
-if agent claude plugin list 2>/dev/null | grep -q "hypr-computer@hypr-computer"; then
-  step "Claude Code plugin"
-  run agent claude plugin marketplace update hypr-computer >/dev/null
-  run agent claude plugin update hypr-computer@hypr-computer | sed 's/^/    /'
-fi
-
-step "Done"
-info "hypr-computer $(version_of "$DIR") in $DIR. Update any time with: hypr-computer update"
-[ -n "$CLIENTS" ] && info "Restart ${CLIENTS//,/, } to load the hypr-computer tools."
-if [ -n "$FROM" ] && pgrep -f "$DIR/server\.py" >/dev/null 2>&1; then
-  warn "Agents that are open now still run the old version: restart them to load $(version_of "$DIR")."
-fi
-[ "${#FAILED[@]}" -gt 0 ] && warn "Needs manual setup: ${FAILED[*]}"
-info "Other clients (VS Code, Zed, Goose, Cline, Windsurf): $REPO/blob/main/docs/clients.md"
 }
 
 main "$@"
