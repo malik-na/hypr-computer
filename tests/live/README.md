@@ -18,7 +18,7 @@ tests/live/run.sh --out /tmp/hc-live click stop # only the scenarios whose names
 It needs Linux, `cargo`, `dbus-daemon`, `git`, a Chromium-family browser on `PATH`, and Claude Code, logged in (`claude` on `PATH`, a mise shim resolved, or `HC_LIVE_CLAUDE=/path/to/claude`). It builds with `cargo build --release --locked` into `$CARGO_TARGET_DIR` (default `rust/target`). It prints one line per scenario (`pass`, `fail`, or `missing` for one that never reported) and writes, in the `--out` dir:
 
 - `results`: those lines;
-- `summary`: `key=value` lines: `commit`, `clean` (no local changes), `filtered` (some scenarios left out), `result` (`pass` only if every scenario ran and passed), the counts, the Hyprland and Claude Code versions, the model, the architecture and kernel, and `machine` (`HC_LIVE_MACHINE`, a label of yours);
+- `summary`: `key=value` lines: `commit`, `clean` (no local changes), `filtered` (some scenarios left out), `result` (`pass` only if every scenario ran and passed), the counts, the Hyprland and Claude Code versions, the model, the architecture and kernel, and `machine` (`HC_LIVE_MACHINE`: the machine's label from [`required`](required), which `record.sh` needs too);
 - `live_suite_<file>.log`: each test binary's whole output, with each failure's reason;
 - `build.log`.
 
@@ -73,10 +73,10 @@ Copy `summary` back the same way (`cat` it) before recording it.
 
 ## The release gate
 
-A release needs a passing live run of the commit being released on every Hyprland version in [`required`](required) (major.minor, one per line: today 0.56 and 0.57, the two supported versions, one per laptop). Results are kept as GitHub commit statuses, named `live suite (Hyprland <version>)`, on the commit the run was at:
+A release needs a passing live run of the commit being released on every machine labelled in [`required`](required) (one label per line: today only `mac-1`, one Mac; the v1.0 bar is that the live suite passes on it, whatever Hyprland it runs. Adding a second Mac later is one more line in that file. Runs recorded under labels not in the file don't count, and don't hurt). Results are kept as GitHub commit statuses, named `live suite (<label>)`, on the commit the run was at:
 
-1. Run the suite on each laptop at the commit (above), and copy each `summary` back to a machine where `gh` is logged in.
-2. `tests/live/record.sh <summary>` sets that commit's status for the run's Hyprland version: `success` only for a whole (`filtered=no`), clean (`clean=yes`), passing (`result=pass`) run, `failure` otherwise, with the counts, the Claude Code version and the architecture in its description. It reads the summary as data, never runs it.
-3. `tests/live/gate.sh <commit>` exits 0 only if the latest status of each required context is `success`; otherwise it exits 1 and names what is missing. `scripts/release.sh` runs it on the commit it is about to release (`main`, before the version bump) and refuses to go on, before it asks or changes anything, when it fails.
+1. Run the suite on each required machine at the commit (above), and copy each `summary` back to a machine where `gh` is logged in.
+2. `HC_LIVE_MACHINE=<label> tests/live/record.sh <summary>` sets that commit's status for that machine (it refuses to record without a label): `success` only for a whole (`filtered=no`), clean (`clean=yes`), passing (`result=pass`) run, `failure` otherwise, with the counts and the Hyprland version, Claude Code version and architecture in its description. It reads the summary as data, never runs it.
+3. `tests/live/gate.sh <commit>` exits 0 only if the latest status of each required context is `success`; otherwise it exits 1 and names each machine whose run is missing. `scripts/release.sh` runs it on the commit it is about to release (`main`, before the version bump) and refuses to go on, before it asks or changes anything, when it fails.
 
 A later commit needs its own runs: statuses belong to one commit. `rust/tests/tests/release_gate_spec.rs` checks all three with a stub `gh`, in `cargo test`.

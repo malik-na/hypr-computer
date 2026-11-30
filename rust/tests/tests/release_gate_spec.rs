@@ -1,6 +1,8 @@
 //! #36: the release gate. `tests/live/record.sh` turns a live run's summary
 //! into a commit status, `tests/live/gate.sh` passes a commit only with a
-//! passing live run on every Hyprland version in `tests/live/required`, and
+//! passing live run on every machine labelled in `tests/live/required` (the
+//! v1.0 bar: the live suite passes on one Mac, `mac-1`, whatever Hyprland it
+//! runs; a second Mac later is one more line there), and
 //! `scripts/release.sh` refuses to release a commit the gate doesn't pass,
 //! before it asks anything or changes anything.
 //!
@@ -90,8 +92,8 @@ exit 1
     }
 }
 
-fn passing(version: &str) -> (String, &'static str) {
-    (format!("live suite (Hyprland {version})"), "success")
+fn passing(label: &str) -> (String, &'static str) {
+    (format!("live suite ({label})"), "success")
 }
 
 fn gate(gh: &Gh, sha: &str) -> Output {
@@ -114,27 +116,32 @@ fn said(out: &Output) -> String {
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
-fn the_required_versions_are_both_supported_hyprlands() {
+fn the_required_machine_is_the_one_mac() {
     let required = fs::read_to_string(source().join("tests/live/required")).unwrap();
-    let versions: Vec<&str> = required
+    let labels: Vec<&str> = required
         .lines()
         .map(|l| l.split('#').next().unwrap().trim())
         .filter(|l| !l.is_empty())
         .collect();
-    assert_eq!(versions, ["0.56", "0.57"]);
+    assert_eq!(labels, ["mac-1"]);
 }
 
 #[test]
-fn the_gate_passes_only_with_a_passing_run_on_every_required_version() {
-    let (a, b) = (passing("0.56"), passing("0.57"));
+fn the_gate_passes_only_with_a_passing_run_on_every_required_machine() {
+    // mac-1 is required; mac-2 and ci are labels the gate doesn't need.
+    let (a, b) = (passing("mac-1"), passing("mac-2"));
     let cases: Vec<(Vec<(&str, &str)>, bool)> = vec![
         (vec![], false),
         (vec![(&b.0, b.1)], false),
         (vec![(&a.0, "failure"), (&b.0, b.1)], false),
         (vec![(&a.0, "pending"), (&b.0, b.1)], false),
         (vec![("ci", "success"), (&b.0, b.1)], false),
+        (vec![(&a.0, a.1)], true),
         (vec![(&a.0, a.1), (&b.0, b.1)], true),
-        (vec![("ci", "failure"), (&a.0, a.1), (&b.0, b.1)], true),
+        (
+            vec![("ci", "failure"), (&a.0, a.1), (&b.0, "failure")],
+            true,
+        ),
     ];
     for (statuses, passes) in cases {
         let gh = Gh::new();
@@ -149,8 +156,8 @@ fn the_gate_passes_only_with_a_passing_run_on_every_required_version() {
         );
         if !passes {
             assert!(
-                said(&out).contains("Hyprland"),
-                "it must say what is missing: {}",
+                said(&out).contains("mac-1"),
+                "it must name the machine whose run is missing: {}",
                 said(&out)
             );
         }
@@ -167,12 +174,14 @@ fn the_gate_passes_only_with_a_passing_run_on_every_required_version() {
 #[test]
 fn a_passing_run_of_another_commit_does_not_count() {
     let gh = Gh::new();
-    let (a, b) = (passing("0.56"), passing("0.57"));
+    let (a, b) = (passing("mac-1"), passing("mac-2"));
     gh.statuses(
         "ffffffffffffffffffffffffffffffffffffffff",
         &[(&a.0, a.1), (&b.0, b.1)],
     );
-    assert_eq!(gate(&gh, SHA).status.code(), Some(1));
+    let out = gate(&gh, SHA);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("mac-1"), "{}", said(&out));
 }
 
 fn summary(dir: &Path, changes: &[(&str, &str)]) -> PathBuf {
@@ -201,6 +210,16 @@ fn summary(dir: &Path, changes: &[(&str, &str)]) -> PathBuf {
     path
 }
 
+fn record(gh: &Gh, file: &Path, machine: Option<&str>) -> Output {
+    let mut cmd = gh.command("bash");
+    cmd.arg(source().join("tests/live/record.sh")).arg(file);
+    match machine {
+        Some(label) => cmd.env("HC_LIVE_MACHINE", label),
+        None => cmd.env_remove("HC_LIVE_MACHINE"),
+    };
+    cmd.output().unwrap()
+}
+
 #[test]
 fn record_sets_success_only_for_a_whole_clean_passing_run() {
     let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
@@ -215,12 +234,7 @@ fn record_sets_success_only_for_a_whole_clean_passing_run() {
     for (changes, state) in cases {
         let gh = Gh::new();
         let file = summary(gh.dir.path(), &changes);
-        let out = gh
-            .command("bash")
-            .arg(source().join("tests/live/record.sh"))
-            .arg(&file)
-            .output()
-            .unwrap();
+        let out = record(&gh, &file, Some("mac-2"));
         assert!(out.status.success(), "record.sh failed: {}", said(&out));
         let posts: Vec<String> = gh
             .calls()
@@ -232,8 +246,9 @@ fn record_sets_success_only_for_a_whole_clean_passing_run() {
         assert!(
             post.contains(&format!("repos/{REPO}/statuses/{SHA}"))
                 && post.contains(&format!("state={state}"))
-                && post.contains("context=live suite (Hyprland 0.57)"),
-            "with {changes:?} the status must be {state}, for Hyprland 0.57: {post}"
+                && post.contains("context=live suite (mac-2)")
+                && post.contains("Hyprland 0.57"),
+            "with {changes:?} the status must be {state}, for mac-2, saying Hyprland 0.57: {post}"
         );
     }
 }
@@ -243,13 +258,32 @@ fn record_refuses_what_isnt_a_live_summary() {
     let gh = Gh::new();
     let file = gh.dir.path().join("summary");
     fs::write(&file, "commit=$(touch /tmp/hc-pwned)\nresult=pass\n").unwrap();
-    let out = gh
-        .command("bash")
-        .arg(source().join("tests/live/record.sh"))
-        .arg(&file)
-        .output()
-        .unwrap();
+    let out = record(&gh, &file, Some("mac-1"));
     assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        !gh.calls().iter().any(|c| c.contains("POST")),
+        "{:?}",
+        gh.calls()
+    );
+}
+
+#[test]
+fn record_refuses_a_run_without_a_machine_label() {
+    let gh = Gh::new();
+    let file = summary(gh.dir.path(), &[]);
+    for machine in [None, Some("")] {
+        let out = record(&gh, &file, machine);
+        assert!(
+            !out.status.success(),
+            "HC_LIVE_MACHINE={machine:?} must be refused: {}",
+            said(&out)
+        );
+        assert!(
+            said(&out).contains("HC_LIVE_MACHINE"),
+            "the refusal must say what to set: {}",
+            said(&out)
+        );
+    }
     assert!(
         !gh.calls().iter().any(|c| c.contains("POST")),
         "{:?}",
@@ -356,7 +390,7 @@ impl Release {
 
 #[test]
 fn the_release_script_refuses_a_commit_without_a_passing_live_run() {
-    let b = passing("0.57");
+    let b = passing("mac-2");
     for statuses in [vec![], vec![(b.0.as_str(), b.1)]] {
         let release = Release::new();
         let gh = Gh::new();
@@ -404,8 +438,8 @@ fn the_release_script_refuses_a_commit_without_a_passing_live_run() {
 fn the_release_script_goes_on_with_a_passing_live_run() {
     let release = Release::new();
     let gh = Gh::new();
-    let (a, b) = (passing("0.56"), passing("0.57"));
-    gh.statuses(&release.head, &[(&a.0, a.1), (&b.0, b.1)]);
+    let a = passing("mac-1");
+    gh.statuses(&release.head, &[(&a.0, a.1)]);
     let before = release.origin();
     let out = release.run(&gh, "n\n");
     let text = said(&out);
