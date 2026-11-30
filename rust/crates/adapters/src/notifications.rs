@@ -34,15 +34,35 @@ const ICON: &str = "input-mouse";
 const CONNECT_TIME: Duration = Duration::from_secs(5);
 
 /// The session bus's address: `$DBUS_SESSION_BUS_ADDRESS`, or else
-/// `$XDG_RUNTIME_DIR/bus`, where systemd puts it.
-pub fn session_bus(address: Option<&OsStr>, runtime_dir: Option<&OsStr>) -> Option<String> {
+/// `$XDG_RUNTIME_DIR/bus`, where systemd puts it. Or why there is none to
+/// use: the daemon is cut off from the network (#139), so an address with
+/// any transport but `unix:` (`tcp:`, `nonce-tcp:`, ...) is refused.
+pub fn session_bus(address: Option<&OsStr>, runtime_dir: Option<&OsStr>) -> Result<String, String> {
     if let Some(address) = address.filter(|a| !a.is_empty()) {
-        return Some(address.to_string_lossy().into_owned());
+        let address = address.to_string_lossy().into_owned();
+        let local = address
+            .split(';')
+            .filter(|entry| !entry.is_empty())
+            .all(|entry| entry.starts_with("unix:"));
+        return if local {
+            Ok(address)
+        } else {
+            Err(format!(
+                "DBUS_SESSION_BUS_ADDRESS={address} isn't a unix: socket, and the \
+                 daemon doesn't use the network"
+            ))
+        };
     }
-    let dir = runtime_dir.filter(|d| !d.is_empty())?;
+    let Some(dir) = runtime_dir.filter(|d| !d.is_empty()) else {
+        return Err(
+            "there is no session bus: neither DBUS_SESSION_BUS_ADDRESS nor \
+                    XDG_RUNTIME_DIR is set"
+                .to_owned(),
+        );
+    };
     let mut path = dir.as_bytes().to_vec();
     path.extend_from_slice(b"/bus");
-    Some(format!("unix:path={}", escape(&path)))
+    Ok(format!("unix:path={}", escape(&path)))
 }
 
 /// A D-Bus address value: bytes other than `[-0-9A-Za-z_/.\*]` as `%xx`.
@@ -57,9 +77,9 @@ fn escape(value: &[u8]) -> String {
         .collect()
 }
 
-/// The notification service on the bus at `bus`; with no bus, every
+/// The notification service on the bus at `bus`; with no bus to use, every
 /// notification fails.
-pub fn notifications(bus: Option<String>) -> Arc<dyn Notifications> {
+pub fn notifications(bus: Result<String, String>) -> Arc<dyn Notifications> {
     let (requests, rx) = mpsc::unbounded_channel();
     let (heard_tx, heard) = mpsc::unbounded_channel();
     tokio::spawn(serve(bus, rx, heard_tx));
@@ -111,17 +131,13 @@ impl Notifications for DBusNotifications {
 }
 
 async fn serve(
-    bus: Option<String>,
+    bus: Result<String, String>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     heard: mpsc::UnboundedSender<Heard>,
 ) {
-    let connected = match &bus {
-        None => Err(
-            "there is no session bus: neither DBUS_SESSION_BUS_ADDRESS nor \
-                     XDG_RUNTIME_DIR is set"
-                .to_owned(),
-        ),
-        Some(address) => connect(address).await,
+    let connected = match bus {
+        Err(why) => Err(why),
+        Ok(address) => connect(&address).await,
     };
     let (connection, mut stream, service) = match connected {
         Ok(connected) => connected,
