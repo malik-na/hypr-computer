@@ -51,9 +51,6 @@ const FIRST_WINDOW_TIME: Duration = Duration::from_secs(30);
 /// How long a browser on a saved profile may take to close at teardown,
 /// writing its cookies, before it is killed.
 const CLOSE_TIME: Duration = Duration::from_secs(5);
-/// How long it may take to answer that it closes: one that doesn't is hung,
-/// and is killed at once.
-const CLOSE_ANSWER_TIME: Duration = Duration::from_millis(500);
 /// How long a loaded page may take to paint two frames.
 const PAINT_TIME: Duration = Duration::from_secs(2);
 /// The page the browser starts on. Not `about:blank`: on that, Chromium puts
@@ -286,8 +283,7 @@ impl ScreenChild {
     }
 
     /// Closes the browser if it runs on a saved profile, as a user closes
-    /// it, so that it writes its cookies; waits a while for it to exit, but
-    /// not for one that doesn't answer.
+    /// it, so that it writes its cookies; waits a while for it to exit.
     pub(crate) async fn close_saved_browser(&self) {
         let Ok(running) = timeout(CLOSE_TIME, self.browser.lock()).await else {
             return;
@@ -297,10 +293,11 @@ impl ScreenChild {
         };
         let deadline = Instant::now() + CLOSE_TIME;
         // It may exit before it answers.
-        let closing = browser.devtools.call("Browser.close", json!({}), None);
-        if timeout(CLOSE_ANSWER_TIME, closing).await.is_err() {
-            return;
-        }
+        let _ = timeout_at(
+            deadline,
+            browser.devtools.call("Browser.close", json!({}), None),
+        )
+        .await;
         while !browser.devtools.closed() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
