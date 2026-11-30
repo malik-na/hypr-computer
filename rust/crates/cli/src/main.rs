@@ -10,6 +10,7 @@ mod allow;
 mod check;
 mod profile;
 mod register;
+mod update;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -25,6 +26,8 @@ const ANSWER_TIME: Duration = Duration::from_secs(30);
 
 const COMMANDS: &str = "usage: hypr-computer <command>
 
+  update [ARGS]    install the latest release; if it fails its self-check, the
+                   version you have now is put back (ARGS: install.sh's, e.g. --ref=v1.0.1)
   check            check that this install works (it clicks nothing, types nothing)
   version          print this version
 
@@ -67,6 +70,7 @@ fn main() -> ExitCode {
             println!("{}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        [word, rest @ ..] if word == "update" => return update::run(rest),
         [word, rest @ ..] if word == "register" => {
             return register::run(rest).unwrap_or_else(|| {
                 eprintln!("{usage}");

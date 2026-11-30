@@ -6,6 +6,10 @@
 //! and the entry's own settings (`env`, `timeout`). A file already right is
 //! not written. One that can't be read safely (JSON with comments) is left
 //! alone, with the manual snippet's place named.
+//!
+//! With `--registered`, only a client that already has a `hypr-computer`
+//! server is changed: an update points v0.8's registrations, and any stale
+//! one, at the shim without registering clients the user didn't choose.
 
 use std::fs;
 use std::io::Write;
@@ -19,9 +23,10 @@ const NAME: &str = "hypr-computer";
 const MANUAL: &str = "add the snippet from docs/clients.md \
                       (https://github.com/malik-na/hypr-computer/blob/main/docs/clients.md) by hand";
 
-pub const USAGE: &str =
-    "  register CLIENT...  start this install's shim as the hypr-computer server of
-                   these clients: codex, opencode, gemini, cursor";
+pub const USAGE: &str = "  register [--registered] CLIENT...
+                   start this install's shim as the hypr-computer server of these
+                   clients: codex, opencode, gemini, cursor (with --registered,
+                   only of those that have one)";
 
 /// The clients whose files this edits.
 #[derive(Clone, Copy)]
@@ -33,6 +38,10 @@ enum Client {
 }
 
 pub fn run(args: &[String]) -> Option<ExitCode> {
+    let (only_registered, args) = match args {
+        [flag, rest @ ..] if flag == "--registered" => (true, rest),
+        _ => (false, args),
+    };
     let clients = args
         .iter()
         .map(|a| match a.as_str() {
@@ -53,8 +62,9 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     };
     let mut failed = false;
     for client in clients {
-        match register(client, &shim) {
-            Ok(said) => println!("{said}"),
+        match register(client, &shim, only_registered) {
+            Ok(Some(said)) => println!("{said}"),
+            Ok(None) => {}
             Err(why) => {
                 eprintln!("{why}");
                 failed = true;
@@ -97,31 +107,66 @@ fn env_dir(var: &str, default: &str) -> Option<PathBuf> {
         .or_else(|| Some(home()?.join(default)))
 }
 
-fn register(client: Client, shim: &str) -> Result<String, String> {
+/// Registers the shim with `client`; `None` when `only_registered` and it
+/// has no `hypr-computer` server.
+fn register(client: Client, shim: &str, only_registered: bool) -> Result<Option<String>, String> {
     let nowhere = || "HOME isn't set to an absolute path".to_owned();
+    let file = match client {
+        Client::Codex => env_dir("CODEX_HOME", ".codex")
+            .ok_or_else(nowhere)?
+            .join("config.toml"),
+        Client::Opencode => env_dir("XDG_CONFIG_HOME", ".config")
+            .ok_or_else(nowhere)?
+            .join("opencode/opencode.json"),
+        Client::Gemini => home().ok_or_else(nowhere)?.join(".gemini/settings.json"),
+        Client::Cursor => home().ok_or_else(nowhere)?.join(".cursor/mcp.json"),
+    };
+    if only_registered && !has_server(client, &read(&file)?) {
+        return Ok(None);
+    }
+    edit(client, &file, shim).map(Some)
+}
+
+/// Whether the config `text` of `client` may have a `hypr-computer` server:
+/// it has one, or it can't be read to tell (then editing it says why).
+fn has_server(client: Client, text: &str) -> bool {
+    if !text.contains(NAME) {
+        return false;
+    }
+    let paths: &[&[&str]] = match client {
+        Client::Codex => {
+            return text.parse::<toml::Table>().map_or(true, |doc| {
+                doc.get("mcp_servers").and_then(|s| s.get(NAME)).is_some()
+            });
+        }
+        Client::Opencode => &[&["mcp", NAME], &["mcp", "servers", NAME]],
+        Client::Gemini | Client::Cursor => &[&["mcpServers", NAME]],
+    };
+    serde_json::from_str::<Value>(text).map_or(true, |doc| {
+        paths
+            .iter()
+            .any(|path| path.iter().try_fold(&doc, |v, key| v.get(key)).is_some())
+    })
+}
+
+fn edit(client: Client, file: &Path, shim: &str) -> Result<String, String> {
     match client {
         Client::Codex => {
-            let file = env_dir("CODEX_HOME", ".codex")
-                .ok_or_else(nowhere)?
-                .join("config.toml");
-            let text = read(&file)?;
+            let text = read(file)?;
             save(
-                &file,
+                file,
                 codex(&text, shim).map_err(|why| format!("{}: {why}; {MANUAL}", file.display()))?,
             )
         }
         Client::Opencode => {
-            let dir = env_dir("XDG_CONFIG_HOME", ".config")
-                .ok_or_else(nowhere)?
-                .join("opencode");
-            let file = dir.join("opencode.json");
+            let dir = file.parent().unwrap_or(Path::new("/"));
             if dir.join("opencode.jsonc").exists() && !file.exists() {
                 return Err(format!(
                     "{} may hold comments, so it was left alone; {MANUAL}",
                     dir.join("opencode.jsonc").display()
                 ));
             }
-            json_file(&file, |doc| {
+            json_file(file, |doc| {
                 doc.entry("$schema")
                     .or_insert_with(|| json!("https://opencode.ai/config.json"));
                 let mcp = object(doc.entry("mcp").or_insert_with(|| json!({})))?;
@@ -141,14 +186,8 @@ fn register(client: Client, shim: &str) -> Result<String, String> {
                 Ok(())
             })
         }
-        Client::Gemini => {
-            let file = home().ok_or_else(nowhere)?.join(".gemini/settings.json");
-            json_file(&file, |doc| server(doc, shim, None))
-        }
-        Client::Cursor => {
-            let file = home().ok_or_else(nowhere)?.join(".cursor/mcp.json");
-            json_file(&file, |doc| server(doc, shim, Some("stdio")))
-        }
+        Client::Gemini => json_file(file, |doc| server(doc, shim, None)),
+        Client::Cursor => json_file(file, |doc| server(doc, shim, Some("stdio"))),
     }
 }
 
