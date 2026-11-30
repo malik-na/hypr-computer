@@ -147,8 +147,9 @@ print(json.dumps([w for w in windows if w["pid"] <= 1 or alive(w["pid"])]))
 
 def test_teardown_closes_only_new_windows_and_never_signals_a_group_or_itself(tmp_path, monkeypatch):
     # Hyprland can list a window with pid 0; `kill 0` would signal teardown's own process group.
-    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    new = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    # Apps the agent starts run in process groups of their own, as Hyprland starts them.
+    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    new = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     try:
         ws = lambda name: {"name": name, "type": "special" if name.startswith("special:") else "normal"}  # noqa: E731
         windows = [{"pid": old.pid, "workspace": ws("9")}, {"pid": 0, "workspace": ws("9")},
