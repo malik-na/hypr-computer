@@ -55,7 +55,7 @@ pub fn attaches_dmabuf(surface: &WlSurface) -> bool {
                 Some(BufferAssignment::NewBuffer(buffer)) if get_dmabuf(buffer).is_ok()
             );
         },
-        |_, _, _| !found,
+        |_, _, _| true,
     );
     found
 }
