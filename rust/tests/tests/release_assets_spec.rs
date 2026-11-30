@@ -285,15 +285,33 @@ impl Release {
             "[workspace.package]\nversion = \"0.8.0\"",
             1,
         );
-        assert_eq!(cargo_version(&text), "0.8.0", "couldn't set the version in Cargo.toml");
+        assert_eq!(
+            cargo_version(&text),
+            "0.8.0",
+            "couldn't set the version in Cargo.toml"
+        );
         fs::write(&cargo, text).unwrap();
         let lock = work.join("rust/Cargo.lock");
         let lock_before = with_member_versions(&fs::read_to_string(&lock).unwrap(), "0.8.0");
         fs::write(&lock, &lock_before).unwrap();
         git(&work, &["add", "-A"]);
-        git(&work, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+        git(
+            &work,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        );
         let origin = dir.path().join("origin.git");
-        git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         git(&work, &["push", "-q", "-u", "origin", "main"]);
         Release { dir, lock_before }
     }
@@ -376,19 +394,31 @@ fn a_release_attaches_both_architectures_binaries_and_the_installer() {
 
     let out = release.run(&gh);
     assert!(out.status.success(), "the release failed\n{}", said(&out));
-    assert!(release.origin_tags().lines().any(|t| t == "v1.0.0"), "{}", said(&out));
+    assert!(
+        release.origin_tags().lines().any(|t| t == "v1.0.0"),
+        "{}",
+        said(&out)
+    );
     assert!(
         gh.calls()
             .iter()
-            .any(|c| c.starts_with("release create v1.0.0") || c.starts_with("release upload v1.0.0")),
+            .any(|c| c.starts_with("release create v1.0.0")
+                || c.starts_with("release upload v1.0.0")),
         "{:?}",
         gh.calls()
     );
 
     let installer = release.show("v1.0.0:install.sh");
     for (arch, _) in ARCHES {
-        let asset = gh.uploaded().join(format!("hypr-computer-linux-{arch}.tar.gz"));
-        assert!(asset.is_file(), "no {} was attached\n{}", asset.display(), said(&out));
+        let asset = gh
+            .uploaded()
+            .join(format!("hypr-computer-linux-{arch}.tar.gz"));
+        assert!(
+            asset.is_file(),
+            "no {} was attached\n{}",
+            asset.display(),
+            said(&out)
+        );
         let entries = unpack(&asset);
         let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
         let mut want: Vec<&str> = BINARIES.iter().copied().chain(["install.sh"]).collect();
@@ -422,8 +452,14 @@ fn a_release_bumps_every_version_together_and_nothing_else_in_the_lock() {
     let out = release.run(&gh);
     assert!(out.status.success(), "the release failed\n{}", said(&out));
 
-    assert_eq!(plugin_version(&release.show("v1.0.0:.claude-plugin/plugin.json")), "1.0.0");
-    assert_eq!(cargo_version(&release.show("v1.0.0:rust/Cargo.toml")), "1.0.0");
+    assert_eq!(
+        plugin_version(&release.show("v1.0.0:.claude-plugin/plugin.json")),
+        "1.0.0"
+    );
+    assert_eq!(
+        cargo_version(&release.show("v1.0.0:rust/Cargo.toml")),
+        "1.0.0"
+    );
     let lock = release.show("v1.0.0:rust/Cargo.lock");
     for (name, version) in member_versions(&lock) {
         assert_eq!(version, "1.0.0", "Cargo.lock's {name}");
@@ -446,7 +482,11 @@ fn without_good_binaries_nothing_is_tagged_or_released() {
 
         let out = release.run(&gh);
 
-        assert!(!out.status.success(), "the release must fail\n{}", said(&out));
+        assert!(
+            !out.status.success(),
+            "the release must fail\n{}",
+            said(&out)
+        );
         assert!(
             !release.origin_tags().lines().any(|t| t.starts_with('v')),
             "a tag was pushed without good binaries\n{}",
@@ -470,7 +510,8 @@ fn without_good_binaries_nothing_is_tagged_or_released() {
 
 #[test]
 fn the_repo_keeps_its_versions_in_step() {
-    let plugin = plugin_version(&fs::read_to_string(source().join(".claude-plugin/plugin.json")).unwrap());
+    let plugin =
+        plugin_version(&fs::read_to_string(source().join(".claude-plugin/plugin.json")).unwrap());
     let cargo = cargo_version(&fs::read_to_string(source().join("rust/Cargo.toml")).unwrap());
     assert_eq!(
         cargo, plugin,
