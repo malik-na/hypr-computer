@@ -124,6 +124,30 @@ pub struct Env {
     dir: tempfile::TempDir,
 }
 
+impl Drop for Env {
+    /// Ends what a test left running in this env, as spec31's does: a fake
+    /// browser or app that `exec`s `sleep 600` outlives the daemon and its
+    /// screen, and would hold the test machine's slots for ten minutes. The
+    /// daemon is gone by now (everything that holds an `Env` drops it last),
+    /// so any process whose environment names this env's dir is a leftover.
+    fn drop(&mut self) {
+        let ours = self.dir.path().to_string_lossy().into_owned();
+        let Ok(procs) = fs::read_dir("/proc") else {
+            return;
+        };
+        for entry in procs.filter_map(Result::ok) {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().filter(|n| n.parse::<u32>().is_ok()) else {
+                continue;
+            };
+            let environ = fs::read(entry.path().join("environ")).unwrap_or_default();
+            if String::from_utf8_lossy(&environ).contains(&ours) {
+                let _ = Command::new("kill").args(["-KILL", pid]).status();
+            }
+        }
+    }
+}
+
 impl Env {
     pub fn new() -> Self {
         let dir = tempfile::Builder::new()
