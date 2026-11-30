@@ -331,8 +331,8 @@ fn ctrl_c_after_the_command_link_puts_back_the_users_own_file_and_the_rest() {
 /// A Ctrl-C while the cutover removes v0.8 — the self-check and the
 /// clients' re-pointing done, v0.8's moved-aside folder already gone —
 /// leaves one working version, never neither: v1.0 installed (binaries, the
-/// command, the socket, the clients on the shim) with only v0.8's saved
-/// profiles left of it, or v0.8 put back as it was. What the installer says
+/// command, the socket, the clients on the shim) with nothing of v0.8 left
+/// but its saved profiles, or v0.8 put back as it was. What the installer says
 /// is what is there: "restored" only when v0.8 is back.
 #[test]
 fn ctrl_c_while_the_cutover_removes_v08_leaves_one_working_version() {
@@ -376,7 +376,11 @@ fn ctrl_c_while_the_cutover_removes_v08_leaves_one_working_version() {
         .filter(|p| p.exists())
         .collect();
     let link = fs::read_link(lab.home().join(".local/bin/hypr-computer")).ok();
-    let v10 = left == ["profiles"]
+    // Nothing of v0.8 (its server, its command): files of the v1.0.0 tree it
+    // handed over may still be there when the removal was cut short.
+    let v08_left = ["server.py", "bin"].iter().any(|f| dir.join(f).exists());
+    let v10 = !v08_left
+        && left.iter().any(|f| f == "profiles")
         && leftovers.is_empty()
         && snapshot(&dir.join("profiles"), &[]) == profiles
         && lab.lib().join("hypr-computer").is_file()
