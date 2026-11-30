@@ -110,41 +110,14 @@ fn the_live_view_and_saved_screenshots_never_show_a_password_manager() {
     let logs: Vec<PathBuf> = (0..10)
         .map(|i| desk.env.path(&format!("vault-{i}.log")))
         .collect();
-    let starter = {
-        let (vault, innocent, logs) = (vault.clone(), innocent.clone(), logs.clone());
-        thread::spawn(move || {
-            let mut started = Vec::new();
-            for (i, log) in logs.iter().enumerate() {
-                // Every other one is known by its app id, not its program.
-                let (program, extra): (&Path, &[&str]) = if i % 2 == 0 {
-                    (&vault, &[])
-                } else {
-                    (&innocent, &["--app-id", "org.keepassxc.KeePassXC"])
-                };
-                let child = std::process::Command::new(program)
-                    .env_clear()
-                    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                    .env("WAYLAND_DISPLAY", &socket)
-                    .args(["--top", &hex(SECRET), "--bottom", &hex(SECRET), "--log"])
-                    .arg(log)
-                    .args(extra)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .unwrap();
-                started.push(child);
-                thread::sleep(Duration::from_millis(250));
-            }
-            started
-        })
-    };
-
+    // Each start is watched before the next: at least two captures of the
+    // view and a screenshot after it, however slow the machine (a fixed time
+    // window gave a slow one too few).
+    let mut started = Vec::new();
     let (mut views, mut shots) = (0, 0);
-    let end = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < end || !starter.is_finished() {
+    let look = |views: &mut usize, shots: &mut usize, agent: &mut support::Shim| {
         if let Ok(picture) = desk.host.capture(&view) {
-            views += 1;
+            *views += 1;
             let seen = secret_pixels(picture.width, picture.height, |x, y| picture.pixel(x, y));
             assert!(
                 seen < SEEN,
@@ -153,14 +126,46 @@ fn the_live_view_and_saved_screenshots_never_show_a_password_manager() {
                 desk.report(&daemon)
             );
         }
-        if views % 4 == 0 {
+        if *views % 4 == 0 {
             let shot: Image = agent.screenshot();
-            shots += 1;
+            *shots += 1;
             let seen = secret_pixels(shot.width, shot.height, |x, y| shot.pixel(x, y));
             assert!(seen < SEEN, "screenshot {shots} showed a password manager");
         }
+    };
+    for (i, log) in logs.iter().enumerate() {
+        // Every other one is known by its app id, not its program.
+        let (program, extra): (&Path, &[&str]) = if i % 2 == 0 {
+            (&vault, &[])
+        } else {
+            (&innocent, &["--app-id", "org.keepassxc.KeePassXC"])
+        };
+        let child = std::process::Command::new(program)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("WAYLAND_DISPLAY", &socket)
+            .args(["--top", &hex(SECRET), "--bottom", &hex(SECRET), "--log"])
+            .arg(log)
+            .args(extra)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        started.push(child);
+        let (since, from) = (Instant::now(), views);
+        let end = since + support::TIMEOUT;
+        while (views < from + 2 || since.elapsed() < Duration::from_millis(250))
+            && Instant::now() < end
+        {
+            look(&mut views, &mut shots, &mut agent);
+        }
+        let shot: Image = agent.screenshot();
+        shots += 1;
+        let seen = secret_pixels(shot.width, shot.height, |x, y| shot.pixel(x, y));
+        assert!(seen < SEEN, "screenshot {shots} showed a password manager");
     }
-    let children = Reaped(starter.join().unwrap());
+    let children = Reaped(started);
     assert!(views >= 20, "only {views} captures of the view were made");
     agent.screenshot();
     shots += 1;
