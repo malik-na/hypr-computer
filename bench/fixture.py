@@ -5,6 +5,10 @@
                                      is added to DIR/out/records.jsonl. Writes DIR/fixture.ready once listening.
     fixture.py check DIR WANT        exit 0 iff WANT is met (see met)
     fixture.py solve DIR PORT WANT   do what a correct agent leaves behind: post WANT's records, write its file
+    fixture.py windows               print the pid of every open window (hyprctl), one a line
+    fixture.py close-windows BEFORE WORKSPACE...
+                                     end the windows on those workspaces whose pid isn't in the file BEFORE
+                                     (from `windows`); exit 1 if any is still open after 5 s
 
 WANT is JSON: {"records": [...]}, each one a record some page must have posted (every key and value in it),
 and/or {"file": [path under DIR, text]}, a file whose text, stripped, must be exactly that.
@@ -12,8 +16,12 @@ and/or {"file": [path under DIR, text]}, a file whose text, stripped, must be ex
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -82,6 +90,38 @@ def solve(run_dir: Path, port: int, want: dict) -> None:
         (run_dir / path).write_text(text + "\n")
 
 
+def windows() -> list[dict]:
+    return json.loads(subprocess.run(["hyprctl", "-j", "clients"], capture_output=True, text=True, check=True).stdout)
+
+
+def ours(pid: int) -> bool:
+    """Whether `pid` is this process's group (teardown's), or can't be told apart from it."""
+    try:
+        return os.getpgid(pid) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def close_windows(before: set[str], workspaces: set[str]) -> bool:
+    """Ends the windows opened since `before` on `workspaces`. A pid of 0 or 1, or one in teardown's own
+    process group, is never signalled: kill(0) would signal that group, and kill(1) init."""
+    def opened() -> set[int]:
+        return {w["pid"] for w in windows() if w["workspace"].get("name") in workspaces
+                and str(w["pid"]) not in before and w["pid"] > 1 and not ours(w["pid"])}
+    for pid in opened():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    for _ in range(50):
+        if not opened():
+            return True
+        time.sleep(0.1)
+    left = opened()
+    print(f"windows the agent opened are still open: pids {sorted(left)}", file=sys.stderr)
+    return not left
+
+
 def main(argv: list[str]) -> int:
     command, args = (argv[0], argv[1:]) if argv else ("", [])
     if command == "serve" and len(args) == 2:
@@ -90,6 +130,10 @@ def main(argv: list[str]) -> int:
         return 0 if met(Path(args[0]), json.loads(args[1])) else 1
     elif command == "solve" and len(args) == 3:
         solve(Path(args[0]), int(args[1]), json.loads(args[2]))
+    elif command == "windows" and not args:
+        print("\n".join(str(w["pid"]) for w in windows()))
+    elif command == "close-windows" and len(args) >= 2:
+        return 0 if close_windows(set(Path(args[0]).read_text().split()), set(args[1:])) else 1
     else:
         print(__doc__, file=sys.stderr)
         return 2
