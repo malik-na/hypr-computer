@@ -40,9 +40,10 @@ fn open_url_with_screenshot_true_returns_the_loaded_page() {
     assert!(!plain.is_error(), "{}", plain.raw);
     assert_eq!(images(&plain.raw), 0, "no image by default: {}", plain.raw);
 
-    let reply = a
-        .shim
-        .call("open_url", json!({"url": a.web.url("/p"), "screenshot": true}));
+    let reply = a.shim.call(
+        "open_url",
+        json!({"url": a.web.url("/p"), "screenshot": true}),
+    );
     assert!(!reply.is_error(), "{}", reply.raw);
     assert_eq!(images(&reply.raw), 1, "{}", reply.raw);
     let shot = spec26::Image::from_result(&reply.raw["result"]);

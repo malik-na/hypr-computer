@@ -328,7 +328,11 @@ fn the_screenshot_is_logged_as_a_screenshot_call_after_the_action() {
     let mut a = world.agent("alpha");
     a.probe.wait_keyboard_focus();
     let start = world.after_setup(1);
-    let raw = call(&mut a, "click", json!({"x": 40, "y": 50, "screenshot": true}));
+    let raw = call(
+        &mut a,
+        "click",
+        json!({"x": 40, "y": 50, "screenshot": true}),
+    );
     assert!(!is_error(&raw), "{raw}");
     let plain = call(&mut a, "click", json!({"x": 40, "y": 50}));
     assert!(!is_error(&plain), "{plain}");
