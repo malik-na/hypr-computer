@@ -10,6 +10,9 @@
 //! With `--registered`, only a client that already has a `hypr-computer`
 //! server is changed: an update points v0.8's registrations, and any stale
 //! one, at the shim without registering clients the user didn't choose.
+//!
+//! With `--remove`, each client's `hypr-computer` server is taken out and
+//! nothing else changes: the uninstall runs it.
 
 use std::fs;
 use std::io::Write;
@@ -23,10 +26,10 @@ const NAME: &str = "hypr-computer";
 const MANUAL: &str = "add the snippet from docs/clients.md \
                       (https://github.com/malik-na/hypr-computer/blob/main/docs/clients.md) by hand";
 
-pub const USAGE: &str = "  register [--registered] CLIENT...
+pub const USAGE: &str = "  register [--registered|--remove] CLIENT...
                    start this install's shim as the hypr-computer server of these
                    clients: codex, opencode, gemini, cursor (with --registered,
-                   only of those that have one)";
+                   only of those that have one; with --remove, take it out)";
 
 /// The clients whose files this edits.
 #[derive(Clone, Copy)]
@@ -37,10 +40,20 @@ enum Client {
     Cursor,
 }
 
+/// What `register` does to each client's `hypr-computer` server.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Register,
+    /// Only a server that is there already.
+    Repoint,
+    Remove,
+}
+
 pub fn run(args: &[String]) -> Option<ExitCode> {
-    let (only_registered, args) = match args {
-        [flag, rest @ ..] if flag == "--registered" => (true, rest),
-        _ => (false, args),
+    let (mode, args) = match args {
+        [flag, rest @ ..] if flag == "--registered" => (Mode::Repoint, rest),
+        [flag, rest @ ..] if flag == "--remove" => (Mode::Remove, rest),
+        _ => (Mode::Register, args),
     };
     let clients = args
         .iter()
@@ -62,7 +75,11 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     };
     let mut failed = false;
     for client in clients {
-        match register(client, &shim, only_registered) {
+        let done = match mode {
+            Mode::Remove => unregister(client),
+            _ => register(client, &shim, mode == Mode::Repoint),
+        };
+        match done {
             Ok(Some(said)) => println!("{said}"),
             Ok(None) => {}
             Err(why) => {
@@ -107,11 +124,10 @@ fn env_dir(var: &str, default: &str) -> Option<PathBuf> {
         .or_else(|| Some(home()?.join(default)))
 }
 
-/// Registers the shim with `client`; `None` when `only_registered` and it
-/// has no `hypr-computer` server.
-fn register(client: Client, shim: &str, only_registered: bool) -> Result<Option<String>, String> {
+/// The config file of `client`.
+fn config_file(client: Client) -> Result<PathBuf, String> {
     let nowhere = || "HOME isn't set to an absolute path".to_owned();
-    let file = match client {
+    Ok(match client {
         Client::Codex => env_dir("CODEX_HOME", ".codex")
             .ok_or_else(nowhere)?
             .join("config.toml"),
@@ -120,11 +136,64 @@ fn register(client: Client, shim: &str, only_registered: bool) -> Result<Option<
             .join("opencode/opencode.json"),
         Client::Gemini => home().ok_or_else(nowhere)?.join(".gemini/settings.json"),
         Client::Cursor => home().ok_or_else(nowhere)?.join(".cursor/mcp.json"),
-    };
+    })
+}
+
+/// Registers the shim with `client`; `None` when `only_registered` and it
+/// has no `hypr-computer` server.
+fn register(client: Client, shim: &str, only_registered: bool) -> Result<Option<String>, String> {
+    let file = config_file(client)?;
     if only_registered && !has_server(client, &read(&file)?) {
         return Ok(None);
     }
     edit(client, &file, shim).map(Some)
+}
+
+/// Takes `client`'s `hypr-computer` server out of its file; `None` when it
+/// has none. Every other server and key stays.
+fn unregister(client: Client) -> Result<Option<String>, String> {
+    let file = config_file(client)?;
+    let text = read(&file)?;
+    if !has_server(client, &text) {
+        return Ok(None);
+    }
+    let removed = format!("removed {NAME}");
+    let out = match client {
+        Client::Codex => save(
+            &file,
+            Some(
+                codex_without(&text)
+                    .map_err(|why| format!("{}: {why}, so it was left alone", file.display()))?,
+            ),
+            &removed,
+        ),
+        Client::Opencode => json_file(
+            &file,
+            |doc| {
+                if let Some(mcp) = doc.get_mut("mcp").and_then(Value::as_object_mut) {
+                    mcp.remove(NAME);
+                    if let Some(servers) = mcp.get_mut("servers").and_then(Value::as_object_mut) {
+                        servers.remove(NAME);
+                    }
+                }
+                Ok(())
+            },
+            &removed,
+        ),
+        Client::Gemini | Client::Cursor => json_file(
+            &file,
+            |doc| {
+                if let Some(servers) = doc.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                    servers.remove(NAME);
+                }
+                Ok(())
+            },
+            &removed,
+        ),
+    };
+    // A file it can't read safely is named and left alone; no snippet to add.
+    out.map(Some)
+        .map_err(|why| why.replace(&format!("; {MANUAL}"), ""))
 }
 
 /// Whether the config `text` of `client` may have a `hypr-computer` server:
@@ -156,6 +225,7 @@ fn edit(client: Client, file: &Path, shim: &str) -> Result<String, String> {
             save(
                 file,
                 codex(&text, shim).map_err(|why| format!("{}: {why}; {MANUAL}", file.display()))?,
+                &format!("registered {NAME}"),
             )
         }
         Client::Opencode => {
@@ -166,7 +236,9 @@ fn edit(client: Client, file: &Path, shim: &str) -> Result<String, String> {
                     dir.join("opencode.jsonc").display()
                 ));
             }
-            json_file(file, |doc| {
+            json_file(
+                file,
+                |doc| {
                 doc.entry("$schema")
                     .or_insert_with(|| json!("https://opencode.ai/config.json"));
                 let mcp = object(doc.entry("mcp").or_insert_with(|| json!({})))?;
@@ -184,10 +256,16 @@ fn edit(client: Client, file: &Path, shim: &str) -> Result<String, String> {
                 entry.insert("command".to_owned(), json!([shim]));
                 entry.remove("args");
                 Ok(())
-            })
+                },
+                &format!("registered {NAME}"),
+            )
         }
-        Client::Gemini => json_file(file, |doc| server(doc, shim, None)),
-        Client::Cursor => json_file(file, |doc| server(doc, shim, Some("stdio"))),
+        Client::Gemini => json_file(file, |doc| server(doc, shim, None), &format!("registered {NAME}")),
+        Client::Cursor => json_file(
+            file,
+            |doc| server(doc, shim, Some("stdio")),
+            &format!("registered {NAME}"),
+        ),
     }
 }
 
@@ -217,10 +295,11 @@ fn read(file: &Path) -> Result<String, String> {
     }
 }
 
-/// Edits a JSON config file with `edit`; `None` to write when nothing changed.
+/// Edits a JSON config file with `edit`, saying `done` when it wrote it.
 fn json_file(
     file: &Path,
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+    done: &str,
 ) -> Result<String, String> {
     let text = read(file)?;
     let mut doc = if text.trim().is_empty() {
@@ -246,12 +325,12 @@ fn json_file(
     edit(&mut doc)
         .map_err(|why| format!("{}: {why}, so it was left alone; {MANUAL}", file.display()))?;
     if doc == before {
-        return save(file, None);
+        return save(file, None, done);
     }
     let mut out =
         serde_json::to_string_pretty(&doc).map_err(|e| format!("can't write JSON: {e}"))?;
     out.push('\n');
-    save(file, Some(out))
+    save(file, Some(out), done)
 }
 
 /// Codex's `config.toml` with `[mcp_servers.hypr-computer]` starting `shim`,
@@ -315,6 +394,59 @@ fn codex(text: &str, shim: &str) -> Result<Option<String>, String> {
     Ok(Some(out))
 }
 
+/// Codex's `config.toml` without `[mcp_servers.hypr-computer]` (and its
+/// subtables), edited as text so the rest keeps its comments and layout.
+fn codex_without(text: &str) -> Result<String, String> {
+    let doc: toml::Table = text
+        .parse()
+        .map_err(|e| format!("isn't valid TOML ({e})"))?;
+    let ours = |line: &str| {
+        let line = line.trim();
+        [format!("mcp_servers.{NAME}"), format!("mcp_servers.\"{NAME}\"")]
+            .iter()
+            .any(|key| {
+                line == format!("[{key}]") || line.starts_with(&format!("[{key}."))
+            })
+    };
+    let mut lines = Vec::new();
+    let mut skipping = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with('[') {
+            skipping = ours(line);
+        }
+        if !skipping {
+            lines.push(line);
+        }
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    // The edit must leave valid TOML with only the entry gone.
+    let unmade = |mut doc: toml::Table| {
+        if let Some(servers) = doc
+            .get_mut("mcp_servers")
+            .and_then(toml::Value::as_table_mut)
+        {
+            servers.remove(NAME);
+            if servers.is_empty() {
+                doc.remove("mcp_servers");
+            }
+        }
+        doc
+    };
+    let after: toml::Table = out
+        .parse()
+        .map_err(|_| "its layout is one this can't edit".to_owned())?;
+    if unmade(after.clone()) != unmade(doc) || after.get("mcp_servers").and_then(|s| s.get(NAME)).is_some() {
+        return Err("its layout is one this can't edit".to_owned());
+    }
+    Ok(out)
+}
+
 /// Whether codex's `hypr-computer` starts `shim` with no arguments.
 fn points_at(doc: &toml::Table, shim: &str) -> bool {
     let entry = doc.get("mcp_servers").and_then(|s| s.get(NAME));
@@ -350,8 +482,8 @@ fn without_entry(doc: &toml::Table) -> toml::Table {
 }
 
 /// Writes `text` to `file` (a link's target), keeping its mode, through a temp
-/// file and a rename. Says what it did.
-fn save(file: &Path, text: Option<String>) -> Result<String, String> {
+/// file and a rename. Says `done` when it wrote it.
+fn save(file: &Path, text: Option<String>, done: &str) -> Result<String, String> {
     let Some(text) = text else {
         return Ok(format!("{}: already registered", file.display()));
     };
@@ -373,5 +505,5 @@ fn save(file: &Path, text: Option<String>) -> Result<String, String> {
         let _ = fs::remove_file(&tmp);
         return Err(failed(e));
     }
-    Ok(format!("{}: registered {NAME}", file.display()))
+    Ok(format!("{}: {done}", file.display()))
 }

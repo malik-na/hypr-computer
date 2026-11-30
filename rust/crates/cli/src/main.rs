@@ -9,8 +9,8 @@
 mod allow;
 mod check;
 mod profile;
+mod installer;
 mod register;
-mod update;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -29,6 +29,8 @@ const COMMANDS: &str = "usage: hypr-computer <command>
   update [ARGS]    install the latest release; if it fails its self-check, the
                    version you have now is put back (ARGS: install.sh's, e.g. --ref=v1.0.1)
   check            check that this install works (it clicks nothing, types nothing)
+  uninstall [ARGS] remove this install and every agent's registration of it; your
+                   saved browser profiles, settings and logs stay (ARGS: --yes, --dry-run)
   version          print this version
 
   watch            show the agents' screens (workspace 10)
@@ -70,7 +72,10 @@ fn main() -> ExitCode {
             println!("{}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        [word, rest @ ..] if word == "update" => return update::run(rest),
+        [word, rest @ ..] if word == "update" => return installer::run(installer::Job::Update, rest),
+        [word, rest @ ..] if word == "uninstall" => {
+            return installer::run(installer::Job::Uninstall, rest);
+        }
         [word, rest @ ..] if word == "register" => {
             return register::run(rest).unwrap_or_else(|| {
                 eprintln!("{usage}");
