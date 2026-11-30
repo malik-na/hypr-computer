@@ -36,9 +36,13 @@ fn open_url_with_screenshot_true_returns_the_loaded_page() {
             green = spec26::css(GREEN),
         )),
     );
-    let plain = a.shim.call("open_url", json!({"url": a.web.url("/p")}));
+    // 178-4: no image only when it says `screenshot: false`.
+    let plain = a.shim.call(
+        "open_url",
+        json!({"url": a.web.url("/p"), "screenshot": false}),
+    );
     assert!(!plain.is_error(), "{}", plain.raw);
-    assert_eq!(images(&plain.raw), 0, "no image by default: {}", plain.raw);
+    assert_eq!(images(&plain.raw), 0, "no image when false: {}", plain.raw);
 
     let reply = a.shim.call(
         "open_url",
