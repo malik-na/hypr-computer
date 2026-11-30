@@ -247,6 +247,7 @@ uninstall() {
   if has_agent claude; then
     agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1 && info "claude: removed hypr-computer"
   fi
+  project_note
   if [ "${#files[@]}" -gt 0 ]; then
     if [ -x "$LIB/hypr-computer" ] && out=$("$LIB/hypr-computer" register --remove codex opencode gemini cursor 2>&1); then
       [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/    /'
@@ -579,8 +580,28 @@ read_claude() {
       Args:*) read -r -a CLAUDE_ARGS <<<"${line#Args:}" ;;
     esac
   done <<<"$out"
-  if [ -n "$CLAUDE_CMD" ]; then CLAUDE_HAD=1; else CLAUDE_HAD=2; fi
+  if [ "$CLAUDE_SCOPE" = project ]; then
+    # A project's .mcp.json is its team's: never changed. What it hides in
+    # the user scope can't be read, so only an add is tried there.
+    project_note
+    CLAUDE_HAD=0 CLAUDE_SCOPE=user CLAUDE_CMD="" CLAUDE_ARGS=()
+  elif [ -n "$CLAUDE_CMD" ]; then CLAUDE_HAD=1
+  else CLAUDE_HAD=2; fi
   return 0
+}
+
+# Says that the project's .mcp.json here, if it has a hypr-computer server,
+# is left as it is (claude's project scope is the team's, maybe in git).
+project_note() {
+  local dir=$PWD
+  while :; do
+    if [ -f "$dir/.mcp.json" ] && grep -q '"hypr-computer"[[:space:]]*:' "$dir/.mcp.json"; then
+      warn "$dir/.mcp.json (claude's project scope) has its own hypr-computer server; it was left as it is. Change it there by hand if it should use this install."
+      return 0
+    fi
+    [ "$dir" = / ] && return 0
+    dir=$(dirname "$dir")
+  done
 }
 
 # claude's CLI changes a server only by removing and adding it again. If the
