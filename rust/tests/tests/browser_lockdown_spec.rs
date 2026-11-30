@@ -4,7 +4,8 @@
 //! the agent ends. Written from the spec alone.
 //!
 //! The tests pass with a SKIPPED note where no Chromium-family browser is
-//! installed (or `HC26_BROWSER=none`); every test first checks that the agent
+//! installed (or `HC_BROWSER=none`); on CI (`CI=true`) they fail instead,
+//! unless `HC_BROWSER=none` is set; every test first checks that the agent
 //! has `open_url`.
 #![forbid(unsafe_code)]
 
@@ -81,7 +82,7 @@ fn no_extension_opens_a_page_in_the_agents_browser() {
         return;
     }
     if !extension_opens_its_page(&env, &web, &ext) {
-        eprintln!("SKIPPED: this browser doesn't load an extension from --load-extension");
+        spec26::skip("this browser doesn't load an extension from --load-extension");
         return;
     }
     let seen_before = web.requests_for("/from-extension").len();
