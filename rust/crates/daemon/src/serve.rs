@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use domain::EndReason;
-use ports::{Clock, Desktop, Notifications, Screens};
 use rmcp::ServiceExt;
 use rmcp::service::QuitReason;
 use tokio::net::UnixStream;
@@ -19,7 +18,7 @@ use crate::control;
 use crate::listen::Listening;
 use crate::log::ActionLog;
 use crate::mcp::SessionServer;
-use crate::owner::{NOTICES_GRACE, Owner};
+use crate::owner::{NOTICES_GRACE, Outside, Owner};
 
 /// How long sessions get to wind down once the daemon is told to stop.
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -28,12 +27,9 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// SIGINT.
 pub async fn run(
     listening: Listening,
-    clock: Arc<dyn Clock>,
-    screens: Arc<dyn Screens>,
+    outside: Outside,
     stop: CancellationToken,
-    desktop: Arc<dyn Desktop>,
     log: Arc<ActionLog>,
-    notifications: Arc<dyn Notifications>,
 ) -> Result<(), String> {
     let Listening {
         listener,
@@ -45,7 +41,7 @@ pub async fn run(
     let listener = into_tokio(listener)?;
     let control = into_tokio(control)?;
 
-    let (owner, owner_task) = Owner::spawn(clock, screens, desktop, notifications);
+    let (owner, owner_task) = Owner::spawn(outside);
     let registry = Arc::new(Registry::builtin());
     let sessions = TaskTracker::new();
     let commands = tokio::spawn(control::serve(control, owner.clone(), log.clone()));

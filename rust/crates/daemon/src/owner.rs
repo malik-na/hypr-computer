@@ -10,9 +10,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use adapters::profiles::ProfileStore;
 use domain::control::Reply;
 use domain::lifecycle::{Effect, Event, SessionState};
 use domain::notice::Notices;
+use domain::profiles::{ProfileName, Profiles};
 use domain::stop::{self, Stops};
 use domain::takeover::TakeOvers;
 use domain::{EndReason, SessionId, Sessions};
@@ -29,6 +31,7 @@ use crate::log::{ActionLog, SessionLog};
 
 mod notices;
 mod pass;
+mod profiles;
 mod stop_one;
 mod stops;
 mod take;
@@ -41,6 +44,12 @@ enum Msg {
     Introduce(SessionId, String),
     Disconnect(SessionId, EndReason),
     ToolCall(SessionId, oneshot::Sender<Admission>),
+    /// An `open_url` of the session, naming a saved profile or none.
+    Browse(
+        SessionId,
+        Option<ProfileName>,
+        oneshot::Sender<profiles::Browse>,
+    ),
     /// An event of a tool call in progress (`domain::stop`), and where its
     /// effects go.
     Input(
@@ -124,6 +133,16 @@ struct Live {
     taken_over: bool,
 }
 
+/// What the owner reaches outside the daemon.
+pub struct Outside {
+    pub clock: Arc<dyn Clock>,
+    pub screens: Arc<dyn Screens>,
+    pub desktop: Arc<dyn Desktop>,
+    pub notifications: Arc<dyn Notifications>,
+    /// The saved profiles; `None` without a home to keep them in.
+    pub profiles: Option<ProfileStore>,
+}
+
 /// A handle to the owner. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct Owner {
@@ -133,12 +152,14 @@ pub struct Owner {
 impl Owner {
     /// Starts the owner. It runs until [`Owner::stop`] and then until every
     /// session is gone.
-    pub fn spawn(
-        clock: Arc<dyn Clock>,
-        screens: Arc<dyn Screens>,
-        desktop: Arc<dyn Desktop>,
-        notifications: Arc<dyn Notifications>,
-    ) -> (Owner, JoinHandle<()>) {
+    pub fn spawn(outside: Outside) -> (Owner, JoinHandle<()>) {
+        let Outside {
+            clock,
+            screens,
+            desktop,
+            notifications,
+            profiles: store,
+        } = outside;
         let (tx, rx) = mpsc::unbounded_channel();
         let hearing = tokio::spawn(hear(notifications.clone(), tx.clone()));
         let state = State {
@@ -153,6 +174,8 @@ impl Owner {
             notices: Notices::new(),
             labels: notices::Labels::new(),
             notifications: notifications.clone(),
+            profiles: Profiles::new(),
+            store,
         };
         let owner = tokio::spawn(async move {
             run(rx, state).await;
@@ -316,6 +339,10 @@ struct State {
     notices: Notices<SessionId, u32>,
     labels: notices::Labels,
     notifications: Arc<dyn Notifications>,
+    /// Which session's browser runs on which saved profile.
+    profiles: Profiles<SessionId>,
+    /// The saved profiles on disk; `None` without a home to keep them in.
+    store: Option<ProfileStore>,
 }
 
 /// Passes on what the notification service does, in order.
@@ -340,6 +367,9 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, mut state: State) {
             }
             Msg::Disconnect(id, reason) => state.event(id, Event::Disconnect, Some(reason)),
             Msg::ToolCall(id, reply) => state.tool_call(id, reply),
+            Msg::Browse(id, profile, reply) => {
+                let _ = reply.send(state.browse(id, profile));
+            }
             Msg::Input(event, reply) => {
                 let _ = reply.send(state.input(event));
             }
@@ -391,6 +421,7 @@ impl State {
         info!("{id} started; {} open", self.sessions.open_count());
         self.stop_connect(id);
         self.takeover_connect(id);
+        self.profile_connect(id);
         let left = reply.send(id).is_err();
         self.act(id, effect);
         if left {
@@ -462,13 +493,15 @@ impl State {
             self.stop_disconnect(id);
             self.takeover_disconnect(id);
             self.notice_disconnect(id);
+            self.profile_torn_down(id);
             self.show_waiting();
             return;
         }
-        if stepped.effect == Some(Effect::Teardown)
-            && let Some(live) = self.sessions.data_mut(id)
-        {
-            live.ending = why;
+        if stepped.effect == Some(Effect::Teardown) {
+            self.profile_ending(id);
+            if let Some(live) = self.sessions.data_mut(id) {
+                live.ending = why;
+            }
         }
         self.act(id, stepped.effect);
     }

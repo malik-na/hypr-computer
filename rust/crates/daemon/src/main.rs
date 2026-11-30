@@ -16,10 +16,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use adapters::SystemClock;
+use adapters::profiles::ProfileStore;
 use config::Settings;
 use domain::paths;
 use listenfd::ListenFd;
 use log::ActionLog;
+use owner::Outside;
+use rustix::fs::Mode;
+use rustix::process::umask;
 use screen::ScreenProcesses;
 use tracing::{Level, info};
 use tracing_subscriber::filter::Targets;
@@ -29,6 +33,9 @@ fn main() -> ExitCode {
     // Read (and clear) systemd's LISTEN_* variables while this is still the
     // only thread: clearing the environment isn't safe once others run.
     let mut fds = ListenFd::from_env();
+    // Nothing the daemon or what it starts writes is open to others: the
+    // agents' browsers write the user's saved profiles, logins and all.
+    umask(Mode::from_raw_mode(0o077));
 
     if let Some(arg) = std::env::args().nth(1) {
         eprintln!("hypr-computer-daemon: unexpected argument {arg:?}; it takes none");
@@ -96,6 +103,10 @@ fn main() -> ExitCode {
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         runtime_dir.as_deref(),
     );
+    let profiles = paths::profiles_dir(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    );
     let screens = Arc::new(ScreenProcesses::new(
         program,
         listening.dir.clone(),
@@ -103,6 +114,7 @@ fn main() -> ExitCode {
         std::env::var_os("HYPR_COMPUTER_BROWSER")
             .filter(|b| !b.is_empty())
             .map(PathBuf::from),
+        profiles.clone(),
     ));
     let desktop = adapters::desktop(
         desktop.as_deref(),
@@ -114,15 +126,14 @@ fn main() -> ExitCode {
         runtime_dir.as_deref(),
     ));
 
-    match runtime.block_on(serve::run(
-        listening,
-        Arc::new(SystemClock),
+    let outside = Outside {
+        clock: Arc::new(SystemClock),
         screens,
-        stop,
         desktop,
-        log,
         notifications,
-    )) {
+        profiles: profiles.map(ProfileStore::new),
+    };
+    match runtime.block_on(serve::run(listening, outside, stop, log)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hypr-computer-daemon: {e}");

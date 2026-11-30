@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use domain::SessionId;
+use domain::profiles::ProfileName;
 
 /// A boxed future, so async methods can sit behind `dyn` traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -124,6 +125,9 @@ pub struct WebPage {
     pub url: String,
     /// In a private window, which has none of the session's cookies.
     pub private: bool,
+    /// The saved profile the browser starts on, if it isn't running yet;
+    /// `None`: a fresh one. The daemon fixes it per session.
+    pub profile: Option<ProfileName>,
 }
 
 /// A page the screen's browser opened, as it ended up.
@@ -148,11 +152,12 @@ pub trait Screen: Send + Sync {
     /// Starts an app on this screen and on no other, and waits a while for
     /// its window. The app ends with the screen, and so does all it starts.
     fn launch(&self, app: AppCommand) -> BoxFuture<'_, Result<Launched, ScreenError>>;
-    /// Opens `page` in this screen's browser, starting the browser with a
-    /// fresh profile the first time, and returns once the page has loaded
-    /// and is in front, so the next screenshot shows it. The browser ends
-    /// with the screen, and its profile is deleted. A screen without a
-    /// browser says so.
+    /// Opens `page` in this screen's browser, starting the browser the
+    /// first time, on `page.profile` or else a fresh profile, and returns
+    /// once the page has loaded and is in front, so the next screenshot
+    /// shows it. The browser ends with the screen; a fresh profile is
+    /// deleted with it, a saved one is kept. A screen without a browser
+    /// says so.
     fn open_page(&self, page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
         let _ = page;
         Box::pin(async { Err(ScreenError("this screen has no browser".to_owned())) })

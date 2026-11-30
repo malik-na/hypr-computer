@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use domain::SessionId;
+use domain::profiles::ProfileName;
 use domain::stop::{Effect, Event};
 use ports::{
     Action, AppCommand, BoxFuture, InputGate, Launched, OpenedPage, Png, Screen, ScreenError,
@@ -14,6 +15,7 @@ use ports::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::Msg;
+use super::profiles::Browse;
 use super::stops::STOPPED_DURING;
 use super::takeover::TOOK_OVER;
 
@@ -80,6 +82,17 @@ impl Pass {
         }
     }
 
+    /// The profile the session's browser runs on, the call naming
+    /// `profile` or none, as the owner decides; or why the page can't open.
+    async fn profile(&self, profile: Option<ProfileName>) -> Browse {
+        let (reply, answer) = oneshot::channel();
+        let stopping = || "hypr-computer's daemon is stopping.".to_owned();
+        self.tx
+            .send(Msg::Browse(self.id, profile, reply))
+            .map_err(|_| stopping())?;
+        answer.await.map_err(|_| stopping())?
+    }
+
     fn refused(&self) -> ScreenError {
         ScreenError("the call was stopped".to_owned())
     }
@@ -133,8 +146,9 @@ impl Screen for Pass {
 
     /// Opening a page changes the screen as an input does, so it is asked
     /// for as one.
-    fn open_page(&self, page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
+    fn open_page(&self, mut page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
         Box::pin(async move {
+            page.profile = self.profile(page.profile).await.map_err(ScreenError)?;
             if !self.ask(false).await {
                 self.abort().await;
                 return Err(self.refused());
