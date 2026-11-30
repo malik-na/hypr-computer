@@ -86,13 +86,11 @@ pub async fn run(
     owner.stop();
     drop(owner);
     // The owner tears the screens down, then replaces the notices.
-    if tokio::time::timeout(STOP_GRACE.saturating_add(NOTICES_GRACE), owner_task)
-        .await
-        .is_err()
-    {
+    let grace = STOP_GRACE.saturating_add(NOTICES_GRACE);
+    if tokio::time::timeout(grace, owner_task).await.is_err() {
         warn!(
-            "screens still being torn down after {}s; stopping anyway",
-            STOP_GRACE.as_secs()
+            "screens or notices still being torn down after {}s; stopping anyway",
+            grace.as_secs()
         );
     }
     info!("stopped");
