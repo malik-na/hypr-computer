@@ -1,9 +1,17 @@
 //! A fake Hyprland: its IPC socket, which records every request and answers
 //! `ok`, or whatever a test tells it to.
+//!
+//! Like a real Hyprland instance, it lives in `<dir>/hypr/<signature>/`, where
+//! `<dir>` holds the desktop's Wayland socket: `.socket.sock`, its IPC socket,
+//! and `hyprland.lock`, which holds its pid and then its Wayland socket's
+//! name, one per line. A Hyprland that restarts is a new instance, under a new
+//! signature ([`Hyprland::stop`], then [`Hyprland::start_as`]).
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,7 +30,20 @@ pub const PLACE_VIEWS: &str = "/eval hl.window_rule({name = \"hypr-computer-live
 /// What Hyprland is told to take the user to the views.
 pub const SHOW_VIEWS: &str = "/dispatch hl.dsp.focus({workspace = 10})";
 
+/// How a Hyprland instance ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// It exits: its instance dir goes with it.
+    Exit,
+    /// It crashes: its instance dir stays, with its socket file, on which
+    /// nothing listens, and its lock naming a pid that is gone.
+    Crash,
+}
+
 pub struct Hyprland {
+    /// Its instance dir, `<dir>/hypr/<signature>`.
+    instance: PathBuf,
+    stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<String>>>,
     /// What it answers, and whether it holds its answers back for now.
     answer: Arc<(Mutex<(String, bool)>, Condvar)>,
@@ -32,14 +53,30 @@ impl Hyprland {
     /// A Hyprland whose Wayland socket would be in `dir`: its IPC socket is
     /// next to it, as a real one's is.
     pub fn start(dir: &Path) -> Hyprland {
-        let ipc = dir.join("hypr").join(SIGNATURE);
+        Hyprland::start_as(dir, SIGNATURE, "wayland-0")
+    }
+
+    /// A Hyprland instance called `signature`, whose Wayland socket is
+    /// `dir/<wayland>`.
+    pub fn start_as(dir: &Path, signature: &str, wayland: &str) -> Hyprland {
+        let ipc = dir.join("hypr").join(signature);
         std::fs::create_dir_all(&ipc).unwrap();
+        std::fs::write(
+            ipc.join("hyprland.lock"),
+            format!("{}\n{wayland}\n", std::process::id()),
+        )
+        .unwrap();
         let listener = UnixListener::bind(ipc.join(".socket.sock")).unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let answer = Arc::new((Mutex::new(("ok".to_owned(), false)), Condvar::new()));
-        let (recorded, answering) = (requests.clone(), answer.clone());
+        let (recorded, answering, stopping) = (requests.clone(), answer.clone(), stopped.clone());
         thread::spawn(move || {
             for stream in listener.incoming() {
+                // Stopped: dropping the listener closes the socket.
+                if stopping.load(Ordering::SeqCst) {
+                    return;
+                }
                 let Ok(mut stream) = stream else { return };
                 let mut request = String::new();
                 if stream.read_to_string(&mut request).is_err() {
@@ -55,7 +92,43 @@ impl Hyprland {
                 let _ = stream.write_all(answer.0.as_bytes());
             }
         });
-        Hyprland { requests, answer }
+        Hyprland {
+            instance: ipc,
+            stopped,
+            requests,
+            answer,
+        }
+    }
+
+    /// Ends this instance, as Hyprland does when it exits or crashes. It
+    /// takes no more requests; what it got stays in [`Hyprland::requests`].
+    pub fn stop(&self, end: End) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let socket = self.instance.join(".socket.sock");
+        // Wakes the listener, which sees it is stopped and closes.
+        let _ = UnixStream::connect(&socket);
+        let end_by = Instant::now() + TIMEOUT;
+        while UnixStream::connect(&socket).is_ok() {
+            assert!(Instant::now() < end_by, "the fake Hyprland didn't stop");
+            thread::sleep(Duration::from_millis(5));
+        }
+        match end {
+            End::Exit => std::fs::remove_dir_all(&self.instance).unwrap(),
+            End::Crash => {
+                // A pid that is gone: a process that has exited and been reaped.
+                let mut gone = Command::new("true").spawn().unwrap();
+                gone.wait().unwrap();
+                let lock = self.instance.join("hyprland.lock");
+                let wayland = std::fs::read_to_string(&lock).unwrap();
+                let wayland = wayland.lines().nth(1).unwrap_or_default().to_owned();
+                std::fs::write(lock, format!("{}\n{wayland}\n", gone.id())).unwrap();
+            }
+        }
+    }
+
+    /// Its instance dir, `<dir>/hypr/<signature>`.
+    pub fn instance_dir(&self) -> &Path {
+        &self.instance
     }
 
     /// Makes it take requests without answering them, until [`Hyprland::release`].

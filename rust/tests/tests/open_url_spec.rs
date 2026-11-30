@@ -4,7 +4,8 @@
 //! from the spec alone.
 //!
 //! The tests that need a browser pass with a SKIPPED note where no
-//! Chromium-family browser is installed (or `HC26_BROWSER=none`); every test
+//! Chromium-family browser is installed (or `HC_BROWSER=none`); on CI
+//! (`CI=true`) they fail instead, unless `HC_BROWSER=none` is set; every test
 //! first checks that the agent has `open_url`.
 #![forbid(unsafe_code)]
 

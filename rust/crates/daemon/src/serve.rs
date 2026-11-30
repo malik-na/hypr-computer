@@ -26,6 +26,11 @@ use crate::owner::{NOTICES_GRACE, Owner};
 /// How long sessions get to wind down once the daemon is told to stop.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a stopping daemon lets each session send the answers it has
+/// ready before it drops the connection, so an agent that stopped reading
+/// can't hold the daemon up.
+const ANSWER_GRACE: Duration = Duration::from_millis(250);
+
 /// What the daemon is wired to: its clock, its adapters for the world, the
 /// action log, the user's limits and the socket of the browser's proxy.
 pub struct Wiring {
@@ -175,17 +180,31 @@ async fn session(
         return;
     };
     let server = SessionServer::new(Arc::new(ticket.gate(&log)), registry);
-    let reason = match server.serve_with_ct(stream, connection).await {
-        Ok(running) => match running.waiting().await {
-            Ok(QuitReason::Closed) => EndReason::Disconnected,
-            // Otherwise the session ended first and closed it: the reason is moot.
-            Ok(QuitReason::Cancelled) if stop.is_cancelled() => EndReason::DaemonStopping,
-            Ok(other) => EndReason::Failed(format!("{other:?}")),
+    let served = async {
+        match server.serve_with_ct(stream, connection).await {
+            Ok(running) => match running.waiting().await {
+                Ok(QuitReason::Closed) => EndReason::Disconnected,
+                // Otherwise the session ended first and closed it: the reason is moot.
+                Ok(QuitReason::Cancelled) if stop.is_cancelled() => EndReason::DaemonStopping,
+                Ok(other) => EndReason::Failed(format!("{other:?}")),
+                Err(e) => EndReason::Failed(e.to_string()),
+            },
+            Err(_) if stop.is_cancelled() => EndReason::DaemonStopping,
+            Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => {
+                EndReason::Disconnected
+            }
             Err(e) => EndReason::Failed(e.to_string()),
-        },
-        Err(_) if stop.is_cancelled() => EndReason::DaemonStopping,
-        Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => EndReason::Disconnected,
-        Err(e) => EndReason::Failed(e.to_string()),
+        }
+    };
+    let cut_off = async {
+        stop.cancelled().await;
+        tokio::time::sleep(ANSWER_GRACE).await;
+    };
+    // Stopping, a session still writing answers its agent doesn't read ends
+    // anyway, its connection with it.
+    let reason = tokio::select! {
+        reason = served => reason,
+        () = cut_off => EndReason::DaemonStopping,
     };
     ticket.end(reason);
 }

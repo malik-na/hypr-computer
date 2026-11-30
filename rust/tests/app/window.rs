@@ -6,7 +6,7 @@ use std::os::fd::AsFd;
 
 use wayland_client::globals::{GlobalList, GlobalListContents};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -53,6 +53,23 @@ impl Window {
         }
         self.surface.commit();
         self.xdg = Some((xdg, toplevel));
+    }
+
+    /// Gives the open window app id `id`.
+    pub fn set_app_id(&self, id: String) {
+        if let Some((_, toplevel)) = &self.xdg {
+            toplevel.set_app_id(id);
+        }
+    }
+
+    /// Gives the window an opaque region holding a -1x-1 rectangle, added and
+    /// then subtracted, as mpv does. It takes effect with the next commit.
+    pub fn bad_region(&self, qh: &QueueHandle<App>) {
+        let region = self.compositor.create_region(qh, ());
+        region.add(0, 0, -1, -1);
+        region.subtract(0, 0, -1, -1);
+        self.surface.set_opaque_region(Some(&region));
+        region.destroy();
     }
 
     pub fn configured(&self) -> bool {
@@ -185,6 +202,7 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for App {
 }
 
 delegate_noop!(App: wl_compositor::WlCompositor);
+delegate_noop!(App: wl_region::WlRegion);
 delegate_noop!(App: ignore wl_surface::WlSurface);
 delegate_noop!(App: ignore wl_shm::WlShm);
 delegate_noop!(App: wl_shm_pool::WlShmPool);
