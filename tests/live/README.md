@@ -70,3 +70,13 @@ Copy `summary` back the same way (`cat` it) before recording it.
 | `live_suite_notice.rs` | #29: the agent's notice names it, says where to watch it, has OK and Stop, and stays; Stop stops it until `resume`; when the agent ends its notice says it is done |
 | `live_suite_view.rs` | #27: the view opens labelled with the agent, on workspace 10, without moving the user's windows, workspace or focus, and closes when the agent ends |
 | `live_suite_agents.rs` | #24: an agent killed with `kill -9` leaves no app, screen or view behind, and the daemon serves the next; two agents at once each get a screen, and each app gets only its agent's typing |
+
+## The release gate
+
+A release needs a passing live run of the commit being released on every Hyprland version in [`required`](required) (major.minor, one per line: today 0.56 and 0.57, the two supported versions, one per laptop). Results are kept as GitHub commit statuses, named `live suite (Hyprland <version>)`, on the commit the run was at:
+
+1. Run the suite on each laptop at the commit (above), and copy each `summary` back to a machine where `gh` is logged in.
+2. `tests/live/record.sh <summary>` sets that commit's status for the run's Hyprland version: `success` only for a whole (`filtered=no`), clean (`clean=yes`), passing (`result=pass`) run, `failure` otherwise, with the counts, the Claude Code version and the architecture in its description. It reads the summary as data, never runs it.
+3. `tests/live/gate.sh <commit>` exits 0 only if the latest status of each required context is `success`; otherwise it exits 1 and names what is missing. `scripts/release.sh` runs it on the commit it is about to release (`main`, before the version bump) and refuses to go on, before it asks or changes anything, when it fails.
+
+A later commit needs its own runs: statuses belong to one commit. `rust/tests/tests/release_gate_spec.rs` checks all three with a stub `gh`, in `cargo test`.
