@@ -3,6 +3,8 @@
 //! that very process made the window. A window any other process made, a
 //! child of one of those included, is the app its own program is, by file
 //! name: an allowed app that starts another program doesn't make it allowed.
+//! So under an app limit, a launcher script that starts the real program as
+//! a child (without `exec`) gets its windows refused: the limit fails closed.
 
 use std::collections::HashMap;
 use std::fs;
