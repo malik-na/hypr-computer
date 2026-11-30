@@ -198,3 +198,9 @@ GENERIC_SYSTEM_PROMPT = (
     "You are operating a Linux desktop (Hyprland) through the tools of the connected MCP server only. "
     "Only interact with the windows on the current workspace. When the task is done, reply DONE."
 )
+
+# For the Rust daemon, whose agent has a screen of its own: no desktop, no workspace, no tool named.
+NEUTRAL_SYSTEM_PROMPT = (
+    "You are operating a computer through the tools of the connected MCP server only. "
+    "When the task is done, reply DONE."
+)
