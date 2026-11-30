@@ -14,7 +14,7 @@ hypr-computer gives agents like Claude Code, Codex, Cursor and Gemini CLI the ab
 curl -fsSL malik-na.github.io/hypr-computer | bash
 ```
 
-You need Hyprland 0.55 or newer. The installer shows its plan and asks before it changes anything. It sets everything up, including your agents, and uses `sudo` only to install missing packages.
+You need Linux on x86-64 or ARM64, and Hyprland 0.55 or newer to watch your agents live. The installer shows its plan and asks before it changes anything. It downloads prebuilt binaries, sets everything up, including your agents, and never uses `sudo`. If its self-check fails during an update, it puts the previous version back.
 
 Then restart your agent and ask it something like *"Open github.com in a private window"*. The agent works on [a screen of its own](docs/reference.md#the-agent-display), so you can keep using yours. To see what it's doing, press Super+0 or run `hypr-computer watch`.
 
@@ -45,7 +45,7 @@ Updates install tested releases only, and roll back on their own if something go
 | Problem | Fix |
 | --- | --- |
 | The agent has no hypr-computer tools | Restart the agent. Still missing? Run `hypr-computer check` |
-| You can't see what the agent is doing | Press Super+0 or run `hypr-computer watch`. Still nothing? Install `wl-mirror`: `sudo pacman -S wl-mirror` |
+| You can't see what the agent is doing | Press Super+0 or run `hypr-computer watch`. Still nothing? Run `hypr-computer check` |
 | The agent can't see the screen | Your agent or model can't read images. See [Connecting your agent](docs/clients.md#requirements) |
 | Actions say "Stopped by the user" | Run `hypr-computer resume` |
 | Clicks land in the wrong place | Set `HYPR_COMPUTER_MAX_EDGE=1024` in your agent's server settings |
