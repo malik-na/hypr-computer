@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -57,6 +58,19 @@ pub fn seed_clients(lab: &Lab) {
     lab.claude_add("other", &["other-mcp", "--x"]);
 }
 
+/// Makes the action log in `state` (`.../hypr-computer`) the user's only,
+/// as the daemon the install starts makes it (#34): 0700 dirs, 0600 files.
+pub fn private_log(state: &Path) {
+    let log = state.join("log");
+    for (path, mode) in [(state.to_path_buf(), 0o700), (log.clone(), 0o700)] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    for file in fs::read_dir(&log).unwrap() {
+        let file = file.unwrap().path();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 /// The user's own data: saved profiles, an action log, settings.
 pub fn user_data(lab: &Lab) {
     let h = lab.home();
@@ -68,6 +82,7 @@ pub fn user_data(lab: &Lab) {
         "{\"tool\":\"click\",\"x\":1}\n",
     )
     .unwrap();
+    private_log(&h.join(".local/state/hypr-computer"));
     let config = h.join(".config/hypr-computer");
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("config.toml"), "[screen]\nwidth = 1440\n").unwrap();
