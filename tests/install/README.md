@@ -20,9 +20,8 @@ deleted in v1.0.0; nothing may ever delete saved browser profiles.
 | `tests/40-5` | `scripts/release.sh` attaches the binaries and keeps the versions in step | `rust/tests/tests/release_assets_spec.rs` |
 | `tests/40-6` | the Python server is gone from the repo | `rust/tests/tests/no_python_spec.rs`; the pytest suite is deleted |
 
-`tests/40-3` and up merge `tests/35-4` (#35's developer install: the unit
-files, `scripts/dev-install.sh`, the `spec35` helpers), which is not on
-`main` yet.
+#35's developer install (the unit files, `scripts/dev-install.sh`, the
+`spec35` helpers) is on `main`; the stack builds on it.
 
 No test needs root, the user's real systemd, real agent clients or a live
 Hyprland session. Each one runs in a throwaway `HOME` and
@@ -38,7 +37,8 @@ Hyprland session. Each one runs in a throwaway `HOME` and
 | v1.0 binaries | `~/.local/lib/hypr-computer/{hypr-computer,hypr-computer-daemon,hypr-computer-shim,hypr-computer-screen}`, mode 0755 |
 | v1.0's installer, for `update` | `~/.local/lib/hypr-computer/install.sh` |
 | the command | `~/.local/bin/hypr-computer`, a symlink to `~/.local/lib/hypr-computer/hypr-computer` |
-| systemd user units | `~/.config/systemd/user/hypr-computer.{socket,service}`, as #35 writes them |
+| systemd user units | `~/.config/systemd/user/hypr-computer.{socket,service}`, as #35 writes them, plus `RemoveOnStop=yes` in the socket unit |
+| the daemon's runtime dir | `$XDG_RUNTIME_DIR/hypr-computer/` (`daemon.sock`, `control.sock`, screens' files) |
 
 ## Layer 1 (#124): the Python installer keeps `profiles/`
 
@@ -165,6 +165,17 @@ whose command is the absolute path of the installed shim,
 - The codex, opencode, gemini and cursor CLIs are never run (their files are
   edited directly).
 
+**The socket's runtime files.** The socket unit has `RemoveOnStop=yes`
+(found by #35's live check: without it a stale `daemon.sock` stays after
+the socket stops). Whenever an install step stops the socket for good —
+`scripts/dev-install.sh --uninstall`, a rollback to v0.8 — no
+`$XDG_RUNTIME_DIR/hypr-computer/daemon.sock` and no
+`$XDG_RUNTIME_DIR/hypr-computer/` dir are left behind (if the dir didn't
+exist before). The fake `systemctl` plays systemd here: stopping kills the
+daemon with SIGKILL (systemd owns the socket file, so the daemon can't remove
+it), and stopping the socket removes the file only if the unit says
+`RemoveOnStop=yes`; the dir is the installer's to remove.
+
 **Never touched:** `profiles/` and the user settings above; anything in
 `~/.local/share/hypr-computer` other than the v0.8 install it replaces
 (layer 4).
@@ -220,7 +231,9 @@ it:
   and no Rust binary, unit or `install.sh` copy is left (unless a #35
   developer install was there before, which is then as it was);
 - for a v1.x update: the previous binaries and `install.sh`, byte for byte;
-- the socket's enabled state is as before.
+- the socket's enabled state is as before;
+- for the cutover: no daemon of the failed version runs, and no
+  `$XDG_RUNTIME_DIR/hypr-computer/` is left (it didn't exist under v0.8).
 
 ## Layer 5: `scripts/release.sh`
 
