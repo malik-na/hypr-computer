@@ -15,8 +15,7 @@ path = "src/main.rs"
 adapters.workspace = true
 domain.workspace = true
 rustix = { version = "1.1.6", features = ["process"] }
-# preserve_order: a client's config file keeps its keys in their order.
-serde_json = { workspace = true, features = ["preserve_order"] }
+serde_json.workspace = true
 toml = "0.9"
 
 [lints]
