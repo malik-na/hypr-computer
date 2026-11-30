@@ -27,6 +27,7 @@ const USAGE: &str = "usage: hypr-computer <command>
   resume <agent>   let them go on
   take <agent>     take over that agent's screen: your pointer and keys go to it
   give             hand back the agent's screen you took over
+  log <agent>      show what the agents of that name, or that session number, did
 
   allow APP[,APP...]... [--sites SITE[,SITE...]] [--for DURATION]
                    let every agent use only these apps (`browser` is the one
