@@ -64,7 +64,7 @@ fn each_step_is_logged_as_its_own_call_and_typed_text_by_its_length() {
                 {"action": "type", "text": {"characters": 15}},
                 {"action": "key", "keys": "ctrl+l"},
                 {"action": "key", "keys": {"characters": 1}},
-            ]}),
+            ], "screenshot": false}),
             "ok"
         )],
         "the batch call itself gets one record, its steps recorded as their tools record them"

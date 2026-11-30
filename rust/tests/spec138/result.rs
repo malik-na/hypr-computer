@@ -13,9 +13,11 @@ pub const MAX_STEPS: usize = 50;
 /// The tools a step can be, as its `action`.
 pub const ACTIONS: [&str; 6] = ["click", "move", "type", "key", "scroll", "drag"];
 
-/// A batch's arguments: these steps, no screenshot.
+/// A batch's arguments: these steps, and `screenshot: false`, so the reply
+/// has just what the steps said (a batch's `screenshot` is on by default,
+/// #178-4; the tests that look at the image don't use this).
 pub fn batch(steps: Value) -> Value {
-    json!({ "steps": steps })
+    json!({ "steps": steps, "screenshot": false })
 }
 
 /// Whether the call failed: a protocol error or a tool error.
