@@ -24,19 +24,32 @@ use crate::owner::{NOTICES_GRACE, Owner};
 /// How long sessions get to wind down once the daemon is told to stop.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// What the daemon is wired to: its clock, its adapters for the world, the
+/// user's limits and the socket of the browser's proxy.
+pub struct Wiring {
+    pub clock: Arc<dyn Clock>,
+    pub screens: Arc<dyn Screens>,
+    pub desktop: Arc<dyn Desktop>,
+    pub notifications: Arc<dyn Notifications>,
+    pub limits: Arc<LimitsFile>,
+    pub proxy: std::net::TcpListener,
+}
+
 /// Runs until `stop` is cancelled, which `watch_signals` does on SIGTERM or
 /// SIGINT.
-#[allow(clippy::too_many_arguments)] // one handle per adapter the daemon is given
 pub async fn run(
     listening: Listening,
-    clock: Arc<dyn Clock>,
-    screens: Arc<dyn Screens>,
     stop: CancellationToken,
-    desktop: Arc<dyn Desktop>,
-    notifications: Arc<dyn Notifications>,
-    limits: Arc<LimitsFile>,
-    proxy: std::net::TcpListener,
+    wiring: Wiring,
 ) -> Result<(), String> {
+    let Wiring {
+        clock,
+        screens,
+        desktop,
+        notifications,
+        limits,
+        proxy,
+    } = wiring;
     let Listening {
         listener,
         owned_path,
