@@ -1,0 +1,11 @@
+# Used by CI (`cargo nextest run --profile ci`). Most tests here start real
+# daemons, screens and browsers and then wait, so one test at a time leaves the
+# runner idle; nextest runs them in parallel across all test binaries.
+[profile.ci]
+# One thread per core: some tests are timing-sensitive under load.
+test-threads = "num-cpus"
+# Never retry: a flake must fail the run, not be hidden.
+retries = 0
+# Print a SLOW line for any test running over 30 s; never kill one.
+slow-timeout = { period = "30s" }
+failure-output = "immediate-final"

@@ -86,4 +86,10 @@ jobs:
       # Its first start from the runner's cold disk takes about 20 s, later
       # ones about 1 s: start it once, so the tests' time limits measure ours.
       - run: timeout 60 chromium --headless=new --dump-dom about:blank > /dev/null 2>&1 || true
-      - run: cargo test --locked --workspace
+      # nextest runs the tests of all the binaries in parallel (settings in
+      # rust/.config/nextest.toml); it does not run doctests, so those go through cargo.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.152
+      - run: cargo nextest run --locked --workspace --profile ci
+      - run: cargo test --locked --workspace --doc
