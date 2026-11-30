@@ -3,11 +3,18 @@ import json
 import os
 import random
 import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+import pytest
 
 BENCH = os.path.join(os.path.dirname(__file__), "..", "bench")
 spec = importlib.util.spec_from_file_location("bench_run", os.path.join(BENCH, "run.py"))
 bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
+FIXTURE = os.path.join(BENCH, "fixture.py")
 
 
 def test_each_task_records_its_server_steps_in_its_own_dir():
@@ -15,7 +22,6 @@ def test_each_task_records_its_server_steps_in_its_own_dir():
     (entry,) = json.load(open(cfg))["mcpServers"].values()
     os.unlink(cfg)
     assert "HYPR_COMPUTER_RECORD_DIR=/tmp/hcb/rec/run/navigate-1" in entry["args"][-1]
-    assert "HYPR_COMPUTER_FILE_URLS=/tmp/hcb/www" in entry["args"][-1]
     assert "HYPR_COMPUTER_WORKSPACE=user" in entry["args"][-1]  # the tasks are on the user's workspace 9
     cfg = bench.mcp_config("m1", "/x/server.py", "hypr-computer", None, None)
     (entry,) = json.load(open(cfg))["mcpServers"].values()
@@ -30,7 +36,97 @@ def test_server_time_is_the_sum_of_the_recorded_steps():
     assert bench.summarize_steps('{"tool": "click"}\n') == {"server_ms": None}
 
 
-def test_bench_pages_are_inside_the_file_url_allowlist():
+def urls(text):
+    return [u.rstrip(".,") for u in re.findall(r"[a-z]+://[^\s\"'<>]+", text)]
+
+
+def test_tasks_use_only_pages_served_on_loopback():
+    # The Rust agent opens only http(s) pages, and sees only its own screen, so the agent opens every page
+    # itself, from the bench's server on the target's loopback.
     tasks = bench.make_tasks(random.Random(1))
-    paths = re.findall(r"file://(/[^'\" ]+)", " ".join(t.prompt + t.setup for t in tasks))
-    assert paths and all(p.startswith(bench.BENCH + "/www/") for p in paths), paths
+    assert {t.id for t in tasks} == {"navigate", "form", "scroll-find", "terminal", "cross-app", "private-cookie"}
+    for t in tasks:
+        assert "file:" not in t.prompt and not any("file:" in p for p in t.pages.values()), t.id
+        assert all(u.startswith(bench.URL + "/") for u in urls(t.prompt)), (t.id, urls(t.prompt))
+    assert bench.URL.startswith("http://127.0.0.1:")
+
+
+@pytest.fixture
+def served(tmp_path):
+    """The bench's server on tasks.PORT, serving tmp_path/www and recording into tmp_path."""
+    started = []
+
+    def serve(task):
+        (tmp_path / "www").mkdir(exist_ok=True)
+        for name, html in task.pages.items():
+            (tmp_path / "www" / name).write_text(html)
+        proc = subprocess.Popen([sys.executable, FIXTURE, "serve", str(tmp_path), str(bench.PORT)])
+        started.append(proc)
+        for _ in range(100):
+            if (tmp_path / "fixture.ready").exists():
+                return tmp_path
+            time.sleep(0.05)
+        raise AssertionError("the bench's server never got ready")
+
+    yield serve
+    for proc in started:
+        proc.terminate()
+        proc.wait(5)
+
+
+def check(run_dir, task):
+    return subprocess.run([sys.executable, FIXTURE, "check", str(run_dir), json.dumps(task.want)]).returncode == 0
+
+
+def post(record):
+    req = urllib.request.Request(bench.URL + "/record", json.dumps(record).encode(),
+                                 {"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=5).close()
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+@pytest.mark.parametrize("task_id", ["navigate", "form", "scroll-find", "terminal", "cross-app", "private-cookie"])
+def test_a_check_fails_untouched_and_passes_once_the_task_is_done(served, task_id, seed):
+    (task,) = [t for t in bench.make_tasks(random.Random(seed)) if t.id == task_id]
+    run_dir = served(task)
+    for url in urls(task.prompt):
+        with urllib.request.urlopen(url, timeout=5) as page:  # every page the prompt names is there
+            assert page.status == 200 and page.read()
+    assert not check(run_dir, task)
+    solved = subprocess.run([sys.executable, FIXTURE, "solve", str(run_dir), str(bench.PORT), json.dumps(task.want)])
+    assert solved.returncode == 0
+    assert check(run_dir, task)
+
+
+def cookie_task():
+    (task,) = [t for t in bench.make_tasks(random.Random(1)) if t.id == "private-cookie"]
+    (pick,) = re.findall(r'"(Accept all|Reject all)"', task.prompt)
+    return task, pick
+
+
+def test_the_cookie_banner_answered_in_a_normal_window_fails(served):
+    # The start page leaves a mark in the browser's storage; the banner page reports the mark it sees,
+    # which a private window, with storage of its own, can't see.
+    task, pick = cookie_task()
+    run_dir = served(task)
+    post({"task": "private-cookie", "page": "start", "id": "m1"})
+    post({"task": "private-cookie", "page": "cookie", "choice": pick, "marker": "m1"})
+    assert not check(run_dir, task)
+    post({"task": "private-cookie", "page": "cookie", "choice": pick, "marker": None})
+    assert check(run_dir, task)
+
+
+def test_the_cookie_banner_answered_without_the_start_page_fails(served):
+    task, pick = cookie_task()
+    run_dir = served(task)
+    post({"task": "private-cookie", "page": "cookie", "choice": pick, "marker": None})
+    assert not check(run_dir, task)
+
+
+def test_the_wrong_answer_to_the_cookie_banner_fails(served):
+    task, pick = cookie_task()
+    run_dir = served(task)
+    other = {"Accept all": "Reject all", "Reject all": "Accept all"}[pick]
+    post({"task": "private-cookie", "page": "start", "id": "m1"})
+    post({"task": "private-cookie", "page": "cookie", "choice": other, "marker": None})
+    assert not check(run_dir, task)
