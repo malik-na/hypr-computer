@@ -1,0 +1,246 @@
+//! `batch`: several input actions in one call, in order, each made through
+//! the guard as a call of its own, stopping at the first that fails.
+
+use ports::{Action, AppCommand, BoxFuture, Launched, Png, Screen, ScreenError};
+use serde_json::{Map, Value, json};
+
+use crate::args;
+use crate::registry::{CallError, Content, Guard, Tool, ToolOutput, ToolSpec};
+
+pub struct Batch;
+
+/// The tools a step can be.
+const ACTIONS: [&str; 6] = ["click", "move", "type", "key", "scroll", "drag"];
+
+/// The most steps one batch takes.
+const MAX_STEPS: usize = 50;
+
+/// One step: the tool it calls, and that call's arguments.
+struct Step {
+    action: &'static str,
+    args: Map<String, Value>,
+}
+
+impl Tool for Batch {
+    fn spec(&self) -> ToolSpec {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_STEPS,
+                    "description": "The actions, in order. Each is an object: `action` names \
+                                    the tool, and its other members are that tool's own \
+                                    arguments, e.g. {\"action\": \"click\", \"x\": 640, \"y\": \
+                                    400}, {\"action\": \"type\", \"text\": \"Ada\"}, \
+                                    {\"action\": \"key\", \"keys\": \"Tab\"}.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string", "enum": ACTIONS},
+                        },
+                        "required": ["action"],
+                    },
+                },
+                "screenshot": {"type": "boolean", "description": "End with a screenshot of the screen after the last step, if every step worked. Default false."},
+            },
+            "required": ["steps"],
+        });
+        ToolSpec {
+            name: "batch",
+            description: "Do several actions on your screen in one call, in order: click, \
+                          move, type, key, scroll or drag, each with its tool's own arguments. \
+                          Stops at the first that fails and says which. Use it for steps whose \
+                          outcome you can predict, such as filling in a form.",
+            input_schema: schema.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Only the guard runs a batch, through [`Tool::call_guarded`].
+    fn call<'a>(
+        &'a self,
+        _screen: &'a dyn Screen,
+        _args: Map<String, Value>,
+    ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
+        Box::pin(async { Err(CallError::UnknownTool("batch".to_owned())) })
+    }
+
+    fn call_guarded<'a>(
+        &'a self,
+        screen: &'a dyn Screen,
+        guard: &'a Guard<'a>,
+        args: Map<String, Value>,
+    ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
+        Box::pin(async move {
+            let steps = steps(&args)?;
+            for (n, step) in (1..).zip(&steps) {
+                check(guard, n, step).await?;
+            }
+            let screenshot = match args.get("screenshot") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(other) => {
+                    return Err(CallError::InvalidArguments(format!(
+                        "`screenshot` must be true or false, not {other}"
+                    )));
+                }
+            };
+            // The batch gives no input itself: its turn ends here, so that
+            // each step takes one of its own.
+            if let Some(why) = screen.end_call().await {
+                return Ok(ToolOutput::error(why));
+            }
+            let mut lines = Vec::new();
+            for (n, step) in (1..).zip(&steps) {
+                let output = match guard.call(step.action, step.args.clone()).await {
+                    Ok(output) => output,
+                    Err(e) => ToolOutput::error(e.to_string()),
+                };
+                lines.push(format!("Step {n} ({}): {}", step.action, texts(&output)));
+                if output.is_error {
+                    let left = steps.len() - n;
+                    if left > 0 {
+                        lines.push(format!(
+                            "The {left} step{} after step {n} weren't run.",
+                            if left == 1 { "" } else { "s" }
+                        ));
+                    }
+                    return Ok(ToolOutput::error(lines.join("\n")));
+                }
+            }
+            let mut output = ToolOutput::text(lines.join("\n"));
+            if screenshot {
+                let shot = match guard.call("screenshot", Map::new()).await {
+                    Ok(shot) => shot,
+                    Err(e) => ToolOutput::error(e.to_string()),
+                };
+                output.is_error = shot.is_error;
+                output.content.extend(shot.content);
+            }
+            Ok(output)
+        })
+    }
+
+    /// Each step as its own tool keeps its arguments; a step that isn't one
+    /// by its length only.
+    fn logged(&self, args: &Map<String, Value>) -> Map<String, Value> {
+        let mut logged = Map::new();
+        if let Some(steps) = args.get("steps") {
+            let steps = match steps.as_array() {
+                Some(steps) => Value::Array(steps.iter().map(logged_step).collect()),
+                None => args::characters(steps),
+            };
+            logged.insert("steps".to_owned(), steps);
+        }
+        if let Some(screenshot) = args.get("screenshot") {
+            let screenshot = match screenshot {
+                Value::Bool(_) => screenshot.clone(),
+                other => args::characters(other),
+            };
+            logged.insert("screenshot".to_owned(), screenshot);
+        }
+        logged
+    }
+}
+
+fn logged_step(step: &Value) -> Value {
+    let Ok(step) = parse(step) else {
+        return args::characters(step);
+    };
+    let mut logged = Map::new();
+    logged.insert("action".to_owned(), Value::from(step.action));
+    if let Some(tool) = crate::registry::Registry::builtin().tool(step.action) {
+        logged.extend(tool.logged(&step.args));
+    }
+    Value::Object(logged)
+}
+
+fn invalid(why: String) -> CallError {
+    CallError::InvalidArguments(why)
+}
+
+/// The batch's steps, each an input tool's call.
+fn steps(args: &Map<String, Value>) -> Result<Vec<Step>, CallError> {
+    let wrong = || invalid(format!("`steps` must be a list of 1 to {MAX_STEPS} steps"));
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(wrong)?;
+    if steps.is_empty() || steps.len() > MAX_STEPS {
+        return Err(wrong());
+    }
+    (1..)
+        .zip(steps)
+        .map(|(n, step)| parse(step).map_err(|why| invalid(format!("step {n}: {why}"))))
+        .collect()
+}
+
+/// A step's tool and arguments, or what is wrong with it.
+fn parse(step: &Value) -> Result<Step, String> {
+    let Some(step) = step.as_object() else {
+        return Err(format!(
+            "each step must be an object with an `action`, not {step}"
+        ));
+    };
+    let action = match step.get("action") {
+        Some(action) => ACTIONS
+            .iter()
+            .find(|a| action.as_str() == Some(**a))
+            .ok_or_else(|| {
+                format!(
+                    "`action` must be one of {}, not {action}",
+                    ACTIONS.join(", ")
+                )
+            })?,
+        None => return Err("`action` is required".to_owned()),
+    };
+    let mut args = step.clone();
+    args.remove("action");
+    Ok(Step { action, args })
+}
+
+/// Fails as bad arguments if step `n`'s tool would refuse its arguments,
+/// whatever the screen: its tool runs on a screen that does nothing.
+async fn check(guard: &Guard<'_>, n: usize, step: &Step) -> Result<(), CallError> {
+    let Some(tool) = guard.tool(step.action) else {
+        return Err(invalid(format!("step {n}: no tool `{}`", step.action)));
+    };
+    match tool.call(&Nothing, step.args.clone()).await {
+        Err(CallError::InvalidArguments(why)) => {
+            Err(invalid(format!("step {n} ({}): {why}", step.action)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What a step's call said, on one line.
+fn texts(output: &ToolOutput) -> String {
+    let texts: Vec<&str> = output
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            Content::Text(text) => Some(text.as_str()),
+            Content::Image(_) => None,
+        })
+        .collect();
+    texts.join(" ").replace('\n', " ")
+}
+
+/// A screen that takes every input and does nothing: what a step's tool runs
+/// on to check its arguments.
+struct Nothing;
+
+impl Screen for Nothing {
+    fn screenshot(&self) -> BoxFuture<'_, Result<Png, ScreenError>> {
+        Box::pin(async { Ok(Png(Vec::new())) })
+    }
+
+    fn act(&self, _action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn launch(&self, _app: AppCommand) -> BoxFuture<'_, Result<Launched, ScreenError>> {
+        Box::pin(async { Err(ScreenError("nothing runs here".to_owned())) })
+    }
+}

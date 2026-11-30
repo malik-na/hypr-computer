@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use domain::limits::{
@@ -10,7 +11,7 @@ use domain::limits::{
 use ports::{BoxFuture, Png, Screen};
 use serde_json::{Map, Value};
 
-use crate::{click, drag, key, launch_app, r#move, open_url, screenshot, scroll, r#type};
+use crate::{batch, click, drag, key, launch_app, r#move, open_url, screenshot, scroll, r#type};
 
 /// Every tool, one line each: `&screenshot::Screenshot,`. A tool's file is
 /// `src/<name>.rs` and its `mod` line is in `lib.rs`.
@@ -24,6 +25,7 @@ const TOOLS: &[&dyn Tool] = &[
     &scroll::Scroll,
     &drag::Drag,
     &open_url::OpenUrl,
+    &batch::Batch,
 ];
 
 /// One MCP tool. Private to this crate: callers go through [`Registry::call`].
@@ -41,6 +43,18 @@ pub(crate) trait Tool: Send + Sync {
         screen: &'a dyn Screen,
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>>;
+    /// Runs the call the guard let through on `screen`. A tool made of other
+    /// tools' calls overrides this to make each of them through `guard`, as
+    /// a call of its own; the default is [`Tool::call`].
+    fn call_guarded<'a>(
+        &'a self,
+        screen: &'a dyn Screen,
+        guard: &'a Guard<'a>,
+        args: Map<String, Value>,
+    ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
+        let _ = guard;
+        self.call(screen, args)
+    }
     /// The call's arguments as the action log keeps them: anything that can
     /// hold a secret is replaced by its length. Pure.
     fn logged(&self, args: &Map<String, Value>) -> Map<String, Value> {
@@ -241,7 +255,22 @@ impl Registry {
         name: &str,
         args: Map<String, Value>,
     ) -> Result<ToolOutput, CallError> {
-        let tool = self.tools.iter().find(|t| t.spec().name == name);
+        self.call_logged(session, name, args).await.0
+    }
+
+    /// The tool called `name`.
+    pub(crate) fn tool(&self, name: &str) -> Option<&'static dyn Tool> {
+        self.tools.iter().find(|t| t.spec().name == name).copied()
+    }
+
+    /// [`Registry::call`], and how the call went, as its log record says.
+    async fn call_logged(
+        &self,
+        session: &dyn Admit,
+        name: &str,
+        args: Map<String, Value>,
+    ) -> (Result<ToolOutput, CallError>, Outcome) {
+        let tool = self.tool(name);
         let mut record = Record {
             session,
             call: Call {
@@ -253,7 +282,7 @@ impl Registry {
             },
         };
         let (answer, result) = match tool {
-            Some(tool) => run(*tool, session, args).await,
+            Some(tool) => run(self, tool, session, args).await,
             None => (
                 Err(CallError::UnknownTool(name.to_owned())),
                 Outcome::Invalid,
@@ -267,7 +296,38 @@ impl Registry {
             }),
             _ => None,
         };
-        answer
+        (answer, result)
+    }
+}
+
+/// The guard, as a tool made of other tools' calls sees it: each call made
+/// through it is checked and logged exactly as the agent's own would be.
+pub(crate) struct Guard<'a> {
+    registry: &'a Registry,
+    session: &'a dyn Admit,
+    /// One of its calls was refused or ended by the user's stop.
+    stopped: AtomicBool,
+}
+
+impl Guard<'_> {
+    /// Calls tool `name` with `args` through the guard.
+    pub(crate) fn call<'b>(
+        &'b self,
+        name: &'b str,
+        args: Map<String, Value>,
+    ) -> BoxFuture<'b, Result<ToolOutput, CallError>> {
+        Box::pin(async move {
+            let (answer, result) = self.registry.call_logged(self.session, name, args).await;
+            if result == Outcome::Stopped {
+                self.stopped.store(true, Ordering::SeqCst);
+            }
+            answer
+        })
+    }
+
+    /// The tool called `name`.
+    pub(crate) fn tool(&self, name: &str) -> Option<&'static dyn Tool> {
+        self.registry.tool(name)
     }
 }
 
@@ -346,6 +406,7 @@ impl Drop for Record<'_> {
 
 /// Runs `tool` if `session` lets it, and says how that went.
 async fn run(
+    registry: &Registry,
     tool: &dyn Tool,
     session: &dyn Admit,
     args: Map<String, Value>,
@@ -367,7 +428,12 @@ async fn run(
         screen.end_call().await;
         return (Ok(ToolOutput::error(why.to_string())), Outcome::Error);
     }
-    let output = tool.call(screen.as_ref(), args).await;
+    let guard = Guard {
+        registry,
+        session,
+        stopped: AtomicBool::new(false),
+    };
+    let output = tool.call_guarded(screen.as_ref(), &guard, args).await;
     if let Some(why) = screen.end_call().await {
         return (Ok(ToolOutput::error(why)), Outcome::Stopped);
     }
@@ -376,6 +442,7 @@ async fn run(
         output
     });
     let result = match &output {
+        Ok(_) if guard.stopped.load(Ordering::SeqCst) => Outcome::Stopped,
         Ok(output) if output.is_error => Outcome::Error,
         Ok(_) => Outcome::Ok,
         Err(_) => Outcome::Invalid,
