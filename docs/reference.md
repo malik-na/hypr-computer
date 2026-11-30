@@ -4,12 +4,13 @@
 
 The installer:
 
-1. Downloads the latest release to `~/.local/share/hypr-computer`.
-2. Installs `grim`, `wtype`, `xkbcli`, `uv` and `wl-mirror` with `sudo`, only if any of them is missing. `wl-mirror` is optional. If it can't be installed, the install goes on without it, and you can't watch the agent's workspace.
-3. Downloads the Python dependencies at the versions pinned in `server.py.lock`, so agents start without network access.
-4. Runs a self-check, which clicks nothing and types no text.
-5. Registers hypr-computer with each agent you've used: Claude Code, Codex, opencode, Gemini CLI and Cursor.
-6. Adds the `hypr-computer` command to `~/.local/bin`.
+1. Downloads the latest release's binaries for your processor (x86-64 or ARM64) into `~/.local/lib/hypr-computer`. It needs no Rust toolchain, no Python and no `sudo`.
+2. Enables the systemd user socket `hypr-computer.socket`, which starts the daemon when an agent first connects.
+3. Runs a self-check, `hypr-computer check`, which clicks nothing and types no text. It tests the new binaries on a daemon of their own, so it never opens a session on your desktop.
+4. Adds the `hypr-computer` command to `~/.local/bin`.
+5. Registers hypr-computer with each agent you've used: Claude Code, Codex, opencode, Gemini CLI and Cursor. Each starts `~/.local/lib/hypr-computer/hypr-computer-shim`. An agent already registered is pointed at it too.
+
+If you had v0.8 (the Python version), it is replaced once the self-check passes, and your saved browser profiles in `~/.local/share/hypr-computer/profiles` stay.
 
 To pass options, put them after `bash -s --`:
 
@@ -22,9 +23,7 @@ curl -fsSL malik-na.github.io/hypr-computer | bash -s -- --clients=claude --yes
 | `--yes` | Don't ask for confirmation |
 | `--dry-run` | Show every step and change nothing |
 | `--clients=claude,codex` | Register only these agents (`none` for no agents) |
-| `--no-system` | Don't install missing packages |
-| `--dir=PATH` | Install somewhere other than `~/.local/share/hypr-computer` |
-| `--ref=TAG` | Install a specific release, such as `v0.6.0` |
+| `--ref=TAG` | Install a specific release, such as `v1.0.0` |
 
 **Other agents** (VS Code, Zed, Goose, Cline, Windsurf and more): see [Connecting your agent](clients.md).
 
@@ -44,11 +43,9 @@ hypr-computer update
 Then restart your agents, because each agent keeps running the version it started with. If you forget, the agent is told once that a newer version is installed and passes that on to you.
 
 - **Tested releases only.** It installs the newest tagged release, never work in progress.
-- **Automatic rollback.** If the new version fails its self-check, your current version is restored.
-- **Your edits are kept.** Local changes to the install are saved to a `.patch` file next to it first.
+- **Automatic rollback.** If the new version fails its self-check, everything it changed is put back as it was, including v0.8 if you were updating from it.
+- **Your agents' settings are kept.** Only the `hypr-computer` entry's command changes; other servers and the entry's own settings, such as `env`, stay.
 - **One command for everything.** It also updates the Claude Code plugin, if you use it.
-
-On v0.5 or older there's no `hypr-computer` command yet. Run the install command once more to get it.
 
 ## The `hypr-computer` command
 
@@ -148,11 +145,11 @@ Everything works without configuration. To change a default, set one of these en
 Nothing about you or your screen leaves your machine through hypr-computer.
 
 - **No telemetry, analytics or crash reports.** There's no tracking ID or account, and nothing to opt out of.
-- **No network access, enforced.** The server connects only to your compositor, over local sockets, and runs only local tools (`grim`, `wtype`, `xkbcli`, `gtk-launch`, `xdg-mime`, `tesseract`, `wl-mirror`, and your system Python for the accessibility tree). The whole server is about 3,000 lines of Python in [`server.py`](../server.py), [`wl_input.py`](../wl_input.py) and [`atspi_helper.py`](../atspi_helper.py), so you can check this yourself. The server also cuts itself off from the network when it starts, as [the network sandbox](#the-network-sandbox) explains.
+- **No network access for the daemon itself.** It talks to your desktop and to agents over local sockets only. Its source is in [`rust/`](../rust), so you can check this yourself.
 - **Reading text stays local.** Text recognition and the accessibility tree run on your machine. Text read from the screen reaches your agent like a screenshot does. Apps with accessibility on share their text with other programs running as you, as screen readers need.
 - **Screenshots go only to your agent.** Your agent sends them to its model provider under that provider's terms. That part depends on the agent you choose.
 - **Nothing is stored.** Screenshots stay in memory and never reach the disk, unless you turn on `HYPR_COMPUTER_RECORD_DIR`.
-- **Network use is limited to installing and updating.** The installer and `hypr-computer update` download releases from GitHub, missing packages from your distribution, and the pinned Python dependencies (the MCP SDK and Pillow) from PyPI. A Claude Code plugin install downloads those dependencies on its first start instead. `uv` downloads them before the server starts, so the sandbox doesn't get in the way.
+- **Network use is limited to installing and updating.** The installer and `hypr-computer update` download releases from GitHub.
 
 ### The network sandbox
 

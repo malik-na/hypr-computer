@@ -1,8 +1,7 @@
 {
   "mcpServers": {
     "hypr-computer": {
-      "command": "uv",
-      "args": ["run", "--quiet", "--script", "${CLAUDE_PLUGIN_ROOT}/server.py"]
+      "command": "${HOME}/.local/lib/hypr-computer/hypr-computer-shim"
     }
   }
 }
