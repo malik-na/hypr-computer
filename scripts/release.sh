@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Release a new version: scripts/release.sh patch|minor|major
 #   patch: fixes (0.6.0 -> 0.6.1), minor: features (0.6.1 -> 0.7.0), major: breaking changes.
-# Bumps .claude-plugin/plugin.json, pushes that commit to main, runs the rust and ci workflows on it and waits for both,
-# then pushes the tag and creates the GitHub Release. Users' `hypr-computer update` installs it.
+# Bumps the version in .claude-plugin/plugin.json, rust/Cargo.toml and rust/Cargo.lock together, pushes that
+# commit to main, runs the rust and ci workflows on it and waits for them and for its binaries run, packs that
+# run's binaries with install.sh into one hypr-computer-linux-<arch>.tar.gz per arch, then pushes the tag and
+# creates the GitHub Release with both attached. Users' `hypr-computer update` installs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+BINARIES=(hypr-computer hypr-computer-daemon hypr-computer-shim hypr-computer-screen)
 
 kind=${1:-}
 case "$kind" in patch|minor|major) ;; *) die "usage: scripts/release.sh patch|minor|major" ;; esac
@@ -15,7 +19,8 @@ command -v gh >/dev/null || die "needs the GitHub CLI (gh), logged in"
 git fetch -q origin main --tags
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main is not the same as origin/main; pull or push first"
 
-current=$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')
+current=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' .claude-plugin/plugin.json | head -1)
+[ -n "$current" ] || die "can't read the version in .claude-plugin/plugin.json"
 IFS=. read -r major minor patch <<<"$current"
 case "$kind" in
   patch) next="$major.$minor.$((patch + 1))" ;;
@@ -30,26 +35,65 @@ echo "Releasing v$next (was v$current). Changes since ${since:-the start}:"
 git log --oneline --no-merges ${since:+"$since"..HEAD} | sed 's/^/  /'
 printf 'Continue? [y/N] '; read -r ans; [ "$ans" = y ] || die "aborted"
 
-sed -i.bak "s/\"version\": \"$current\"/\"version\": \"$next\"/" .claude-plugin/plugin.json && rm .claude-plugin/plugin.json.bak
-git commit -qm "Release v$next" .claude-plugin/plugin.json
+# The one version, in every place that says it: plugin.json, the workspace's [workspace.package], and each
+# workspace member in Cargo.lock (a package with no `source`). Nothing else in Cargo.lock changes.
+sed -i.bak "s/\"version\": \"$current\"/\"version\": \"$next\"/" .claude-plugin/plugin.json
+awk -v v="$next" '
+  /^\[/ { section = $0 }
+  section == "[workspace.package]" && /^version *=/ { $0 = "version = \"" v "\"" }
+  { print }' rust/Cargo.toml >rust/Cargo.toml.bak && mv rust/Cargo.toml.bak rust/Cargo.toml
+awk -v v="$next" '
+  function flush() { for (i = 1; i <= n; i++) { if (member && lines[i] ~ /^version = /) lines[i] = "version = \"" v "\""; print lines[i] } n = 0 }
+  /^\[\[package\]\]$/ { flush(); member = 1 }
+  /^source = / { member = 0 }
+  { lines[++n] = $0 }
+  END { flush() }' rust/Cargo.lock >rust/Cargo.lock.bak && mv rust/Cargo.lock.bak rust/Cargo.lock
+rm -f .claude-plugin/plugin.json.bak
+git commit -qm "Release v$next" .claude-plugin/plugin.json rust/Cargo.toml rust/Cargo.lock
 git push -q origin main
 sha=$(git rev-parse HEAD)
 
-# rust and ci run only on demand: dispatch both on the release commit, then wait for them.
-for wf in rust ci; do gh workflow run "$wf" --ref main >/dev/null || die "could not start the $wf workflow; v$next was not tagged"; done
-for wf in rust ci; do
-  echo "Waiting for $wf on ${sha:0:10}..."
-  run=""
+# The id of the latest run of workflow $1 on the release commit (event $2), once it has started.
+run_of() {
+  local run=""
   for _ in $(seq 1 60); do
-    run=$(gh run list --workflow "$wf" --event workflow_dispatch --commit "$sha" --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)
+    run=$(gh run list --workflow "$1" --event "$2" --commit "$sha" --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)
     [ -n "$run" ] && break; sleep 5
   done
+  echo "$run"
+}
+
+# rust and ci run only on demand: dispatch both on the release commit, then wait for them. binaries runs on
+# the push itself.
+for wf in rust ci; do gh workflow run "$wf" --ref main >/dev/null || die "could not start the $wf workflow; v$next was not tagged"; done
+for wf in rust ci binaries; do
+  echo "Waiting for $wf on ${sha:0:10}..."
+  event=workflow_dispatch; [ "$wf" = binaries ] && event=push
+  run=$(run_of "$wf" "$event")
   [ -n "$run" ] || die "$wf never started for ${sha:0:10}; v$next was not tagged"
   gh run watch "$run" --exit-status >/dev/null || die "$wf failed on ${sha:0:10}; v$next was not tagged. Fix it, then run this again."
 done
 
+# The release's assets: that binaries run's artifacts, checked, packed with this commit's install.sh.
+assets=$(mktemp -d)
+trap 'rm -rf "$assets"' EXIT
+gh run download "$run" -D "$assets/artifacts" >/dev/null 2>&1 \
+  || die "can't download the binaries artifacts of run $run for ${sha:0:10}; v$next was not tagged"
+tests/release/check_artifacts.sh --dir "$assets/artifacts" \
+  || die "the binaries artifacts of run $run for ${sha:0:10} failed the check; v$next was not tagged"
+files=()
+for arch in x86_64 aarch64; do
+  stage="$assets/stage-$arch"
+  mkdir -p "$stage"
+  for b in "${BINARIES[@]}"; do cp "$assets/artifacts/hypr-computer-linux-$arch/$b" "$stage/$b"; chmod 0755 "$stage/$b"; done
+  git show "$sha:install.sh" >"$stage/install.sh"
+  tar -C "$stage" -czf "$assets/hypr-computer-linux-$arch.tar.gz" "${BINARIES[@]}" install.sh
+  files+=("$assets/hypr-computer-linux-$arch.tar.gz")
+done
+
 git tag -a "v$next" -m "v$next"
 git push -q origin "v$next"
-gh release create "v$next" --verify-tag --latest --title "v$next" --generate-notes ${since:+--notes-start-tag "$since"} >/dev/null
+gh release create "v$next" --verify-tag --latest --title "v$next" --generate-notes ${since:+--notes-start-tag "$since"} \
+  "${files[@]}" >/dev/null || die "v$next is tagged, but creating its GitHub release failed; run this again after deleting the tag, or create the release by hand"
 echo "Released v$next: $(gh release view "v$next" --json url --jq .url)"
 echo "Users get it with: hypr-computer update"
