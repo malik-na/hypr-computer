@@ -18,6 +18,7 @@ use domain::notice::Notices;
 use domain::profiles::{ProfileName, Profiles};
 use domain::stop::{self, Stops};
 use domain::takeover::TakeOvers;
+use domain::view::{self, Views};
 use domain::{EndReason, SessionId, Sessions};
 use ports::{
     BoxFuture, Clock, Desktop, Heard, Notifications, Screen, ScreenProcess, Screens, UserInput,
@@ -125,7 +126,8 @@ struct Live {
     /// The agent's name, once it has made its first request ("" if it gave
     /// none then).
     name: Option<String>,
-    view: views::View,
+    /// Why its live view failed to open, if it did.
+    view_failed: Option<String>,
     /// Tool calls waiting for the one in progress, oldest first.
     waiting: VecDeque<oneshot::Sender<Admission>>,
     /// How many of its tool calls were let through: the last one's number.
@@ -172,6 +174,7 @@ impl Owner {
             profiles: Profiles::new(),
             store,
             locks: BTreeMap::new(),
+            views: Views::new(view::LIMIT),
         };
         let owner = tokio::spawn(async move {
             run(rx, state).await;
@@ -351,6 +354,8 @@ struct State {
     /// The lock of each session's saved profile, from when it takes it until
     /// its teardown is done.
     locks: BTreeMap<SessionId, ProfileLock>,
+    /// Which sessions' live views are shown, and which wait for a slot.
+    views: Views<SessionId>,
 }
 
 /// Passes on what the notification service does, in order.
@@ -419,7 +424,7 @@ impl State {
             screen: None,
             ending: None,
             name: None,
-            view: views::View::default(),
+            view_failed: None,
             waiting: VecDeque::new(),
             calls: 0,
             held: None,
@@ -430,6 +435,7 @@ impl State {
         self.stop_connect(id);
         self.takeover_connect(id);
         self.profile_connect(id);
+        self.step_view(view::Event::Connect(id));
         let left = reply.send(id).is_err();
         self.act(id, effect);
         if left {
@@ -468,7 +474,7 @@ impl State {
                 if first {
                     self.watch_user(id);
                 }
-                self.open_view(id);
+                self.step_view(view::Event::Ready(id));
             }
             News::Failed(why) => {
                 self.event(id, Event::ScreenFailed, Some(EndReason::ScreenFailed(why)))
@@ -502,11 +508,15 @@ impl State {
             self.takeover_disconnect(id);
             self.notice_disconnect(id);
             self.profile_torn_down(id);
-            self.show_waiting();
+            // The views ignore `Gone` for a session that isn't ending; this
+            // `Ending` is a no-op for one that already is.
+            self.step_view(view::Event::Ending(id));
+            self.step_view(view::Event::Gone(id));
             return;
         }
         if stepped.effect == Some(Effect::Teardown) {
             self.profile_ending(id);
+            self.step_view(view::Event::Ending(id));
             if let Some(live) = self.sessions.data_mut(id) {
                 live.ending = why;
             }
