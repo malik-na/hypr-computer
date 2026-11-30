@@ -22,6 +22,8 @@ case "$kind" in
   minor) next="$major.$((minor + 1)).0" ;;
   major) next="$((major + 1)).0.0" ;;
 esac
+# The release gate (#36): this commit must have a passing live run on every machine in tests/live/required.
+tests/live/gate.sh "$(git rev-parse HEAD)" || die "no passing live run for this commit on every required machine (tests/live/required); run tests/live/run.sh and record it with HC_LIVE_MACHINE=<label> tests/live/record.sh"
 git rev-parse -q --verify "refs/tags/v$next" >/dev/null && die "v$next already exists"
 since=$(git describe --tags --abbrev=0 2>/dev/null || true)
 echo "Releasing v$next (was v$current). Changes since ${since:-the start}:"
