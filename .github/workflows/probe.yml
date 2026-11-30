@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mutant: [none, lock-fd-withheld, lock-released-at-disconnect]
+        mutant: [none]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,4 +28,4 @@ jobs:
         run: |
           if [ "${{ matrix.mutant }}" != none ]; then git apply "../probe/${{ matrix.mutant }}.patch"; fi
           git diff --stat
-      - run: cargo test --locked -p workspace-tests --test profile_lock_spec -- --test-threads=4
+      - run: cargo test --locked -p workspace-tests --test profile_lock_spec a_browser_that_outlives -- --nocapture

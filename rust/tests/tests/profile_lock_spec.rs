@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use spec33::{
     BLUE, COOKIE, Env, GREEN, Reply, Shim, TIMEOUT, World, YELLOW, hypr_computer, listed,
-    new_profile, wait_until,
+    new_profile, procs, wait_until,
 };
 
 /// Sends `signal` (`STOP`, `KILL`, ...) to every process of the test's
@@ -45,6 +45,37 @@ fn locked(dir: &Path) -> bool {
         Err(TryLockError::WouldBlock) => true,
         Err(TryLockError::Error(e)) => panic!("can't try the lock on {}: {e}", dir.display()),
     }
+}
+
+fn diag(w: &World, when: &str) {
+    let dir = w.env.profile("work");
+    eprintln!("DIAG {when}: launches {:?}", w.browser.launches());
+    for p in w.browser_procs() {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", p.pid)).unwrap_or_default();
+        let mut fds = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(format!("/proc/{}/fd", p.pid)) {
+            for e in rd.flatten() {
+                if let Ok(t) = std::fs::read_link(e.path()) {
+                    if t == dir {
+                        fds.push(e.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "DIAG   {} state={} profile-fds={fds:?} {}",
+            p.pid,
+            stat.rsplit_once(')')
+                .map(|x| x.1.trim().chars().next().unwrap_or('?'))
+                .unwrap_or('?'),
+            procs::cmdline(p.pid).chars().take(100).collect::<String>()
+        );
+    }
+    eprintln!(
+        "DIAG   locks:\n{}",
+        std::fs::read_to_string("/proc/locks").unwrap_or_default()
+    );
+    eprintln!("DIAG   locked={}", locked(&dir));
 }
 
 /// Whether `reply` refuses the profile `name` as in use.
@@ -321,13 +352,19 @@ fn a_browser_that_outlives_its_daemon_keeps_the_profile_in_use_until_it_exits() 
     new_profile(&w.env, "work");
     let mut first = w.agent();
     w.sign_in(&mut first, "work");
+    diag(&w, "before stop");
     assert!(
         signal_browser(&w, "STOP") > 0,
         "the first session's browser isn't running"
     );
+    diag(&w, "stopped");
     w.daemon().kill_9();
+    thread::sleep(Duration::from_millis(500));
+    diag(&w, "daemon killed");
     drop(first);
     w.restart_daemon();
+    thread::sleep(Duration::from_millis(500));
+    diag(&w, "restarted");
     assert!(
         !w.browser_procs().is_empty(),
         "the stopped browser went with its daemon; this test needs it to outlive it"
