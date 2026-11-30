@@ -4,10 +4,10 @@
 
 use domain::control::Reply;
 use domain::takeover::{Control, Effect, Event};
+use domain::view::ViewState;
 use tokio::sync::oneshot;
 
 use super::State;
-use super::views::View;
 
 impl State {
     pub(super) fn take(&mut self, agent: &str, reply: oneshot::Sender<Reply>) {
@@ -30,10 +30,7 @@ impl State {
                 return;
             }
         };
-        let open = self
-            .sessions
-            .data_mut(id)
-            .is_some_and(|live| live.view == View::Open);
+        let open = self.views.get(id) == Some(ViewState::Open);
         if !open {
             let _ = reply.send(Reply::Refused(format!(
                 "{} has no live view to take its screen over in. Run `hypr-computer watch` to \

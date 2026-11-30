@@ -6,67 +6,47 @@ use std::sync::Arc;
 
 use domain::SessionId;
 use domain::control::Reply;
-use domain::lifecycle::SessionState;
-use domain::view::{LIMIT, title};
+use domain::view::{Effect, Event, LIMIT, title};
 use ports::ScreenProcess;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
 use super::{News, State};
 
-/// Where a session's view is.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum View {
-    /// Not asked for yet.
-    #[default]
-    None,
-    Opening,
-    Open,
-    /// Not shown: [`LIMIT`] other views were.
-    Refused,
-    /// It couldn't open, and why; it isn't tried again.
-    Failed(String),
-}
-
-impl View {
-    /// Whether it counts towards [`LIMIT`].
-    fn shown(&self) -> bool {
-        matches!(self, View::Opening | View::Open)
-    }
-}
-
 impl State {
     pub(super) fn introduce(&mut self, id: SessionId, name: String) {
         if let Some(live) = self.sessions.data_mut(id) {
             live.name = Some(name);
         }
-        self.open_view(id);
+        self.step_view(Event::Named(id));
     }
 
-    /// Opens session `id`'s view, if its screen is ready, its agent has said
-    /// its name, it has none yet, and fewer than [`LIMIT`] are shown.
-    pub(super) fn open_view(&mut self, id: SessionId) {
-        if self.sessions.state(id) != Some(SessionState::Ready) {
-            return;
+    /// Steps the views with `event` (`domain::view`, specs/Views.tla) and
+    /// does what that says.
+    pub(super) fn step_view(&mut self, event: Event<SessionId>) {
+        for effect in self.views.step(event) {
+            match effect {
+                Effect::Open(id) => self.open_view(id),
+                Effect::Wait(id) => warn!(
+                    "{id}: no live view: at most {LIMIT} agents are shown at once; it gets one \
+                     when another agent's session ends"
+                ),
+            }
         }
-        let shown = self.shown_count();
+    }
+
+    /// Opens session `id`'s view, placed first, and steps the views with how
+    /// that went.
+    fn open_view(&mut self, id: SessionId) {
         let Some(live) = self.sessions.data_mut(id) else {
             return;
         };
-        let (View::None, Some(name), Some(screen)) = (&live.view, &live.name, &live.screen) else {
+        let (Some(name), Some(screen)) = (&live.name, &live.screen) else {
+            self.view_opened(id, Err("its session has no screen".to_owned()));
             return;
         };
-        if shown >= LIMIT {
-            live.view = View::Refused;
-            warn!(
-                "{id}: no live view: at most {LIMIT} agents are shown at once; it gets one \
-                 when another agent's session ends"
-            );
-            return;
-        }
         let title = title(name, id);
         let (screen, desktop) = (screen.clone(), self.desktop.clone());
-        live.view = View::Opening;
         self.report(id, async move {
             // Placed first, so it never opens in the user's way.
             let opened = match desktop.place_views().await {
@@ -77,47 +57,18 @@ impl State {
         });
     }
 
-    /// Opens the views that were refused, oldest first, while there is room.
-    pub(super) fn show_waiting(&mut self) {
-        let room = LIMIT.saturating_sub(self.shown_count());
-        let waiting: Vec<SessionId> = self
-            .sessions
-            .iter()
-            .filter(|(_, live)| live.view == View::Refused)
-            .map(|(id, _)| id)
-            // One that is ending can't take the room.
-            .filter(|id| self.sessions.state(*id) == Some(SessionState::Ready))
-            .take(room)
-            .collect();
-        for id in waiting {
-            if let Some(live) = self.sessions.data_mut(id) {
-                live.view = View::None;
-            }
-            self.open_view(id);
-        }
-    }
-
-    fn shown_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .filter(|(_, live)| live.view.shown())
-            .count()
-    }
-
     pub(super) fn view_opened(&mut self, id: SessionId, opened: Result<(), String>) {
-        let Some(live) = self.sessions.data_mut(id) else {
-            return;
-        };
         match opened {
             Ok(()) => {
-                live.view = View::Open;
                 info!("{id}: live view open");
+                self.step_view(Event::Opened(id));
             }
             Err(why) => {
                 warn!("{id}: no live view: {why}");
-                live.view = View::Failed(why);
-                // Its room goes to an agent that is waiting.
-                self.show_waiting();
+                if let Some(live) = self.sessions.data_mut(id) {
+                    live.view_failed = Some(why);
+                }
+                self.step_view(Event::Failed(id));
             }
         }
     }
@@ -126,21 +77,18 @@ impl State {
     /// they are. A view the desktop lost (it restarted, or the user closed
     /// the window) opens again first: opening an open view changes nothing.
     pub(super) fn watch(&self, reply: oneshot::Sender<Reply>) {
+        let shown = self.views.shown();
         let shown: Vec<(String, Arc<dyn ScreenProcess>)> = self
             .sessions
             .iter()
-            .filter(|(_, live)| live.view.shown())
+            .filter(|(id, _)| shown.contains(id))
             .filter_map(|(id, live)| Some((title(live.name.as_ref()?, id), live.screen.clone()?)))
             .collect();
         if shown.is_empty() {
             let _ = reply.send(Reply::Refused(self.nothing_to_watch()));
             return;
         }
-        let waiting = self
-            .sessions
-            .iter()
-            .filter(|(_, live)| live.view == View::Refused)
-            .count();
+        let waiting = self.views.waiting().len();
         let desktop = self.desktop.clone();
         tokio::spawn(async move {
             if desktop.place_views().await.is_ok() {
@@ -167,10 +115,10 @@ impl State {
         if self.sessions.open_count() == 0 {
             return "No agent is working, so there is nothing to watch.".to_owned();
         }
-        let failed = self.sessions.iter().find_map(|(_, live)| match &live.view {
-            View::Failed(why) => Some(why.clone()),
-            _ => None,
-        });
+        let failed = self
+            .sessions
+            .iter()
+            .find_map(|(_, live)| live.view_failed.clone());
         match failed {
             Some(why) => format!("No agent's screen can be shown: {why}."),
             None => "No agent's screen is ready to watch yet.".to_owned(),
