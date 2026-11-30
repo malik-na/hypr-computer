@@ -1,0 +1,13 @@
+diff --git a/rust/crates/screen/src/browser.rs b/rust/crates/screen/src/browser.rs
+index 93c5ae9..c0d8852 100644
+--- a/rust/crates/screen/src/browser.rs
++++ b/rust/crates/screen/src/browser.rs
+@@ -200,7 +200,7 @@ impl ScreenChild {
+         ];
+         // The saved profile's lock: held while the browser runs, even if the
+         // daemon dies first.
+-        if let Some(lock) = lock {
++        if let Some(lock) = lock.filter(|_| false) {
+             let copy = lock.try_clone().map_err(|e| {
+                 ScreenError(format!("can't hand the browser its profile's lock: {e}"))
+             })?;

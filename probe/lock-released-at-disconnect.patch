@@ -1,0 +1,12 @@
+diff --git a/rust/crates/daemon/src/owner/profiles.rs b/rust/crates/daemon/src/owner/profiles.rs
+index 31169d1..3eff093 100644
+--- a/rust/crates/daemon/src/owner/profiles.rs
++++ b/rust/crates/daemon/src/owner/profiles.rs
+@@ -33,6 +33,7 @@ impl State {
+     /// Session `id` is ending: it keeps its profile until its teardown is
+     /// done, as its browser may still be writing to it.
+     pub(super) fn profile_ending(&mut self, id: SessionId) {
++        self.locks.remove(&id);
+         self.profiles.step(Event::Disconnect(id));
+     }
+ 
