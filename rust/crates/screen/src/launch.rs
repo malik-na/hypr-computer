@@ -2,7 +2,8 @@
 //! screen's teardown ends it. It gets this screen as its display and nothing
 //! of the user's session: no other display, no session bus, and a runtime dir
 //! of the screen's own in place of the user's, whose sockets (the bus,
-//! Hyprland's, the portals') lead to the user's desktop.
+//! Hyprland's, the portals') lead to the user's desktop. It is told to use
+//! the daemon's filtering proxy (`http_proxy` and the like).
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -19,6 +20,7 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::apps::name_of;
 use crate::process::ScreenChild;
 
 /// How long an app may take to open its window before `launch` stops waiting.
@@ -32,6 +34,18 @@ const POLL: Duration = Duration::from_millis(10);
 const OUTPUT_TAIL: usize = 2000;
 /// How long an app that ended may take to hand over the last of its output.
 const DRAIN_TIME: Duration = Duration::from_millis(100);
+/// The variables that tell programs which proxy to use, set to the daemon's
+/// filtering proxy for every app.
+const PROXY_VARS: &[&str] = &[
+    "http_proxy",
+    "https_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+];
+/// The variables that would let programs go around it.
+const NO_PROXY_VARS: &[&str] = &["no_proxy", "NO_PROXY"];
 /// What would lead an app to the user's desktop instead of this screen.
 const USERS_SESSION: &[&str] = &[
     "DISPLAY",
@@ -43,7 +57,7 @@ const USERS_SESSION: &[&str] = &[
 impl ScreenChild {
     pub(crate) async fn start_app(&self, app: AppCommand) -> Result<Launched, ScreenError> {
         let command = self.app_command(&app.program, &app.args)?;
-        self.run_app(command).await
+        self.run_app(command, &name_of(&app.program)).await
     }
 
     /// A command that starts `program` as an app on this screen, with this
@@ -69,22 +83,33 @@ impl ScreenChild {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(self.group.as_raw_nonzero().get());
-        for name in USERS_SESSION {
+        for name in USERS_SESSION.iter().chain(NO_PROXY_VARS) {
             command.env_remove(name);
+        }
+        // Programs that honour these go through the user's site limits;
+        // programs that ignore them aren't limited.
+        let proxy = format!("http://{}", self.proxy);
+        for name in PROXY_VARS {
+            command.env(name, &proxy);
         }
         Ok(command)
     }
 
-    /// Starts `command`, made by [`Self::app_command`], and waits a while for
-    /// its window.
-    pub(crate) async fn run_app(&self, mut command: Command) -> Result<Launched, ScreenError> {
-        let before = self.status().await?.windows;
+    /// Starts `command`, made by [`Self::app_command`], as the app `name`,
+    /// and waits a while for its window.
+    pub(crate) async fn run_app(
+        &self,
+        mut command: Command,
+        name: &str,
+    ) -> Result<Launched, ScreenError> {
+        let before = self.status().await?;
         let mut child = command.spawn().map_err(|e| ScreenError(e.to_string()))?;
         // The command holds the parent's copies of what it hands the app.
         drop(command);
         let Some(pid) = child.id() else {
             return Err(ScreenError("it vanished as it started".to_owned()));
         };
+        self.apps.started(pid, name);
         let output = Output::default();
         let readers = [
             child.stdout.take().map(|out| output.keep(out)),
@@ -98,7 +123,11 @@ impl ScreenChild {
         let start = Instant::now();
         let mut ended = None;
         loop {
-            if self.status().await?.windows > before {
+            let now = self.status().await?;
+            if now.refused > before.refused {
+                return Ok(Launched::PasswordManager);
+            }
+            if now.windows > before.windows {
                 return Ok(Launched::Window { pid });
             }
             if ended.is_none()
@@ -111,6 +140,11 @@ impl ScreenChild {
                     // A launcher that ended well may have started the app.
                     let failed = !status.as_ref().is_ok_and(ExitStatus::success);
                     if failed || at.elapsed() >= AFTER_LAUNCHER {
+                        // The screen refuses a password manager's window as
+                        // it ends the app, which may be what ended it.
+                        if self.status().await?.refused > before.refused {
+                            return Ok(Launched::PasswordManager);
+                        }
                         for reader in readers.into_iter().flatten() {
                             let _ = tokio::time::timeout(DRAIN_TIME, reader).await;
                         }

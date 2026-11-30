@@ -202,6 +202,31 @@ path = "notice_buttons_spec.rs"
 name = "notice_fallback_spec"
 path = "notice_fallback_spec.rs"
 
+# #31 and #32, written from the spec by an independent test agent; helpers in spec31/ and spec32/.
+[[test]]
+name = "allowed_apps_spec"
+path = "allowed_apps_spec.rs"
+
+[[test]]
+name = "allow_command_spec"
+path = "allow_command_spec.rs"
+
+[[test]]
+name = "read_only_spec"
+path = "read_only_spec.rs"
+
+[[test]]
+name = "password_manager_spec"
+path = "password_manager_spec.rs"
+
+[[test]]
+name = "allowed_sites_spec"
+path = "allowed_sites_spec.rs"
+
+[[test]]
+name = "browser_proxy_spec"
+path = "browser_proxy_spec.rs"
+
 # The tiny Wayland app the tests put on a screen (see support/app.rs).
 [[bin]]
 name = "hc-test-app"
