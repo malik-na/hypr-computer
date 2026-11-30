@@ -88,7 +88,13 @@ fn the_socket_is_enabled_and_the_service_left_to_it() {
     assert!(
         socket.lines().any(|l| {
             let l = l.trim().to_ascii_lowercase();
-            ["removeonstop=yes", "removeonstop=true", "removeonstop=on", "removeonstop=1"].contains(&l.as_str())
+            [
+                "removeonstop=yes",
+                "removeonstop=true",
+                "removeonstop=on",
+                "removeonstop=1",
+            ]
+            .contains(&l.as_str())
         }),
         "the socket unit must say RemoveOnStop=yes, or a stale daemon.sock stays after it stops\n{socket}"
     );
@@ -101,10 +107,21 @@ fn the_socket_is_enabled_and_the_service_left_to_it() {
         }),
         "the service must run the installed daemon\n{service}"
     );
-    assert!(lab.enabled("hypr-computer.socket"), "{:?}", lab.systemctl_calls());
+    assert!(
+        lab.enabled("hypr-computer.socket"),
+        "{:?}",
+        lab.systemctl_calls()
+    );
     for call in lab.systemctl_calls() {
-        assert!(call.iter().any(|w| w == "--user"), "systemctl without --user: {call:?}");
-        let verb = call.iter().find(|w| !w.starts_with('-')).cloned().unwrap_or_default();
+        assert!(
+            call.iter().any(|w| w == "--user"),
+            "systemctl without --user: {call:?}"
+        );
+        let verb = call
+            .iter()
+            .find(|w| !w.starts_with('-'))
+            .cloned()
+            .unwrap_or_default();
         assert!(
             !(["start", "enable", "restart"].contains(&verb.as_str())
                 && call.iter().any(|w| w == "hypr-computer.service")),
@@ -133,7 +150,11 @@ fn the_command_on_path_is_the_installed_cli() {
     assert_eq!(ran.stdout.trim(), workspace_version());
 
     let ran = check(&lab, &link, &lab.path());
-    assert!(ran.success(), "the installed check must pass\n{}", ran.said());
+    assert!(
+        ran.success(),
+        "the installed check must pass\n{}",
+        ran.said()
+    );
 }
 
 #[test]
@@ -145,10 +166,26 @@ fn a_failing_self_check_fails_the_install_and_registers_no_client() {
 
     let ran = lab.install(&["--yes", "--no-system", "--clients=claude,gemini"]);
 
-    assert!(!ran.success(), "a failing self-check fails the install\n{}", ran.said());
-    assert!(!ran.checks("FAIL").is_empty(), "it shows the FAIL lines\n{}", ran.said());
-    assert_eq!(lab.entry("claude"), None, "no client is registered with a broken install");
-    assert_eq!(lab.entry("gemini"), None, "no client is registered with a broken install");
+    assert!(
+        !ran.success(),
+        "a failing self-check fails the install\n{}",
+        ran.said()
+    );
+    assert!(
+        !ran.checks("FAIL").is_empty(),
+        "it shows the FAIL lines\n{}",
+        ran.said()
+    );
+    assert_eq!(
+        lab.entry("claude"),
+        None,
+        "no client is registered with a broken install"
+    );
+    assert_eq!(
+        lab.entry("gemini"),
+        None,
+        "no client is registered with a broken install"
+    );
     assert!(
         lab.lib().join("hypr-computer").is_file(),
         "the install stays, so the user can fix it and re-run"
@@ -181,7 +218,11 @@ fn saved_profiles_and_user_settings_are_not_touched() {
 
     let after = keep(&lab);
     for (b, a) in before.iter().zip(&after) {
-        assert_eq!(diff(b, a), Vec::<String>::new(), "the install changed what it must not");
+        assert_eq!(
+            diff(b, a),
+            Vec::<String>::new(),
+            "the install changed what it must not"
+        );
     }
 }
 
