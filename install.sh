@@ -570,7 +570,8 @@ read_claude() {
   local out line scope
   CLAUDE_HAD=0 CLAUDE_SCOPE=user CLAUDE_CMD="" CLAUDE_ARGS=() CLAUDE_ADDED=0 CLAUDE_REMOVED=0
   has_agent claude || return 0
-  out=$(agent claude mcp get hypr-computer 2>/dev/null) || return 0
+  project_note
+  out=$(claude_cli mcp get hypr-computer 2>/dev/null) || return 0
   while IFS= read -r line; do
     line=${line#"${line%%[![:space:]]*}"}
     case "$line" in
@@ -581,14 +582,16 @@ read_claude() {
     esac
   done <<<"$out"
   if [ "$CLAUDE_SCOPE" = project ]; then
-    # A project's .mcp.json is its team's: never changed. What it hides in
-    # the user scope can't be read, so only an add is tried there.
-    project_note
+    # A project's .mcp.json is its team's: never changed.
     CLAUDE_HAD=0 CLAUDE_SCOPE=user CLAUDE_CMD="" CLAUDE_ARGS=()
   elif [ -n "$CLAUDE_CMD" ]; then CLAUDE_HAD=1
   else CLAUDE_HAD=2; fi
   return 0
 }
+
+# claude's CLI, run where no project is, so it sees the user's own scopes
+# (user, local) and never a project's .mcp.json, which would hide them.
+claude_cli() { (cd "$TMP" && agent claude "$@"); }
 
 # Says that the project's .mcp.json here, if it has a hypr-computer server,
 # is left as it is (claude's project scope is the team's, maybe in git).
@@ -617,11 +620,11 @@ point_claude() {
     info "claude: already registered"; return 0
   fi
   if [ "$CLAUDE_HAD" = 1 ]; then
-    agent claude mcp remove --scope "$CLAUDE_SCOPE" hypr-computer >/dev/null 2>&1 || {
+    claude_cli mcp remove --scope "$CLAUDE_SCOPE" hypr-computer >/dev/null 2>&1 || {
       warn "can't remove claude's hypr-computer server to point it at this install"; return 1; }
     CLAUDE_REMOVED=1
   fi
-  if agent claude mcp add --scope user hypr-computer -- "$shim" 2>&1 | sed 's/^/    /'; then
+  if claude_cli mcp add --scope user hypr-computer -- "$shim" 2>&1 | sed 's/^/    /'; then
     CLAUDE_ADDED=1; return 0
   fi
   restore_claude
@@ -632,11 +635,11 @@ point_claude() {
 # added, and adds back the one it removed, as read_claude() found it.
 restore_claude() {
   if [ "$CLAUDE_ADDED" = 1 ]; then
-    if agent claude mcp remove --scope user hypr-computer >/dev/null 2>&1; then CLAUDE_ADDED=0
+    if claude_cli mcp remove --scope user hypr-computer >/dev/null 2>&1; then CLAUDE_ADDED=0
     else warn "can't remove the hypr-computer server this install gave claude"; fi
   fi
   if [ "$CLAUDE_REMOVED" = 1 ]; then
-    if agent claude mcp add --scope "$CLAUDE_SCOPE" hypr-computer -- "$CLAUDE_CMD" "${CLAUDE_ARGS[@]}" >/dev/null 2>&1; then CLAUDE_REMOVED=0
+    if claude_cli mcp add --scope "$CLAUDE_SCOPE" hypr-computer -- "$CLAUDE_CMD" "${CLAUDE_ARGS[@]}" >/dev/null 2>&1; then CLAUDE_REMOVED=0
     else warn "can't put back claude's hypr-computer server ($CLAUDE_CMD ${CLAUDE_ARGS[*]})"; fi
   fi
   return 0
