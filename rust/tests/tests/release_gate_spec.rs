@@ -1,8 +1,8 @@
 //! #36: the release gate. `tests/live/record.sh` turns a live run's summary
 //! into a commit status, `tests/live/gate.sh` passes a commit only with a
 //! passing live run on every machine labelled in `tests/live/required` (the
-//! v1.0 bar: the live suite passes on both Macs, whatever Hyprland each
-//! runs), and
+//! v1.0 bar: the live suite passes on one Mac, `mac-1`, whatever Hyprland it
+//! runs; a second Mac later is one more line there), and
 //! `scripts/release.sh` refuses to release a commit the gate doesn't pass,
 //! before it asks anything or changes anything.
 //!
@@ -116,18 +116,19 @@ fn said(out: &Output) -> String {
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
-fn the_required_machines_are_both_macs() {
+fn the_required_machine_is_the_one_mac() {
     let required = fs::read_to_string(source().join("tests/live/required")).unwrap();
     let labels: Vec<&str> = required
         .lines()
         .map(|l| l.split('#').next().unwrap().trim())
         .filter(|l| !l.is_empty())
         .collect();
-    assert_eq!(labels, ["mac-1", "mac-2"]);
+    assert_eq!(labels, ["mac-1"]);
 }
 
 #[test]
 fn the_gate_passes_only_with_a_passing_run_on_every_required_machine() {
+    // mac-1 is required; mac-2 and ci are labels the gate doesn't need.
     let (a, b) = (passing("mac-1"), passing("mac-2"));
     let cases: Vec<(Vec<(&str, &str)>, bool)> = vec![
         (vec![], false),
@@ -135,8 +136,12 @@ fn the_gate_passes_only_with_a_passing_run_on_every_required_machine() {
         (vec![(&a.0, "failure"), (&b.0, b.1)], false),
         (vec![(&a.0, "pending"), (&b.0, b.1)], false),
         (vec![("ci", "success"), (&b.0, b.1)], false),
+        (vec![(&a.0, a.1)], true),
         (vec![(&a.0, a.1), (&b.0, b.1)], true),
-        (vec![("ci", "failure"), (&a.0, a.1), (&b.0, b.1)], true),
+        (
+            vec![("ci", "failure"), (&a.0, a.1), (&b.0, "failure")],
+            true,
+        ),
     ];
     for (statuses, passes) in cases {
         let gh = Gh::new();
@@ -174,7 +179,9 @@ fn a_passing_run_of_another_commit_does_not_count() {
         "ffffffffffffffffffffffffffffffffffffffff",
         &[(&a.0, a.1), (&b.0, b.1)],
     );
-    assert_eq!(gate(&gh, SHA).status.code(), Some(1));
+    let out = gate(&gh, SHA);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("mac-1"), "{}", said(&out));
 }
 
 fn summary(dir: &Path, changes: &[(&str, &str)]) -> PathBuf {
@@ -431,8 +438,8 @@ fn the_release_script_refuses_a_commit_without_a_passing_live_run() {
 fn the_release_script_goes_on_with_a_passing_live_run() {
     let release = Release::new();
     let gh = Gh::new();
-    let (a, b) = (passing("mac-1"), passing("mac-2"));
-    gh.statuses(&release.head, &[(&a.0, a.1), (&b.0, b.1)]);
+    let a = passing("mac-1");
+    gh.statuses(&release.head, &[(&a.0, a.1)]);
     let before = release.origin();
     let out = release.run(&gh, "n\n");
     let text = said(&out);

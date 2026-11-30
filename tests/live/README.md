@@ -73,9 +73,9 @@ Copy `summary` back the same way (`cat` it) before recording it.
 
 ## The release gate
 
-A release needs a passing live run of the commit being released on every machine labelled in [`required`](required) (one label per line: today `mac-1` and `mac-2`, the two Macs; the v1.0 bar is that the live suite passes on both, whatever Hyprland each runs). Results are kept as GitHub commit statuses, named `live suite (<label>)`, on the commit the run was at:
+A release needs a passing live run of the commit being released on every machine labelled in [`required`](required) (one label per line: today only `mac-1`, one Mac; the v1.0 bar is that the live suite passes on it, whatever Hyprland it runs. Adding a second Mac later is one more line in that file. Runs recorded under labels not in the file don't count, and don't hurt). Results are kept as GitHub commit statuses, named `live suite (<label>)`, on the commit the run was at:
 
-1. Run the suite on each laptop at the commit (above), and copy each `summary` back to a machine where `gh` is logged in.
+1. Run the suite on each required machine at the commit (above), and copy each `summary` back to a machine where `gh` is logged in.
 2. `HC_LIVE_MACHINE=<label> tests/live/record.sh <summary>` sets that commit's status for that machine (it refuses to record without a label): `success` only for a whole (`filtered=no`), clean (`clean=yes`), passing (`result=pass`) run, `failure` otherwise, with the counts and the Hyprland version, Claude Code version and architecture in its description. It reads the summary as data, never runs it.
 3. `tests/live/gate.sh <commit>` exits 0 only if the latest status of each required context is `success`; otherwise it exits 1 and names each machine whose run is missing. `scripts/release.sh` runs it on the commit it is about to release (`main`, before the version bump) and refuses to go on, before it asks or changes anything, when it fails.
 
