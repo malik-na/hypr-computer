@@ -1,9 +1,11 @@
 //! hypr-computer: the user's commands. The daemon owns every agent's
 //! session, so each command asks it, on its control socket, and prints the
-//! answer. Without a daemon, no agent is working. Only `profile` doesn't ask
-//! it: profiles are the user's files.
+//! answer. Without a daemon, no agent is working. `allow` and `profile` are
+//! the exceptions: the limits are a file the daemon reads (`allow.rs`), and
+//! profiles are the user's folders (`profile.rs`).
 #![forbid(unsafe_code)]
 
+mod allow;
 mod profile;
 
 use std::io::{self, BufRead, BufReader, Write};
@@ -27,11 +29,28 @@ const COMMANDS: &str = "usage: hypr-computer <command>
   resume <agent>   let them go on
   take <agent>     take over that agent's screen: your pointer and keys go to it
   give             hand back the agent's screen you took over
-  log <agent>      show what the agents of that name, or that session number, did";
+  log <agent>      show what the agents of that name, or that session number, did
+
+  allow APP[,APP...]... [--sites SITE[,SITE...]] [--for DURATION]
+                   let every agent use only these apps (`browser` is the one
+                   open_url starts), and its browser only these sites
+  allow --sites SITE[,SITE...] [--for DURATION]
+  allow --read-only [--for DURATION]
+                   let every agent only look at its screen
+  allow [--list]   show the limits in force
+  allow --off      lift every limit
+
+  Each allow replaces the limits before it. --for (30m, 2h, 1h30m) ends
+  them after that long. Password managers are never allowed.";
 
 fn main() -> ExitCode {
     let usage = format!("{COMMANDS}\n{}", profile::USAGE);
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [word, rest @ ..] = args.as_slice()
+        && word == "allow"
+    {
+        return allow::run(rest, &usage);
+    }
     let command = match args.as_slice() {
         [help] if ["help", "-h", "--help"].contains(&help.as_str()) => {
             println!("{usage}");

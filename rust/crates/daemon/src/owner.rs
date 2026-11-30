@@ -13,6 +13,7 @@ use std::time::Duration;
 use adapters::profiles::ProfileStore;
 use domain::control::Reply;
 use domain::lifecycle::{Effect, Event, SessionState};
+use domain::limits::{Action, Refusal as LimitRefusal};
 use domain::notice::Notices;
 use domain::profiles::{ProfileName, Profiles};
 use domain::stop::{self, Stops};
@@ -27,6 +28,8 @@ use tokio_util::sync::CancellationToken;
 use tools::{Admit, Call, Refusal};
 use tracing::info;
 
+use crate::landing::Landing;
+use crate::limits::LimitsFile;
 use crate::log::{ActionLog, SessionLog};
 
 mod notices;
@@ -133,33 +136,25 @@ struct Live {
     taken_over: bool,
 }
 
-/// What the owner reaches outside the daemon.
-pub struct Outside {
-    pub clock: Arc<dyn Clock>,
-    pub screens: Arc<dyn Screens>,
-    pub desktop: Arc<dyn Desktop>,
-    pub notifications: Arc<dyn Notifications>,
-    /// The saved profiles; `None` without a home to keep them in.
-    pub profiles: Option<ProfileStore>,
-}
-
 /// A handle to the owner. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct Owner {
     tx: mpsc::UnboundedSender<Msg>,
+    /// The user's limits, which every session's calls go by.
+    limits: Arc<LimitsFile>,
 }
 
 impl Owner {
     /// Starts the owner. It runs until [`Owner::stop`] and then until every
     /// session is gone.
-    pub fn spawn(outside: Outside) -> (Owner, JoinHandle<()>) {
-        let Outside {
-            clock,
-            screens,
-            desktop,
-            notifications,
-            profiles: store,
-        } = outside;
+    pub fn spawn(
+        clock: Arc<dyn Clock>,
+        screens: Arc<dyn Screens>,
+        desktop: Arc<dyn Desktop>,
+        notifications: Arc<dyn Notifications>,
+        limits: Arc<LimitsFile>,
+        store: Option<ProfileStore>,
+    ) -> (Owner, JoinHandle<()>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let hearing = tokio::spawn(hear(notifications.clone(), tx.clone()));
         let state = State {
@@ -183,7 +178,7 @@ impl Owner {
             // "Done" for the sessions that just ended, before the daemon exits.
             let _ = tokio::time::timeout(FLUSH_GRACE, notifications.flush()).await;
         });
-        (Owner { tx }, owner)
+        (Owner { tx, limits }, owner)
     }
 
     /// Opens a session for a new connection, which `connection` closes;
@@ -196,6 +191,7 @@ impl Owner {
             id,
             reason: EndReason::Disconnected,
             tx: self.tx.clone(),
+            limits: self.limits.clone(),
         })
     }
 
@@ -257,6 +253,7 @@ pub struct Ticket {
     id: SessionId,
     reason: EndReason,
     tx: mpsc::UnboundedSender<Msg>,
+    limits: Arc<LimitsFile>,
 }
 
 impl Ticket {
@@ -266,6 +263,7 @@ impl Ticket {
         Gate {
             id: self.id,
             tx: self.tx.clone(),
+            limits: self.limits.clone(),
             log: log.session(self.id),
         }
     }
@@ -284,11 +282,12 @@ impl Drop for Ticket {
     }
 }
 
-/// Lets one session's tool calls through, as its lifecycle allows, and
-/// logs them.
+/// Lets one session's tool calls through, as its lifecycle and the user's
+/// limits allow, and logs them.
 pub struct Gate {
     id: SessionId,
     tx: mpsc::UnboundedSender<Msg>,
+    limits: Arc<LimitsFile>,
     log: SessionLog,
 }
 
@@ -313,12 +312,17 @@ impl Admit for Gate {
             self.tx
                 .send(Msg::ToolCall(self.id, reply))
                 .map_err(|_| stopping())?;
-            answer.await.map_err(|_| stopping())?
+            let screen = answer.await.map_err(|_| stopping())??;
+            Ok(Arc::new(Landing::new(screen, self.limits.clone())) as Arc<dyn Screen>)
         })
     }
 
     fn log(&self, call: &Call<'_>) {
         self.log.record(call);
+    }
+
+    fn allows(&self, action: Action<'_>) -> Result<(), LimitRefusal> {
+        self.limits.check(action)
     }
 }
 

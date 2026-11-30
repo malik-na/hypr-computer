@@ -62,6 +62,9 @@ pub enum Launched {
         failed: bool,
         output: String,
     },
+    /// Its window was a password manager's or a password prompt's, which
+    /// the screen never shows: the window was refused and the app ended.
+    PasswordManager,
 }
 
 /// A point on a screen, in pixels from its top-left corner.
@@ -161,6 +164,13 @@ pub trait Screen: Send + Sync {
     fn open_page(&self, page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
         let _ = page;
         Box::pin(async { Err(ScreenError("this screen has no browser".to_owned())) })
+    }
+    /// The app whose window is in front: the file name of the program
+    /// [`Screen::launch`] started that the window belongs to (that program's
+    /// or a child's of it), or `domain::limits::BROWSER` for the browser's.
+    /// `None` with no window in front, or one no launch made.
+    fn front_app(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { None })
     }
     /// The guard is done with this screen for the tool call it was given
     /// for: `Some(why)` if the call was stopped on the way, and the agent
