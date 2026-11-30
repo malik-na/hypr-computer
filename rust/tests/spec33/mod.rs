@@ -783,10 +783,16 @@ impl World {
     }
 
     pub fn start_in(env: Env) -> Self {
+        Self::start_with_prelude(env, "")
+    }
+
+    /// As `start_in`, the browser's wrapper first running the sh commands
+    /// `prelude` (see `browser::Wrapper::with_prelude`).
+    pub fn start_with_prelude(env: Env, prelude: &str) -> Self {
         let real = browser::find();
         let found = real.is_some();
         let real = real.unwrap_or_else(|| PathBuf::from("/nonexistent/chromium"));
-        let wrapper = browser::Wrapper::new(&env, &real, &[]);
+        let wrapper = browser::Wrapper::with_prelude(&env, &real, &[], prelude);
         let daemon = Daemon::with_browser(&env, wrapper.path());
         let web = web::Web::start();
         web.page(
