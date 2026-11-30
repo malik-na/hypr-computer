@@ -5,13 +5,15 @@
 //! # The interface these tests assume
 //!
 //! **Who is walled off.** "The daemon and everything it runs": the daemon
-//! process, every process it starts, and each agent's screen
-//! (`hypr-computer-screen`). **Not** the agent's apps: a screen's children
-//! (`launch_app` programs, the agent's browser) and everything under them
-//! keep their network, as #39 says ("apart from what the agent's apps
-//! need"; a per-agent wall is out of scope). A proxy split out into a
-//! process of its own counts as the daemon's, so these tests hold whether
-//! the proxy runs inside the daemon or beside it.
+//! process and every program of ours it starts, that is each agent's screen
+//! (`hypr-computer-screen`) and any other `hypr-computer-*` helper. **Not**
+//! the agent's apps: whatever else the daemon or a screen starts
+//! (`launch_app` programs, the agent's browser, which the daemon starts
+//! itself today) and everything under them keep their network, as #39
+//! says ("apart from what the agent's apps need"; a per-agent wall is out
+//! of scope). A proxy split out into a `hypr-computer-*` process of its own
+//! counts as the daemon's, so these tests hold whether the proxy runs
+//! inside the daemon or beside it.
 //!
 //! **What they may hold.** Across those processes, the only inet sockets
 //! (TCP, UDP, raw or packet, IPv4 or IPv6) are the proxy's (#32):
@@ -255,9 +257,17 @@ pub fn is_screen(pid: u32) -> bool {
     })
 }
 
-/// The walled-off processes: the daemon and every process under it, but
-/// not what a screen starts (the agent's apps). Each with its program's
-/// file name.
+/// Whether `pid` runs one of our programs (`hypr-computer-*`).
+pub fn is_ours(pid: u32) -> bool {
+    program_of(pid).is_some_and(|p| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("hypr-computer"))
+    })
+}
+
+/// The walled-off processes: the daemon and the processes of ours under it
+/// (screens, helpers), but none of the agent's apps (any other program, and
+/// what runs under it). Each with its program's file name.
 pub fn walled(daemon: u32) -> Vec<(u32, String)> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for pid in all_pids() {
@@ -271,10 +281,11 @@ pub fn walled(daemon: u32) -> Vec<(u32, String)> {
         let name = program_of(pid)
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "?".to_owned());
-        out.push((pid, name));
-        if pid == daemon || !is_screen(pid) {
-            todo.extend(children.get(&pid).into_iter().flatten().copied());
+        if pid != daemon && !is_ours(pid) {
+            continue;
         }
+        out.push((pid, name));
+        todo.extend(children.get(&pid).into_iter().flatten().copied());
     }
     out
 }
