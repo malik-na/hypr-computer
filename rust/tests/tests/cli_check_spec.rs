@@ -30,7 +30,7 @@ fn assert_passes(ran: &Ran) {
         ran.said()
     );
     assert_eq!(
-        ran.stdout.lines().filter(|l| !l.trim().is_empty()).last().map(str::trim),
+        ran.stdout.lines().filter(|l| !l.trim().is_empty()).next_back().map(str::trim),
         Some(READY),
         "a passing check ends with {READY:?}\n{}",
         ran.said()
