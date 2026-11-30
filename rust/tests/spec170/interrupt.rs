@@ -142,6 +142,70 @@ pub fn run_interrupted_on_change(lab: &Lab, mut cmd: Command, watch: &Path) -> (
     (ran, sent)
 }
 
+/// Runs `cmd` in its own process group and sends the group SIGINT the
+/// first time `now` holds (polled every half millisecond). Returns how it
+/// ended and whether the signal was sent.
+pub fn run_interrupted_when(lab: &Lab, mut cmd: Command, now: impl Fn() -> bool) -> (Ran, bool) {
+    let out = lab.env.path("watched.out");
+    let err = lab.env.path("watched.err");
+    let mut child = cmd
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&out).unwrap())
+        .stderr(fs::File::create(&err).unwrap())
+        .spawn()
+        .unwrap();
+    let pgid = child.id();
+    let deadline = Instant::now() + INSTALL_TIMEOUT;
+    let mut sent = false;
+    let status = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            break None;
+        }
+        if !sent && now() {
+            let _ = Command::new("kill")
+                .args(["-INT", "--", &format!("-{pgid}")])
+                .status();
+            sent = true;
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    };
+    let status = match status {
+        Some(s) => Some(s),
+        None => {
+            let _ = child.kill();
+            wait_exit(&mut child, Duration::from_secs(5))
+        }
+    };
+    let ran = Ran {
+        code: status.and_then(|s| s.code()),
+        stdout: fs::read_to_string(&out).unwrap_or_default(),
+        stderr: fs::read_to_string(&err).unwrap_or_default(),
+    };
+    (ran, sent)
+}
+
+/// The inode of each file in ~/.local/lib/hypr-computer when the fake
+/// systemctl sent its signal, by name.
+pub fn inodes_at_interrupt(lab: &Lab) -> Vec<(String, u64)> {
+    fs::read_to_string(lab.state().join("interrupt-inodes"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (inode, name) = l.split_once(' ')?;
+            Some((name.to_owned(), inode.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The inode of each file in `dir` now, by name.
+pub fn inodes(dir: &Path) -> Vec<(String, u64)> {
+    listing(dir).into_iter().map(|(n, i, _)| (n, i)).collect()
+}
+
 /// A v0.8 (Python) install as v0.8's installer left it: its folder at
 /// `~/.local/share/hypr-computer` with `server.py`, `bin/hypr-computer`,
 /// `.claude-plugin/plugin.json` (0.8.0) and saved profiles inside, the
