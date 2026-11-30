@@ -44,6 +44,9 @@ info() { printf '    %s\n' "$*"; }
 warn() { printf '    \033[33m%s\033[0m\n' "$*"; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 run()  { if [ "$DRY" = 1 ]; then info "[dry-run] $*"; else "$@"; fi; }
+# Saved browser profiles (the Rust version's, #124) live in $DIR/profiles: whenever
+# the install folder is swapped, they move with it, never copied and never deleted.
+keep_profiles() { if [ -e "$1/profiles" ] && [ ! -e "$2/profiles" ]; then mv "$1/profiles" "$2/profiles"; fi; }
 version_of() { sed -n 's/.*"version": *"\([^"]*\)".*/v\1/p' "$1/.claude-plugin/plugin.json" 2>/dev/null | head -1 || true; }
 
 step "Checking this machine"
@@ -131,12 +134,12 @@ else
     rm -rf "$DIR.new" && mkdir -p "$DIR.new"
     curl -fsSL "$REPO/archive/refs/$kind/$REF.tar.gz" | tar xz -C "$DIR.new" --strip-components 1
     rm -rf "$DIR.prev"; [ -e "$DIR" ] && mv "$DIR" "$DIR.prev"; mv "$DIR.new" "$DIR"
-    [ -e "$DIR.prev" ] && FROM=prev-dir
+    [ -e "$DIR.prev" ] && FROM=prev-dir && keep_profiles "$DIR.prev" "$DIR"
   fi
 fi
 if [ "$DRY" = 0 ] && [[ $REF == v* ]] && [ "$(version_of "$DIR")" != "$REF" ]; then
   found=$(version_of "$DIR")
-  if [ "$FROM" = prev-dir ]; then rm -rf "$DIR" && mv "$DIR.prev" "$DIR"
+  if [ "$FROM" = prev-dir ]; then keep_profiles "$DIR" "$DIR.prev" && rm -rf "$DIR" && mv "$DIR.prev" "$DIR"
   elif [ -n "$FROM" ]; then git -C "$DIR" -c advice.detachedHead=false checkout --quiet --force "$FROM"
   else rm -rf "$DIR"; fi
   die "release $REF is broken: its plugin.json says ${found:-no version}. Nothing was changed; please report it at $REPO/issues"
@@ -149,6 +152,8 @@ elif [ "$DRY" = 0 ]; then
   [ -n "$FROM" ] && exec bash "$DIR/install.sh" "${ARGS[@]}" --from="$FROM"
 fi
 fi
+# v0.8.0's installer, handing over, left the profiles in $DIR.prev.
+[ "$FROM" = prev-dir ] && [ "$DRY" = 0 ] && keep_profiles "$DIR.prev" "$DIR"
 
 if [ "$SYSTEM" = 1 ]; then
   step "System packages"
@@ -166,6 +171,7 @@ step "Self-check"
 if [ "$DRY" = 1 ]; then info "[dry-run] uv run --quiet --script $DIR/server.py --check"
 elif ! uv run --quiet --script "$DIR/server.py" --check | sed 's/^/    /'; then
   if [ "$FROM" = prev-dir ]; then
+    keep_profiles "$DIR" "$DIR.prev"
     rm -rf "$DIR.failed"; mv "$DIR" "$DIR.failed"; mv "$DIR.prev" "$DIR"
     die "the new version failed its self-check, so the previous one was restored. See the FAIL lines above."
   elif [ -n "$FROM" ]; then
