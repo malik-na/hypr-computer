@@ -11,6 +11,7 @@ mod args;
 mod registry;
 
 // One line per tool (rustfmt keeps them sorted):
+mod batch;
 mod click;
 mod drag;
 mod key;

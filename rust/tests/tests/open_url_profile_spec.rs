@@ -5,7 +5,8 @@
 //! top of spec33/mod.rs.
 //!
 //! The tests that need a browser pass with a SKIPPED note where no
-//! Chromium-family browser is installed (or `HC33_BROWSER=none`).
+//! Chromium-family browser is installed (or `HC_BROWSER=none`); on CI
+//! (`CI=true`) they fail instead, unless `HC_BROWSER=none` is set.
 #![forbid(unsafe_code)]
 
 #[path = "../spec33/mod.rs"]
