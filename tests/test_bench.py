@@ -177,3 +177,11 @@ def test_a_rust_run_needs_binaries_to_run():
     r = subprocess.run([sys.executable, os.path.join(BENCH, "run.py"), "--host", "local", "--target", "rust",
                         "--setup-only"], capture_output=True, text=True)
     assert r.returncode != 0 and "--rust-bin" in r.stderr + r.stdout
+
+
+def test_both_versions_can_run_under_the_same_neutral_prompt():
+    # The comparison runs v0.8 and Rust under one prompt; v0.8's own prompt stays as a reference run.
+    assert bench.system_prompt("rust", "hypr-computer", "neutral") == bench.NEUTRAL_SYSTEM_PROMPT
+    assert bench.system_prompt("v0.8", "hypr-computer", "neutral") == bench.NEUTRAL_SYSTEM_PROMPT
+    assert bench.system_prompt("v0.8", "hypr-computer", "own") == bench.SYSTEM_PROMPT
+    assert bench.system_prompt("v0.8", "cua-driver", "own") == bench.GENERIC_SYSTEM_PROMPT
