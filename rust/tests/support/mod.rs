@@ -13,6 +13,9 @@ mod image;
 pub use desktop::Desktop;
 pub use image::Image;
 
+#[path = "../spec38/renderer.rs"]
+pub mod renderer;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -178,6 +181,7 @@ impl Env {
             .env("HOME", self.path("home"))
             .env("XDG_RUNTIME_DIR", self.runtime_dir())
             .env("RUST_BACKTRACE", "1");
+        renderer::apply(&mut cmd);
         cmd
     }
 }
@@ -222,6 +226,8 @@ pub fn files_in(dir: &Path) -> Option<Vec<String>> {
 pub struct Daemon {
     child: Child,
     log: PathBuf,
+    /// What its real screens must say they render with (#38).
+    renderer: renderer::Check,
 }
 
 impl Daemon {
@@ -246,7 +252,12 @@ impl Daemon {
             .stderr(file)
             .spawn()
             .unwrap();
-        let mut daemon = Daemon { child, log };
+        let renderer = renderer::Check::of(&cmd);
+        let mut daemon = Daemon {
+            child,
+            log,
+            renderer,
+        };
         daemon.wait_until_listening();
         daemon
     }
@@ -335,6 +346,7 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.renderer.verify(&self.log());
     }
 }
 
