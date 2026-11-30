@@ -124,7 +124,7 @@ p = sys.argv[1]; d = json.load(open(p))
 d["mcpServers"]["hypr-computer"]["env"] = {"HYPR_COMPUTER_MAX_EDGE": "1024"}
 json.dump(d, open(p, "w"), indent=2)
 PY
-  echo '[screen]\nwidth = 1440' >"$HOME/.config/hypr-computer/config.toml"
+  printf '[screen]\nwidth = 1440\n' >"$HOME/.config/hypr-computer/config.toml"
   local p
   for p in work bank; do
     mkdir -p "$DIR/profiles/$p/Default"
@@ -197,6 +197,7 @@ no_python_left_in_clients() {
 }
 # Whether the installed files $2... are byte for byte the staged release $1's.
 same_as() { local stage=$1 f; shift; for f in "$@"; do cmp -s "$LIB/$f" "$stage/$f" || return 1; done; }
+settings_kept() { [ "$(cat "$HOME/.config/hypr-computer/config.toml")" = "$(printf '[screen]\nwidth = 1440')" ]; }
 daemon_running() { pgrep -f "$HOME/.local/lib/hypr-computer/" >/dev/null 2>&1; }
 
 # The checks every successful cutover passes.
@@ -212,7 +213,7 @@ cut_over_checks() {
   check "no client still starts the Python server" no_python_left_in_clients
   check "other servers, settings and the entry's env are kept" others_kept
   check "the profiles are kept, byte for byte" '[ "$(snap_dir "$DIR/profiles")" = "$profiles" ]'
-  check "the user settings are kept" '[ "$(cat "$HOME/.config/hypr-computer/config.toml")" = "$(printf "[screen]\\nwidth = 1440")" ]'
+  check "the user settings are kept" settings_kept
   check "the Python install is gone; only the profiles stay" '[ "$(ls -A "$DIR")" = profiles ]'
   check "nothing is left beside it" '! ls -d "$DIR".prev "$DIR".new "$DIR".failed 2>/dev/null'
   check "no uv and no Python ran" '[ ! -s "$HC_FAKE_STATE/forbidden.log" ] || { cat "$HC_FAKE_STATE/forbidden.log"; false; }'
