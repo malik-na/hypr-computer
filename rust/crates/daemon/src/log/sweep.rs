@@ -54,8 +54,10 @@ impl ActionLog {
     }
 
     /// Whether the log `name` is of another daemon that is still running:
-    /// its run (`<start>-<pid>`) has a pid that is alive. A pid reused since
-    /// only keeps the log longer.
+    /// its run (`<start>-<pid>`) has a pid that is alive and isn't this
+    /// daemon's (an earlier daemon with this pid has ended: in a pid
+    /// namespace each daemon may get the same one). A pid reused since by
+    /// another process only keeps the log longer.
     fn another_daemons(&self, name: &str) -> bool {
         let Some((run, _)) = name.split_once(".session-") else {
             return false;
@@ -63,7 +65,8 @@ impl ActionLog {
         let pid = run
             .rsplit('-')
             .next()
-            .filter(|pid| pid.parse::<u32>().is_ok());
-        run != self.run && pid.is_some_and(|pid| Path::new("/proc").join(pid).exists())
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .filter(|&pid| pid != std::process::id());
+        run != self.run && pid.is_some_and(|pid| Path::new("/proc").join(pid.to_string()).exists())
     }
 }
