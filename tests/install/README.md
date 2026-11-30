@@ -437,6 +437,18 @@ cutover) and that fails, the client keeps the registration it had:
   (the folder read-only, the file system full) leaves the file byte for byte
   as it was, with its mode, and no temp file in its folder.
   `hypr-computer register` exits non-zero then, naming the file.
+- **claude's scopes** (owner's decision, after the verifier's review):
+  re-pointing and uninstalling touch only claude's user and local scope. A
+  project's `./.mcp.json` (shared with a team, maybe in git) is never
+  changed: its `hypr-computer` entry stays byte for byte, and the output
+  names `.mcp.json`. With `hypr-computer` in both local and user scope, a
+  failed add puts back only what the installer removed (the user-scope entry
+  is never removed in the local one's place). A user-scope `hypr-computer`
+  that is an http or sse server (`claude mcp get` shows no command for it)
+  is never removed. The fake `claude` keeps each scope apart (see its
+  header): `get` shows local over project over user, `remove` without
+  `--scope` refuses a name in more than one, project entries are in
+  `./.mcp.json` of the directory it runs in.
 - The install names each client it couldn't point (the "Needs manual setup"
   line) and otherwise ends as it would have.
 - **In the cutover**, a client still registered to the Python server would
