@@ -49,11 +49,21 @@ fn very_slow_agent(world: &mut World, name: &str) -> Agent {
     }
 }
 
+/// Whether an event is a call's input.
+type IsInput = fn(&Event) -> bool;
+
+/// Whether a call has started its program.
+type Begun<'a> = Box<dyn Fn() -> bool + 'a>;
+
 /// The calls that give a slow app input it reads in one go, and whether
 /// the input is the call's: a scroll's wheel turns, a combination's keys.
-fn input_calls() -> Vec<(&'static str, Value, fn(&Event) -> bool)> {
+fn input_calls() -> Vec<(&'static str, Value, IsInput)> {
     vec![
-        ("scroll", json!({"x": 640, "y": 400, "amount": 50}), is_wheel),
+        (
+            "scroll",
+            json!({"x": 640, "y": 400, "amount": 50}),
+            is_wheel,
+        ),
         ("key", json!({"keys": "ctrl+shift+alt+k"}), is_key_press),
     ]
 }
@@ -138,7 +148,7 @@ fn a_launch_or_open_url_waiting_for_a_window_ends_stopped_at_once() {
             spec31::quote(&started.to_string_lossy())
         ),
     );
-    let calls: Vec<(&str, Value, Box<dyn Fn() -> bool + '_>)> = vec![
+    let calls: Vec<(&str, Value, Begun)> = vec![
         (
             "launch_app",
             json!({"app": windowless.display().to_string()}),
@@ -156,7 +166,7 @@ fn a_launch_or_open_url_waiting_for_a_window_ends_stopped_at_once() {
         let what = format!("the {tool} {args} in progress when the user stopped");
         let call = agent.shim.begin(tool, args.clone());
         assert!(
-            spec31::wait_until(spec31::TIMEOUT, || begun()),
+            spec31::wait_until(spec31::TIMEOUT, begun),
             "{tool} {args} never started its program"
         );
         // Still waiting for a window that never comes.
