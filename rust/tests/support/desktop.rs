@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::hyprland::{Hyprland, SIGNATURE};
+use super::hyprland::{End, Hyprland, SIGNATURE};
 use super::{Env, Image, TIMEOUT, bin};
 
 /// The app id every live view has.
@@ -73,6 +73,26 @@ impl Desktop {
             let _ = std::fs::remove_file(file);
         }
         (self.compositor, self.stdin, self.stdout) = compositor(&self.socket);
+    }
+
+    /// Restarts Hyprland, as the user does when it is updated or crashes: the
+    /// instance ends as `end` says, every window goes, and a new instance,
+    /// called `signature`, comes up on the same Wayland socket. Returns the
+    /// instance that ended, with the requests it got.
+    pub fn restart_hyprland(&mut self, end: End, signature: &str) -> Hyprland {
+        self.hyprland.stop(end);
+        self.restart();
+        let dir = self.socket.parent().unwrap().to_path_buf();
+        let wayland = self
+            .socket
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        std::mem::replace(
+            &mut self.hyprland,
+            Hyprland::start_as(&dir, signature, &wayland),
+        )
     }
 
     /// Points `cmd` (the daemon) at this desktop, as a Hyprland session does.
