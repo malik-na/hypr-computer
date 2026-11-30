@@ -12,6 +12,7 @@ name = "hypr-computer"
 path = "src/main.rs"
 
 [dependencies]
+adapters.workspace = true
 domain.workspace = true
 
 [lints]

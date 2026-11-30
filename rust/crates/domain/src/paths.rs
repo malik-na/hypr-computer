@@ -12,6 +12,8 @@ pub const SOCKET_NAME: &str = "daemon.sock";
 /// The file name of the socket the `hypr-computer` commands use, inside
 /// [`DIR_NAME`].
 pub const CONTROL_NAME: &str = "control.sock";
+/// The file name of the limits `hypr-computer allow` sets, inside [`DIR_NAME`] (`limits::Limits::record`).
+pub const LIMITS_NAME: &str = "limits";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeDirError {
@@ -57,6 +59,47 @@ pub fn daemon_socket(runtime_dir: Option<&OsStr>) -> Result<PathBuf, RuntimeDirE
 /// `$XDG_RUNTIME_DIR`.
 pub fn control_socket(runtime_dir: Option<&OsStr>) -> Result<PathBuf, RuntimeDirError> {
     Ok(daemon_dir(runtime_dir)?.join(CONTROL_NAME))
+}
+
+/// The limits `hypr-computer allow` sets, given the value of `$XDG_RUNTIME_DIR`: in the runtime dir, so
+/// they hold across a restart of the daemon and end with the login session.
+pub fn limits_file(runtime_dir: Option<&OsStr>) -> Result<PathBuf, RuntimeDirError> {
+    Ok(daemon_dir(runtime_dir)?.join(LIMITS_NAME))
+}
+
+/// hypr-computer's own dir in the user's state dir:
+/// `$XDG_STATE_HOME/hypr-computer`, or `~/.local/state/hypr-computer`.
+pub fn state_dir(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    xdg_dir(xdg_state_home, home, ".local/state")
+}
+
+/// The user's settings: `$XDG_CONFIG_HOME/hypr-computer/config.toml`, or
+/// `~/.config/hypr-computer/config.toml`.
+pub fn config_file(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    Some(xdg_dir(xdg_config_home, home, ".config")?.join("config.toml"))
+}
+
+/// hypr-computer's dir in an XDG base dir: in `$XDG_..._HOME` (`xdg`), or in
+/// `~/<default>` when that is unset, empty or not absolute, as the XDG spec
+/// says. `None` if neither gives an absolute path.
+fn xdg_dir(xdg: Option<&OsStr>, home: Option<&OsStr>, default: &str) -> Option<PathBuf> {
+    let absolute =
+        |dir: Option<&OsStr>| dir.map(PathBuf::from).filter(|d: &PathBuf| d.is_absolute());
+    let base = match absolute(xdg) {
+        Some(base) => base,
+        None => absolute(home)?.join(default),
+    };
+    Some(base.join(DIR_NAME))
+}
+
+/// The action log's dir, inside [`state_dir`].
+pub const LOG_NAME: &str = "log";
+
+/// The folder that holds the saved browser profiles:
+/// `$XDG_DATA_HOME/hypr-computer/profiles`, or
+/// `~/.local/share/hypr-computer/profiles`.
+pub fn profiles_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    Some(xdg_dir(xdg_data_home, home, ".local/share")?.join("profiles"))
 }
 
 /// The user's desktop's Wayland socket, given the values of

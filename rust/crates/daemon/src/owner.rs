@@ -5,23 +5,36 @@
 //! A connection holds a [`Ticket`] that ends its session when dropped, so a
 //! session ends however its connection ends: closed, broken, or a panic.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
+use adapters::profiles::{ProfileLock, ProfileStore};
 use domain::control::Reply;
 use domain::lifecycle::{Effect, Event, SessionState};
+use domain::limits::{Action, Refusal as LimitRefusal};
+use domain::notice::Notices;
+use domain::profiles::{ProfileName, Profiles};
 use domain::stop::{self, Stops};
 use domain::takeover::TakeOvers;
 use domain::{EndReason, SessionId, Sessions};
-use ports::{BoxFuture, Clock, Desktop, Screen, ScreenProcess, Screens, UserInput};
+use ports::{
+    BoxFuture, Clock, Desktop, Heard, Notifications, Screen, ScreenProcess, Screens, UserInput,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tools::Admit;
+use tools::{Admit, Call, Refusal};
 use tracing::info;
 
+use crate::landing::Landing;
+use crate::limits::LimitsFile;
+use crate::log::{ActionLog, SessionLog};
+
+mod notices;
 mod pass;
+mod profiles;
 mod stop_one;
 mod stops;
 mod take;
@@ -34,6 +47,12 @@ enum Msg {
     Introduce(SessionId, String),
     Disconnect(SessionId, EndReason),
     ToolCall(SessionId, oneshot::Sender<Admission>),
+    /// An `open_url` of the session, naming a saved profile or none.
+    Browse(
+        SessionId,
+        Option<ProfileName>,
+        oneshot::Sender<profiles::Browse>,
+    ),
     /// An event of a tool call in progress (`domain::stop`), and where its
     /// effects go.
     Input(
@@ -44,6 +63,10 @@ enum Msg {
     /// ended.
     Dropped(SessionId, u64),
     Screen(SessionId, News),
+    /// What the notification service did.
+    Heard(Heard),
+    /// The service didn't answer a session's notice in time.
+    NoticeTimeout(SessionId),
     /// `hypr-computer watch`.
     Watch(oneshot::Sender<Reply>),
     /// `hypr-computer stop`.
@@ -61,10 +84,24 @@ enum Msg {
     /// `hypr-computer take <agent>`.
     Take(String, oneshot::Sender<Reply>),
     Stop,
+    /// Stopping, the owner has waited long enough for the notification
+    /// service's answers.
+    GiveUp,
 }
 
+/// How long a stopping daemon waits for the notification service to answer
+/// for sessions that have ended, to replace their notices.
+const NOTICE_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a stopping daemon waits for its last notifications to be sent.
+const FLUSH_GRACE: Duration = Duration::from_secs(1);
+
+/// The longest a stopping owner spends on the notices once its sessions are
+/// gone: its caller's time for it must leave room for this.
+pub const NOTICES_GRACE: Duration = NOTICE_GRACE.saturating_add(FLUSH_GRACE);
+
 /// The answer to a tool call: the screen to run it on, or why not.
-type Admission = Result<Arc<dyn Screen>, String>;
+type Admission = Result<Arc<dyn Screen>, Refusal>;
 
 /// What a screen task saw.
 enum News {
@@ -103,6 +140,8 @@ struct Live {
 #[derive(Clone, Debug)]
 pub struct Owner {
     tx: mpsc::UnboundedSender<Msg>,
+    /// The user's limits, which every session's calls go by.
+    limits: Arc<LimitsFile>,
 }
 
 impl Owner {
@@ -112,8 +151,12 @@ impl Owner {
         clock: Arc<dyn Clock>,
         screens: Arc<dyn Screens>,
         desktop: Arc<dyn Desktop>,
+        notifications: Arc<dyn Notifications>,
+        limits: Arc<LimitsFile>,
+        store: Option<ProfileStore>,
     ) -> (Owner, JoinHandle<()>) {
         let (tx, rx) = mpsc::unbounded_channel();
+        let hearing = tokio::spawn(hear(notifications.clone(), tx.clone()));
         let state = State {
             sessions: Sessions::new(),
             clock,
@@ -123,8 +166,20 @@ impl Owner {
             stops: Stops::new(),
             stop_waiters: Vec::new(),
             takeovers: TakeOvers::new(),
+            notices: Notices::new(),
+            labels: notices::Labels::new(),
+            notifications: notifications.clone(),
+            profiles: Profiles::new(),
+            store,
+            locks: BTreeMap::new(),
         };
-        (Owner { tx }, tokio::spawn(run(rx, state)))
+        let owner = tokio::spawn(async move {
+            run(rx, state).await;
+            hearing.abort();
+            // "Done" for the sessions that just ended, before the daemon exits.
+            let _ = tokio::time::timeout(FLUSH_GRACE, notifications.flush()).await;
+        });
+        (Owner { tx, limits }, owner)
     }
 
     /// Opens a session for a new connection, which `connection` closes;
@@ -137,6 +192,7 @@ impl Owner {
             id,
             reason: EndReason::Disconnected,
             tx: self.tx.clone(),
+            limits: self.limits.clone(),
         })
     }
 
@@ -198,14 +254,18 @@ pub struct Ticket {
     id: SessionId,
     reason: EndReason,
     tx: mpsc::UnboundedSender<Msg>,
+    limits: Arc<LimitsFile>,
 }
 
 impl Ticket {
-    /// What the session's tool calls ask before they run.
-    pub fn gate(&self) -> Gate {
+    /// What the session's tool calls ask before they run, and where they
+    /// are logged.
+    pub fn gate(&self, log: &Arc<ActionLog>) -> Gate {
         Gate {
             id: self.id,
             tx: self.tx.clone(),
+            limits: self.limits.clone(),
+            log: log.session(self.id),
         }
     }
 
@@ -223,30 +283,47 @@ impl Drop for Ticket {
     }
 }
 
-/// Lets one session's tool calls through, as its lifecycle allows.
+/// Lets one session's tool calls through, as its lifecycle and the user's
+/// limits allow, and logs them.
 pub struct Gate {
     id: SessionId,
     tx: mpsc::UnboundedSender<Msg>,
+    limits: Arc<LimitsFile>,
+    log: SessionLog,
 }
 
 impl Gate {
     /// The agent made its first request, saying its name, or "" if it gave
     /// none.
     pub fn introduce(&self, name: String) {
+        self.log.named(&name);
         let _ = self.tx.send(Msg::Introduce(self.id, name));
     }
 }
 
 impl Admit for Gate {
-    fn admit(&self) -> BoxFuture<'_, Admission> {
+    fn admit(&self) -> BoxFuture<'_, Result<Arc<dyn Screen>, String>> {
+        Box::pin(async move { self.admit_call().await.map_err(|refused| refused.why) })
+    }
+
+    fn admit_call(&self) -> BoxFuture<'_, Admission> {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();
-            let stopped = || "hypr-computer's daemon is stopping.".to_owned();
+            let stopping = || refused("hypr-computer's daemon is stopping.");
             self.tx
                 .send(Msg::ToolCall(self.id, reply))
-                .map_err(|_| stopped())?;
-            answer.await.map_err(|_| stopped())?
+                .map_err(|_| stopping())?;
+            let screen = answer.await.map_err(|_| stopping())??;
+            Ok(Arc::new(Landing::new(screen, self.limits.clone())) as Arc<dyn Screen>)
         })
+    }
+
+    fn log(&self, call: &Call<'_>) {
+        self.log.record(call);
+    }
+
+    fn allows(&self, action: Action<'_>) -> Result<(), LimitRefusal> {
+        self.limits.check(action)
     }
 }
 
@@ -263,21 +340,51 @@ struct State {
     stop_waiters: Vec<stops::Waiter>,
     /// Which screen the user has taken over, and the calls that wait for it.
     takeovers: TakeOvers<SessionId>,
+    /// Each session's notice.
+    notices: Notices<SessionId, u32>,
+    labels: notices::Labels,
+    notifications: Arc<dyn Notifications>,
+    /// Which session's browser runs on which saved profile.
+    profiles: Profiles<SessionId>,
+    /// The saved profiles on disk; `None` without a home to keep them in.
+    store: Option<ProfileStore>,
+    /// The lock of each session's saved profile, from when it takes it until
+    /// its teardown is done.
+    locks: BTreeMap<SessionId, ProfileLock>,
+}
+
+/// Passes on what the notification service does, in order.
+async fn hear(notifications: Arc<dyn Notifications>, tx: mpsc::UnboundedSender<Msg>) {
+    loop {
+        let heard = notifications.heard().await;
+        if tx.send(Msg::Heard(heard)).is_err() {
+            return;
+        }
+    }
 }
 
 async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, mut state: State) {
     let mut stopping = false;
+    let mut giving_up = false;
     while let Some(msg) = rx.recv().await {
         match msg {
             Msg::Connect(connection, reply) => state.connect(connection, reply),
-            Msg::Introduce(id, name) => state.introduce(id, name),
+            Msg::Introduce(id, name) => {
+                state.introduce(id, name);
+                state.notice_connect(id);
+            }
             Msg::Disconnect(id, reason) => state.event(id, Event::Disconnect, Some(reason)),
             Msg::ToolCall(id, reply) => state.tool_call(id, reply),
+            Msg::Browse(id, profile, reply) => {
+                let _ = reply.send(state.browse(id, profile));
+            }
             Msg::Input(event, reply) => {
                 let _ = reply.send(state.input(event));
             }
             Msg::Dropped(id, call) => state.dropped(id, call),
             Msg::Screen(id, news) => state.news(id, news),
+            Msg::Heard(heard) => state.heard(heard),
+            Msg::NoticeTimeout(id) => state.notice_timeout(id),
             Msg::Watch(reply) => state.watch(reply),
             Msg::StopAll(reply) => state.stop_all(reply),
             Msg::ResumeAll(reply) => state.resume_all(reply),
@@ -287,9 +394,20 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, mut state: State) {
             Msg::Give(reply) => state.give(reply),
             Msg::Take(agent, reply) => state.take(&agent, reply),
             Msg::Stop => stopping = true,
+            Msg::GiveUp => return,
         }
         if stopping && state.sessions.open_count() == 0 {
-            return;
+            if !state.notices_pending() {
+                return;
+            }
+            if !giving_up {
+                giving_up = true;
+                let tx = state.tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(NOTICE_GRACE).await;
+                    let _ = tx.send(Msg::GiveUp);
+                });
+            }
         }
     }
 }
@@ -311,6 +429,7 @@ impl State {
         info!("{id} started; {} open", self.sessions.open_count());
         self.stop_connect(id);
         self.takeover_connect(id);
+        self.profile_connect(id);
         let left = reply.send(id).is_err();
         self.act(id, effect);
         if left {
@@ -321,7 +440,7 @@ impl State {
 
     /// The screen a tool call of session `id` may use, as its lifecycle
     /// allows, or why not.
-    fn serve(&mut self, id: SessionId) -> Result<Arc<dyn ScreenProcess>, String> {
+    fn serve(&mut self, id: SessionId) -> Result<Arc<dyn ScreenProcess>, Refusal> {
         let state = self.sessions.state(id);
         let effect = self
             .sessions
@@ -381,13 +500,16 @@ impl State {
             );
             self.stop_disconnect(id);
             self.takeover_disconnect(id);
+            self.notice_disconnect(id);
+            self.profile_torn_down(id);
             self.show_waiting();
             return;
         }
-        if stepped.effect == Some(Effect::Teardown)
-            && let Some(live) = self.sessions.data_mut(id)
-        {
-            live.ending = why;
+        if stepped.effect == Some(Effect::Teardown) {
+            self.profile_ending(id);
+            if let Some(live) = self.sessions.data_mut(id) {
+                live.ending = why;
+            }
         }
         self.act(id, stepped.effect);
     }
@@ -471,13 +593,22 @@ impl State {
 }
 
 /// Why a tool call isn't served, for the agent.
-fn refusal(state: Option<SessionState>) -> String {
-    match state {
+fn refusal(state: Option<SessionState>) -> Refusal {
+    refused(match state {
         Some(SessionState::Starting | SessionState::Verifying) => {
-            "Your screen is still starting. Call the tool again in a moment.".to_owned()
+            "Your screen is still starting. Call the tool again in a moment."
         }
-        _ => "Your session is ending and its screen is gone. Restart the hypr-computer \
-              MCP server to get a new one."
-            .to_owned(),
+        _ => {
+            "Your session is ending and its screen is gone. Restart the hypr-computer MCP \
+             server to get a new one."
+        }
+    })
+}
+
+/// A refusal that isn't the user's stop.
+fn refused(why: &str) -> Refusal {
+    Refusal {
+        why: why.to_owned(),
+        stopped: false,
     }
 }

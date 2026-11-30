@@ -7,11 +7,13 @@
 
 use std::fmt;
 use std::future::Future;
+use std::os::fd::OwnedFd;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use domain::SessionId;
+use domain::profiles::ProfileName;
 
 /// A boxed future, so async methods can sit behind `dyn` traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -61,6 +63,9 @@ pub enum Launched {
         failed: bool,
         output: String,
     },
+    /// Its window was a password manager's or a password prompt's, which
+    /// the screen never shows: the window was refused and the app ended.
+    PasswordManager,
 }
 
 /// A point on a screen, in pixels from its top-left corner.
@@ -118,12 +123,18 @@ pub enum Action {
 }
 
 /// A web page for the screen's browser to open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct WebPage {
     /// An `http` or `https` URL with a host.
     pub url: String,
     /// In a private window, which has none of the session's cookies.
     pub private: bool,
+    /// The saved profile the browser starts on, if it isn't running yet;
+    /// `None`: a fresh one. The daemon fixes it per session.
+    pub profile: Option<ProfileName>,
+    /// The saved profile's lock, for the browser to inherit: the daemon's
+    /// copy, given with `profile`.
+    pub lock: Option<Arc<OwnedFd>>,
 }
 
 /// A page the screen's browser opened, as it ended up.
@@ -148,14 +159,22 @@ pub trait Screen: Send + Sync {
     /// Starts an app on this screen and on no other, and waits a while for
     /// its window. The app ends with the screen, and so does all it starts.
     fn launch(&self, app: AppCommand) -> BoxFuture<'_, Result<Launched, ScreenError>>;
-    /// Opens `page` in this screen's browser, starting the browser with a
-    /// fresh profile the first time, and returns once the page has loaded
-    /// and is in front, so the next screenshot shows it. The browser ends
-    /// with the screen, and its profile is deleted. A screen without a
-    /// browser says so.
+    /// Opens `page` in this screen's browser, starting the browser the
+    /// first time, on `page.profile` or else a fresh profile, and returns
+    /// once the page has loaded and is in front, so the next screenshot
+    /// shows it. The browser ends with the screen; a fresh profile is
+    /// deleted with it, a saved one is kept. A screen without a browser
+    /// says so.
     fn open_page(&self, page: WebPage) -> BoxFuture<'_, Result<OpenedPage, ScreenError>> {
         let _ = page;
         Box::pin(async { Err(ScreenError("this screen has no browser".to_owned())) })
+    }
+    /// The app whose window is in front: the file name of the program
+    /// [`Screen::launch`] started that the window belongs to (that program's
+    /// or a child's of it), or `domain::limits::BROWSER` for the browser's.
+    /// `None` with no window in front, or one no launch made.
+    fn front_app(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { None })
     }
     /// The guard is done with this screen for the tool call it was given
     /// for: `Some(why)` if the call was stopped on the way, and the agent
@@ -264,6 +283,9 @@ pub trait Desktop: Send + Sync {
     /// Takes the user to the views. Returns where they are, in words for
     /// the user, such as "workspace 10".
     fn show_views(&self) -> BoxFuture<'_, Result<String, DesktopError>>;
+    /// Shows `message` in the desktop's own notice, which goes away by
+    /// itself: for when the notification service can't show one.
+    fn notify(&self, message: String) -> BoxFuture<'_, Result<(), DesktopError>>;
 }
 
 /// Starts screens: one per session.
@@ -271,4 +293,48 @@ pub trait Screens: Send + Sync {
     /// `Effect::SpawnScreen`. Returns as soon as the process exists, so a
     /// teardown can stop it while it is still starting.
     fn spawn(&self, session: SessionId) -> Result<Arc<dyn ScreenProcess>, ScreenError>;
+}
+
+/// A desktop notification, for the notification service to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub summary: String,
+    pub body: String,
+    /// Its buttons, as (key, label).
+    pub actions: Vec<(String, String)>,
+    /// How long it stays, in milliseconds; `None`: until the user answers it.
+    pub expires_ms: Option<u32>,
+    /// The notification it takes the place of.
+    pub replaces: Option<u32>,
+}
+
+/// What the notification service did, in the order it did it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// It showed the session's notification, with this id.
+    Shown(SessionId, u32),
+    /// It didn't, and why: no session bus, no service on it, or an error.
+    Failed(SessionId, String),
+    /// The user pressed the button with this key on notification `id`,
+    /// whichever app's it is.
+    Action(u32, String),
+    /// Notification `id` was closed, whichever app's it is.
+    Closed(u32),
+    /// The service went away, and every notification it showed with it: a
+    /// new one starts its ids again.
+    Gone,
+}
+
+/// The desktop's notification service. Nothing here waits for it: what it
+/// does comes back from [`Notifications::heard`], in the order it did it.
+pub trait Notifications: Send + Sync {
+    /// Asks the service to show the session's notification. Its answer,
+    /// whenever it comes, is heard as `Shown` or `Failed`.
+    fn show(&self, session: SessionId, notification: Notification);
+    /// Shows `notification`, needing no answer.
+    fn send(&self, notification: Notification);
+    /// Resolves once everything asked for so far has been sent.
+    fn flush(&self) -> BoxFuture<'_, ()>;
+    /// The next thing heard from the service. One task at a time asks.
+    fn heard(&self) -> BoxFuture<'_, Heard>;
 }

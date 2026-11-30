@@ -168,6 +168,78 @@ path = "clipboard_spec.rs"
 name = "takeover_agents_spec"
 path = "takeover_agents_spec.rs"
 
+# #34, written from the spec by an independent test agent; helpers in spec34/.
+[[test]]
+name = "action_log_spec"
+path = "action_log_spec.rs"
+
+[[test]]
+name = "action_log_privacy_spec"
+path = "action_log_privacy_spec.rs"
+
+[[test]]
+name = "action_log_retention_spec"
+path = "action_log_retention_spec.rs"
+
+[[test]]
+name = "action_log_screenshots_spec"
+path = "action_log_screenshots_spec.rs"
+
+# #29, written from the spec by an independent test agent; helpers in spec29/.
+[[test]]
+name = "notice_shown_spec"
+path = "notice_shown_spec.rs"
+
+[[test]]
+name = "notice_done_spec"
+path = "notice_done_spec.rs"
+
+[[test]]
+name = "notice_buttons_spec"
+path = "notice_buttons_spec.rs"
+
+[[test]]
+name = "notice_fallback_spec"
+path = "notice_fallback_spec.rs"
+
+# #31 and #32, written from the spec by an independent test agent; helpers in spec31/ and spec32/.
+[[test]]
+name = "allowed_apps_spec"
+path = "allowed_apps_spec.rs"
+
+[[test]]
+name = "allow_command_spec"
+path = "allow_command_spec.rs"
+
+[[test]]
+name = "read_only_spec"
+path = "read_only_spec.rs"
+
+[[test]]
+name = "password_manager_spec"
+path = "password_manager_spec.rs"
+
+[[test]]
+name = "allowed_sites_spec"
+path = "allowed_sites_spec.rs"
+
+[[test]]
+name = "browser_proxy_spec"
+path = "browser_proxy_spec.rs"
+
+# #33, written from the spec by an independent test agent; helpers in spec33/.
+[[test]]
+name = "profile_command_spec"
+path = "profile_command_spec.rs"
+
+[[test]]
+name = "open_url_profile_spec"
+path = "open_url_profile_spec.rs"
+
+[[test]]
+name = "profile_lock_spec"
+path = "profile_lock_spec.rs"
+
 # The tiny Wayland app the tests put on a screen (see support/app.rs).
 [[bin]]
 name = "hc-test-app"
@@ -184,6 +256,7 @@ xkbcommon = "0.8.0"
 adapters.workspace = true
 base64 = "0.22.1"
 command-fds = "0.3.3"
+futures-util = "0.3.31"
 png = "0.17.16"
 ports.workspace = true
 tokio.workspace = true
@@ -193,6 +266,8 @@ toml = "0.9"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
 xkbcommon = { version = "0.8.0", default-features = false }
+# The fake notification service the notice's tests run (see spec29/notifications.rs).
+zbus = "6.5.0"
 
 [lints]
 workspace = true

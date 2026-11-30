@@ -1,9 +1,11 @@
 //! `open_url`: open a web page in the browser on the agent's screen.
 
+use domain::profiles::ProfileName;
 use ports::{BoxFuture, Screen, WebPage};
 use serde_json::{Map, Value, json};
 
-use crate::registry::{CallError, Tool, ToolOutput, ToolSpec};
+use crate::args;
+use crate::registry::{CallError, Effect, Tool, ToolOutput, ToolSpec};
 
 pub struct OpenUrl;
 
@@ -21,6 +23,13 @@ impl Tool for OpenUrl {
                     "description": "Open it in a private window, without your session's \
                                     cookies. Default false.",
                 },
+                "profile": {
+                    "type": "string",
+                    "description": "A saved browser profile the user made and told you the \
+                                    name of, with their logins. Only on your session's first \
+                                    page: a session keeps one profile, named or fresh, until \
+                                    it ends. Default: a fresh profile.",
+                },
             },
             "required": ["url"],
         });
@@ -29,10 +38,16 @@ impl Tool for OpenUrl {
             description: "Open a web page in the browser on your screen. Returns once the page \
                           has loaded and is in front, so your next screenshot shows it. The \
                           browser starts the first time, with a fresh profile of your session's \
-                          own: cookies last until your session ends. With `private`, the page \
-                          opens in a private window, which has none of them.",
+                          own: cookies last until your session ends. With `profile`, it starts \
+                          on a profile the user saved instead, and what you sign in to is kept \
+                          there. With `private`, the page opens in a private window, which has \
+                          none of them.",
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Open
     }
 
     fn call<'a>(
@@ -54,6 +69,8 @@ impl Tool for OpenUrl {
             let page = WebPage {
                 url: url.clone(),
                 private,
+                profile: profile(&args)?,
+                lock: None,
             };
             Ok(match screen.open_page(page).await {
                 Ok(page) if page.loaded => ToolOutput::text(format!(
@@ -69,6 +86,45 @@ impl Tool for OpenUrl {
             })
         })
     }
+
+    /// A URL's user info, path, query and fragment can hold secrets (reset
+    /// links, tokens): only its origin is kept, or its length if it has none.
+    fn logged(&self, args: &Map<String, Value>) -> Map<String, Value> {
+        let mut logged = args.clone();
+        if let Some(url) = logged.get_mut("url") {
+            *url = match url.as_str().and_then(origin) {
+                Some(origin) => Value::String(origin),
+                None => args::characters(url),
+            };
+        }
+        logged
+    }
+}
+
+/// `url`'s origin, `scheme://host[:port]`, if it is a URL with a host.
+fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let mut scheme_chars = scheme.chars();
+    let scheme_ok = scheme_chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let split = match host_port.strip_prefix('[') {
+        Some(v6) => v6.find(']').map(|end| host_port.split_at(end + 2)),
+        None => Some(host_port.split_at(host_port.find(':').unwrap_or(host_port.len()))),
+    };
+    let (host, port) = split?;
+    let port_ok = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|p| p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit()));
+    let host_ok = !host.is_empty()
+        && host != "[]"
+        && !host.chars().any(|c| c.is_whitespace() || c.is_control());
+    (scheme_ok && host_ok && port_ok).then(|| {
+        let port = if port == ":" { "" } else { port };
+        format!("{}://{host}{port}", scheme.to_ascii_lowercase())
+    })
 }
 
 /// The `url` argument, if it is an http or https URL with a host. Other
@@ -95,6 +151,21 @@ fn web_url(args: &Map<String, Value>) -> Result<String, CallError> {
         Err(invalid(format!(
             "`url` must be an http:// or https:// URL with a host, not {url:?}"
         )))
+    }
+}
+
+/// The `profile` argument, if given: a profile's name, never a path.
+fn profile(args: &Map<String, Value>) -> Result<Option<ProfileName>, CallError> {
+    match args.get("profile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => ProfileName::parse(name).map(Some).map_err(|why| {
+            CallError::InvalidArguments(format!(
+                "`profile` must be the name of a profile the user made: {why}"
+            ))
+        }),
+        Some(other) => Err(CallError::InvalidArguments(format!(
+            "`profile` must be a string, the name of a profile the user made, not {other}"
+        ))),
     }
 }
 

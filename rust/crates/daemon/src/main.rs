@@ -2,10 +2,15 @@
 //! its socket is one agent session speaking MCP. See docs/design.md.
 #![forbid(unsafe_code)]
 
+mod config;
 mod control;
+mod landing;
+mod limits;
 mod listen;
+mod log;
 mod mcp;
 mod owner;
+mod proxy;
 mod serve;
 
 use std::io::IsTerminal;
@@ -14,8 +19,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use adapters::SystemClock;
+use adapters::profiles::ProfileStore;
+use config::Settings;
 use domain::paths;
+use limits::LimitsFile;
 use listenfd::ListenFd;
+use log::ActionLog;
+use rustix::fs::Mode;
+use rustix::process::umask;
 use screen::ScreenProcesses;
 use tracing::{Level, info};
 use tracing_subscriber::filter::Targets;
@@ -25,15 +36,20 @@ fn main() -> ExitCode {
     // Read (and clear) systemd's LISTEN_* variables while this is still the
     // only thread: clearing the environment isn't safe once others run.
     let mut fds = ListenFd::from_env();
+    // Nothing the daemon or what it starts writes is open to others: the
+    // agents' browsers write the user's saved profiles, logins and all.
+    umask(Mode::from_raw_mode(0o077));
 
     if let Some(arg) = std::env::args().nth(1) {
         eprintln!("hypr-computer-daemon: unexpected argument {arg:?}; it takes none");
         return ExitCode::from(2);
     }
 
+    // rmcp's warnings quote requests and error replies, which hold what
+    // agents type and the URLs they open: the journal mustn't.
     let filter = Targets::new()
         .with_default(Level::INFO)
-        .with_target("rmcp", Level::WARN);
+        .with_target("rmcp", Level::ERROR);
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
@@ -46,6 +62,13 @@ fn main() -> ExitCode {
 
     let program = match screen_program() {
         Ok(program) => program,
+        Err(e) => {
+            eprintln!("hypr-computer-daemon: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let log = match action_log() {
+        Ok(log) => Arc::new(log),
         Err(e) => {
             eprintln!("hypr-computer-daemon: {e}");
             return ExitCode::FAILURE;
@@ -79,36 +102,86 @@ fn main() -> ExitCode {
         }
     };
     info!("{}", listening.describe());
+    let browser = std::env::var_os("HYPR_COMPUTER_BROWSER")
+        .filter(|b| !b.is_empty())
+        .map(PathBuf::from);
+    let limits = Arc::new(LimitsFile::new(
+        listening.dir.join(paths::LIMITS_NAME),
+        browser.clone(),
+    ));
+    // The proxy every agent's browser goes through: on loopback only.
+    let proxy = match std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|proxy| {
+        let address = proxy.local_addr()?;
+        Ok((proxy, address))
+    }) {
+        Ok(proxy) => proxy,
+        Err(e) => {
+            eprintln!("hypr-computer-daemon: can't start the proxy on 127.0.0.1: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let desktop = paths::desktop_socket(
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         runtime_dir.as_deref(),
+    );
+    let profiles = paths::profiles_dir(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
     );
     let screens = Arc::new(ScreenProcesses::new(
         program,
         listening.dir.clone(),
         desktop.clone(),
-        std::env::var_os("HYPR_COMPUTER_BROWSER")
-            .filter(|b| !b.is_empty())
-            .map(PathBuf::from),
+        browser,
+        proxy.1,
+        profiles.clone(),
     ));
     let desktop = adapters::desktop(
         desktop.as_deref(),
         std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").as_deref(),
     );
 
-    match runtime.block_on(serve::run(
-        listening,
-        Arc::new(SystemClock),
+    let notifications = adapters::notifications(adapters::session_bus(
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").as_deref(),
+        runtime_dir.as_deref(),
+    ));
+
+    let wiring = serve::Wiring {
+        clock: Arc::new(SystemClock),
         screens,
-        stop,
         desktop,
-    )) {
+        log,
+        notifications,
+        limits,
+        proxy: proxy.0,
+        profiles: profiles.map(ProfileStore::new),
+    };
+    match runtime.block_on(serve::run(listening, stop, wiring)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("hypr-computer-daemon: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The action log, as the user's settings say. Every action is logged, so
+/// without one the daemon doesn't start.
+fn action_log() -> Result<ActionLog, String> {
+    let home = std::env::var_os("HOME");
+    let settings = paths::config_file(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        home.as_deref(),
+    )
+    .map(|file| Settings::read(&file))
+    .unwrap_or_default();
+    let state = paths::state_dir(
+        std::env::var_os("XDG_STATE_HOME").as_deref(),
+        home.as_deref(),
+    )
+    .ok_or("there is nowhere to keep the action log: neither HOME nor XDG_STATE_HOME is set")?;
+    ActionLog::open(state.clone(), &settings)
+        .map_err(|e| format!("can't make the action log in {}: {e}", state.display()))
 }
 
 /// The screen program: `$HYPR_COMPUTER_SCREEN` if set, otherwise
