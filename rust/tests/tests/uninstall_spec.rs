@@ -54,6 +54,9 @@ fn uninstalling_removes_the_install_and_leaves_the_rest_of_the_home_as_before() 
         .filter(|l| {
             !(l.starts_with("new: ")
                 && (l.ends_with("(dir 755)")
+                    // .cache itself too: the GPU screen makes it 0700 for
+                    // Mesa's shader cache.
+                    || l.starts_with("new: .cache ")
                     || l.starts_with("new: .cache/")
                     || l.starts_with("new: .local/state/")))
         })
