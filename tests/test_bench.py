@@ -1,4 +1,5 @@
 import importlib.util
+import itertools
 import json
 import os
 import random
@@ -130,3 +131,49 @@ def test_the_wrong_answer_to_the_cookie_banner_fails(served):
     post({"task": "private-cookie", "page": "start", "id": "m1"})
     post({"task": "private-cookie", "page": "cookie", "choice": other, "marker": None})
     assert not check(run_dir, task)
+
+
+def flag_values(cmd, flag):
+    """The values after each `flag` in a command line, up to the next flag."""
+    out = []
+    for i, arg in enumerate(cmd):
+        if arg == flag:
+            out += list(itertools.takewhile(lambda a: not a.startswith("--"), cmd[i + 1:]))
+    return out
+
+
+def test_a_tool_left_out_of_a_configuration_is_disallowed_by_its_full_mcp_name():
+    cmd = bench.agent_command("do it", "/x/cfg.json", "hypr-computer", "be good", 30, None, ["batch", "wait_for"])
+    assert set(flag_values(cmd, "--disallowedTools")) == {"mcp__hypr-computer__batch", "mcp__hypr-computer__wait_for"}
+    assert flag_values(cmd, "--allowedTools") == ["mcp__hypr-computer"]
+    assert "--disallowedTools" not in bench.agent_command("do it", "/x/cfg.json", "hypr-computer", "be good", 30,
+                                                          None, [])
+
+
+def test_the_rust_agent_gets_a_prompt_that_names_no_desktop_or_tool_of_v0_8():
+    prompt = bench.NEUTRAL_SYSTEM_PROMPT
+    assert "DONE" in prompt
+    assert not any(w in prompt.lower() for w in ("hyprland", "workspace", "hypr-computer", "screenshot"))
+
+
+def test_rust_server_time_runs_from_each_call_reaching_the_daemon_to_its_result_reaching_the_bench():
+    # The action log says when each call came in, on the target's clock; the bench saw each result
+    # arrive on its own clock, `offset` seconds behind the target's.
+    log = "".join(json.dumps({"time": t, "session": 1, "tool": tool, "result": "ok"}) + "\n" for t, tool in [
+        ("2026-11-24T10:15:03.000Z", "open_url"), ("2026-11-24T10:15:05.500Z", "click")])
+    t0 = 1795515303.0  # 2026-11-24T10:15:03Z
+    offset = 2.0
+    results = [t0 - offset + 0.25, t0 + 2.5 - offset + 0.5]
+    assert bench.rust_server_time(log, results, offset) == {"server_ms": 750, "log_calls": 2}
+
+
+def test_rust_server_time_is_unknown_when_the_log_and_the_results_disagree():
+    log = json.dumps({"time": "2026-11-24T10:15:03.000Z", "tool": "click", "result": "ok"}) + "\n"
+    assert bench.rust_server_time(log, [], 0.0)["server_ms"] is None
+    assert bench.rust_server_time("", [1.0], 0.0)["server_ms"] is None
+
+
+def test_a_rust_run_needs_binaries_to_run():
+    r = subprocess.run([sys.executable, os.path.join(BENCH, "run.py"), "--host", "local", "--target", "rust",
+                        "--setup-only"], capture_output=True, text=True)
+    assert r.returncode != 0 and "--rust-bin" in r.stderr + r.stdout
