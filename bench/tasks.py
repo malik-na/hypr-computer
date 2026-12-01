@@ -96,6 +96,44 @@ class Task:
         return f"python3 $B/fixture.py solve $B {PORT} {shlex.quote(json.dumps(self.want))}\n"
 
 
+def form_values(rng: random.Random) -> tuple[str, str, str]:
+    name = "Ada " + rng.choice(["Lovelace", "Byron", "King", "Hopper"])
+    email = "".join(rng.choices(string.ascii_lowercase, k=6)) + "@example.org"
+    return name, email, rng.choice(["Basic", "Pro", "Team"])
+
+
+def form_task(name: str, email: str, plan: str) -> Task:
+    form = page(
+        """<h1>Sign up</h1><form id=f>
+<label>Full name <input id=name></label><label>Email <input id=email></label>
+<label>Plan <select id=plan><option>Choose…</option><option>Basic</option><option>Pro</option><option>Team</option></select></label>
+<label><input type=checkbox id=terms> I accept the terms</label><button type=submit>Submit</button></form>""",
+        f"""document.getElementById('f').onsubmit=e=>{{e.preventDefault();
+const v=id=>document.getElementById(id);
+record({{task:'form',name:v('name').value,email:v('email').value,plan:v('plan').value,terms:v('terms').checked}}).then(()=>{SENT})}};""")
+    return Task(
+        id="form",
+        prompt=(f"Open the sign-up form at {URL}/form.html in a web browser. Fill it in with full name "
+                f"\"{name}\", email \"{email}\", plan \"{plan}\", tick the terms checkbox, and submit it."),
+        pages={"form.html": form},
+        want={"records": [{"task": "form", "name": name, "email": email, "plan": plan, "terms": True}]},
+    )
+
+
+def terminal_word(rng: random.Random) -> str:
+    return rng.choice(["amber", "cobalt", "saffron", "teal"]) + str(rng.randint(10, 99))
+
+
+def terminal_task(word: str) -> Task:
+    return Task(
+        id="terminal",
+        prompt=(f"Start a terminal (foot), and use it to create the file {BENCH}/out/hello.txt containing "
+                f"exactly the text: hello {word}"),
+        pages={},
+        want={"file": ["out/hello.txt", f"hello {word}"]},
+    )
+
+
 def make_tasks(rng: random.Random) -> list[Task]:
     tasks: list[Task] = []
 
@@ -108,24 +146,7 @@ def make_tasks(rng: random.Random) -> list[Task]:
         want={"records": [{"task": "navigate", "token": token}]},
     ))
 
-    name = "Ada " + rng.choice(["Lovelace", "Byron", "King", "Hopper"])
-    email = "".join(rng.choices(string.ascii_lowercase, k=6)) + "@example.org"
-    plan = rng.choice(["Basic", "Pro", "Team"])
-    form = page(
-        """<h1>Sign up</h1><form id=f>
-<label>Full name <input id=name></label><label>Email <input id=email></label>
-<label>Plan <select id=plan><option>Choose…</option><option>Basic</option><option>Pro</option><option>Team</option></select></label>
-<label><input type=checkbox id=terms> I accept the terms</label><button type=submit>Submit</button></form>""",
-        f"""document.getElementById('f').onsubmit=e=>{{e.preventDefault();
-const v=id=>document.getElementById(id);
-record({{task:'form',name:v('name').value,email:v('email').value,plan:v('plan').value,terms:v('terms').checked}}).then(()=>{SENT})}};""")
-    tasks.append(Task(
-        id="form",
-        prompt=(f"Open the sign-up form at {URL}/form.html in a web browser. Fill it in with full name "
-                f"\"{name}\", email \"{email}\", plan \"{plan}\", tick the terms checkbox, and submit it."),
-        pages={"form.html": form},
-        want={"records": [{"task": "form", "name": name, "email": email, "plan": plan, "terms": True}]},
-    ))
+    tasks.append(form_task(*form_values(rng)))
 
     target = rng.randint(300, 470)
     codes = {i: "".join(rng.choices(string.ascii_uppercase + string.digits, k=6)) for i in range(1, 501)}
@@ -145,14 +166,7 @@ record({{task:'form',name:v('name').value,email:v('email').value,plan:v('plan').
         max_turns=40,
     ))
 
-    word = rng.choice(["amber", "cobalt", "saffron", "teal"]) + str(rng.randint(10, 99))
-    tasks.append(Task(
-        id="terminal",
-        prompt=(f"Start a terminal (foot), and use it to create the file {BENCH}/out/hello.txt containing "
-                f"exactly the text: hello {word}"),
-        pages={},
-        want={"file": ["out/hello.txt", f"hello {word}"]},
-    ))
+    tasks.append(terminal_task(terminal_word(rng)))
 
     secret = str(rng.randint(100000, 999999))
     card = page(f"<h1>Your verification code</h1><p style='font-size:48px;letter-spacing:6px'>{secret}</p>")
@@ -204,3 +218,104 @@ NEUTRAL_SYSTEM_PROMPT = (
     "You are operating a computer through the tools of the connected MCP server only. "
     "When the task is done, reply DONE."
 )
+
+
+# Workflow replay (#192). Each case is one task run twice, with different values each time: once normally,
+# after which the agent saves it, and once in a fresh session whose prompt is the plain task again. Both
+# phases get the same pages (the values differ, not the layout), so a saved run is replayed only if its
+# typed values are inputs. The second prompt never names a workflow tool: the agent has to find it from the
+# tool's description.
+
+SEARCH_NOUNS = ["lantern", "notebook", "kettle", "compass", "blanket", "teapot", "satchel", "clock"]
+SEARCH_COLOURS = ["amber", "cobalt", "saffron", "teal"]
+
+
+def search_values(rng: random.Random) -> tuple[str, list[tuple[str, str]]]:
+    """The query to search for, and the whole catalogue as (colour, noun) rows in the order the page lists them."""
+    nouns = rng.sample(SEARCH_NOUNS, 8)
+    catalogue = [(c, nouns[(2 * i + j) % 8]) for i, c in enumerate(SEARCH_COLOURS) for j in range(2)]
+    rng.shuffle(catalogue)
+    return rng.choice(SEARCH_COLOURS), catalogue
+
+
+def search_task(query: str, catalogue: list[tuple[str, str]]) -> Task:
+    """A shop's search box. Each result is an Open button, then its title: the button is wider than the
+    64x64 area around its centre, so that area looks the same whichever result is first."""
+    items = json.dumps([f"{c.title()} {n}" for c, n in catalogue])
+    shop = page(
+        "<h1>Shop</h1><form id=f><label>Search <input id=q></label><button type=submit>Search</button></form>"
+        "<div id=results></div>",
+        f"""const items={items};
+document.getElementById('f').onsubmit=e=>{{e.preventDefault();
+const q=document.getElementById('q').value.trim().toLowerCase();
+document.getElementById('results').innerHTML=items.filter(t=>t.toLowerCase().includes(q))
+.map(t=>'<p><button style="width:140px" data-t="'+t+'">Open</button> '+t+'</p>').join('');
+document.querySelectorAll('#results button').forEach(b=>b.onclick=()=>
+record({{task:'search',query:q,picked:b.dataset.t}}).then(()=>{SENT}))}};""")
+    first = next(f"{c.title()} {n}" for c, n in catalogue if c == query)
+    return Task(
+        id="search",
+        prompt=(f"Open the shop at {URL}/shop.html in a web browser. Search it for \"{query}\", then open the "
+                "first result in the list."),
+        pages={"shop.html": shop},
+        want={"records": [{"task": "search", "query": query, "picked": first}]},
+    )
+
+
+def signin_values(rng: random.Random) -> tuple[str, str]:
+    return "user" + str(rng.randint(100, 999)), "".join(rng.choices(string.ascii_lowercase + string.digits, k=12))
+
+
+def signin_task(user: str, password: str) -> Task:
+    """The password is a throwaway value of the bench's own page; the page records only whether it matched."""
+    form = page(
+        "<h1>Sign in</h1><form id=f><label>Username <input id=user></label>"
+        "<label>Password <input id=pw type=password></label><button type=submit>Sign in</button></form>",
+        f"""document.getElementById('f').onsubmit=e=>{{e.preventDefault();
+const v=id=>document.getElementById(id).value;
+record({{task:'signin',user:v('user'),ok:v('pw')==={json.dumps(password)}}}).then(()=>{SENT})}};""")
+    return Task(
+        id="signin",
+        prompt=(f"Open the sign-in page at {URL}/signin.html in a web browser and sign in with username "
+                f"\"{user}\" and password \"{password}\"."),
+        pages={"signin.html": form},
+        want={"records": [{"task": "signin", "user": user, "ok": True}]},
+    )
+
+
+@dataclass
+class WorkflowCase:
+    id: str
+    workflow: str  # the name phase 1 saves it under
+    first: Task  # phase 1: the task, then save it
+    again: Task  # phase 2: the same task with other values, in a fresh session
+    save: str  # what phase 1's prompt adds, to have the agent save it
+    secret: str | None = None  # a value the saved workflow must not contain
+
+
+def save_request(workflow: str, extra: str = "") -> str:
+    return (f" When the task is done, save it with save_workflow as \"{workflow}\", with a description that "
+            f"says what it does, so it can be done again with other values.{extra}")
+
+
+def make_workflow_cases(seed: int) -> list[WorkflowCase]:
+    """The same kinds of task for both phases, drawn from two seeds so no value repeats."""
+    a, b = random.Random(seed), random.Random(seed + 1_000_003)
+    first_form, again_form = form_values(a), form_values(b)
+    first_word, again_word = terminal_word(a), terminal_word(b)
+    first_search, again_search = search_values(a), search_values(b)
+    first_login, again_login = signin_values(a), signin_values(b)
+    cases = [
+        WorkflowCase("form", "bench-form", form_task(*first_form), form_task(*again_form),
+                     save_request("bench-form")),
+        WorkflowCase("search", "bench-search", search_task(*first_search), search_task(*again_search),
+                     save_request("bench-search")),
+        WorkflowCase("terminal", "bench-terminal", terminal_task(first_word), terminal_task(again_word),
+                     save_request("bench-terminal")),
+        WorkflowCase("signin", "bench-signin", signin_task(*first_login), signin_task(*again_login),
+                     save_request("bench-signin", " Mark the password secret."), secret=first_login[1]),
+    ]
+    for case in cases:
+        if case.first.want == case.again.want:  # a redraw would make the replay a copy of the first run
+            raise ValueError(f"{case.id}: both phases drew the same values")
+    return cases

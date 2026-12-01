@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -74,10 +75,11 @@ SESSION_ENV = ("export XDG_RUNTIME_DIR=/run/user/$(id -u); "
                "export HYPRLAND_INSTANCE_SIGNATURE=$(ls -t $XDG_RUNTIME_DIR/hypr | head -1); ")
 
 
-def mcp_config(host: str, server: str, name: str, command: str | None, record_dir: str | None) -> str:
+def mcp_config(host: str, server: str, name: str, command: str | None, record_dir: str | None,
+               env: str = "") -> str:
     browser = f"chromium --user-data-dir={BENCH}/chrome --no-first-run --no-default-browser-check"
     record = f" HYPR_COMPUTER_RECORD_DIR={shlex.quote(record_dir)}" if record_dir else ""
-    run = (SESSION_ENV + f"export HYPR_COMPUTER_WORKSPACE=user HYPR_COMPUTER_BROWSER={shlex.quote(browser)}"
+    run = (SESSION_ENV + env + f"export HYPR_COMPUTER_WORKSPACE=user HYPR_COMPUTER_BROWSER={shlex.quote(browser)}"
            f"{record}; exec " + (command or f"uv run --quiet --script {server}"))
     if host == "local":
         entry = {"command": "bash", "args": ["-lc", run]}
@@ -92,7 +94,57 @@ def mcp_config(host: str, server: str, name: str, command: str | None, record_di
 RUST_BINS = ("hypr-computer-daemon", "hypr-computer-shim", "hypr-computer", "hypr-computer-screen")
 DAEMON_SOCKET = "$XDG_RUNTIME_DIR/hypr-computer/daemon.sock"
 ANSWERS = f"python3 -c 'import socket,sys;socket.socket(socket.AF_UNIX).connect(sys.argv[1])' {DAEMON_SOCKET} 2>/dev/null"
-ACTION_LOG = "${XDG_STATE_HOME:-$HOME/.local/state}/hypr-computer/log"
+
+
+def action_log(root: str) -> str:
+    return f"{root}/state/hypr-computer/log"
+
+
+DIRS = ("home", "data", "state", "config", "cache", "rt")
+SAME_PATH = "python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))'"
+
+
+def env_for(root: str) -> str:
+    """Shell that points the daemon's and the shim's HOME and every XDG dir, the runtime dir too, at `root`
+    and takes the desktop away, then aborts (exit 3) if the socket they would use resolves to the user's own,
+    in /run/user/<uid>. The bench's daemon and agents never use the user's runtime dir, so never their daemon."""
+    sock = "hypr-computer/daemon.sock"
+    return (f"REAL_RT=/run/user/$(id -u)\n"
+            f"export HOME={root}/home XDG_DATA_HOME={root}/data XDG_STATE_HOME={root}/state "
+            f"XDG_CONFIG_HOME={root}/config XDG_CACHE_HOME={root}/cache XDG_RUNTIME_DIR={root}/rt\n"
+            "unset WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE\n"
+            f'[ "$({SAME_PATH} "$XDG_RUNTIME_DIR/{sock}")" != "$({SAME_PATH} "$REAL_RT/{sock}")" ] || '
+            f'{{ echo "the socket to use, $XDG_RUNTIME_DIR/{sock}, is the user\'s own" >&2; exit 3; }}\n')
+
+
+def make_root(host: str, root: str) -> None:
+    r = remote(host, f"mkdir -p {' '.join(f'{root}/{d}' for d in DIRS)}; chmod 700 {root}/rt")
+    if r.returncode != 0:
+        raise SystemExit(f"couldn't create {root} on the target:\n{r.stderr}")
+
+
+def stop_daemon(host: str, root: str) -> None:
+    """Ends the daemon of `root`, if one runs, and removes its socket dir, so the next start is clean."""
+    r = remote(host, f"""
+if [ -f {root}/daemon.pid ]; then
+  p=$(cat {root}/daemon.pid)
+  kill $p 2>/dev/null || true
+  for i in $(seq 1 50); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
+  kill -9 $p 2>/dev/null || true
+  rm -f {root}/daemon.pid
+fi
+rm -rf {root}/rt/hypr-computer
+""")
+    if r.returncode != 0:
+        raise SystemExit(f"couldn't stop the daemon of {root}:\n{r.stderr}")
+
+
+def drop_root(host: str, root: str) -> None:
+    """Stops its daemon and removes the whole root. A failure stops the run: the dirs would be left behind."""
+    stop_daemon(host, root)
+    r = remote(host, f"rm -rf {root}; [ ! -e {root} ]")
+    if r.returncode != 0:
+        raise SystemExit(f"couldn't remove {root} on the target:\n{r.stderr}")
 
 
 def build_rust(host: str, src: Path) -> str:
@@ -114,24 +166,23 @@ def build_rust(host: str, src: Path) -> str:
     return f"{dest}/target/release"
 
 
-def start_daemon(host: str, bins: str) -> bool:
-    """Starts the daemon from `bins` unless one already answers on its socket. True if this started it."""
+def start_daemon(host: str, bins: str, root: str, env: str) -> None:
+    """Starts the daemon from `bins` under `env` (from env_for(root)), with its log and pid in `root`. It never
+    has the user's runtime dir, so it can't meet or replace the daemon installed there."""
     q = shlex.quote(bins)
     r = remote(host, f"""
 for b in {" ".join(RUST_BINS)}; do [ -x {q}/$b ] || {{ echo "no $b in {bins}" >&2; exit 1; }}; done
-if {ANSWERS}; then echo running; exit 0; fi
+{env}
 # Headless: no live view or notice on the user's desktop, which the bench never touches.
-env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS=unix:path=$B/no-bus \
-  nohup {q}/hypr-computer-daemon </dev/null >$B/daemon.log 2>&1 & echo $! > $B/daemon.pid
+env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS=unix:path=$B/no-bus \\
+  nohup {q}/hypr-computer-daemon </dev/null >{root}/daemon.log 2>&1 & echo $! > {root}/daemon.pid
 for i in $(seq 1 100); do {ANSWERS} && {{ echo started; exit 0; }}; sleep 0.1; done
-cat $B/daemon.log >&2; exit 1
+cat {root}/daemon.log >&2; exit 1
 """)
+    if r.returncode == 3:
+        raise SystemExit(f"refusing to run: {r.stderr.strip()}")
     if r.returncode != 0:
         raise SystemExit(f"the Rust daemon didn't start:\n{r.stderr}")
-    if "running" in r.stdout:
-        print(f"WARNING: a daemon (or systemd's socket for one) already answers at {DAEMON_SOCKET}, so the run "
-              f"uses that one, not {bins}'s. Stop it first to benchmark these binaries.", flush=True)
-    return "started" in r.stdout
 
 
 def clock_offset(host: str) -> float:
@@ -141,16 +192,16 @@ def clock_offset(host: str) -> float:
     return float(remote(host, "python3 -c 'import time;print(time.time())'").stdout.split()[-1]) - time.time()
 
 
-def log_files(host: str) -> set[str]:
-    return set(remote(host, f"ls {ACTION_LOG} 2>/dev/null | grep '[.]jsonl$' || true").stdout.split())
+def log_files(host: str, root: str) -> set[str]:
+    return set(remote(host, f"ls {action_log(root)} 2>/dev/null | grep '[.]jsonl$' || true").stdout.split())
 
 
-def new_log(host: str, before: set[str]) -> str:
+def new_log(host: str, root: str, before: set[str]) -> str:
     """The action log of the sessions that started since `before` was listed: the agent's own."""
-    names = sorted(log_files(host) - before)
+    names = sorted(log_files(host, root) - before)
     if not names:
         return ""
-    return remote(host, f"cd {ACTION_LOG} && cat " + " ".join(shlex.quote(n) for n in names)).stdout
+    return remote(host, f"cd {action_log(root)} && cat " + " ".join(shlex.quote(n) for n in names)).stdout
 
 
 def rust_server_time(log_jsonl: str, result_at: list[float], offset: float) -> dict:
@@ -303,23 +354,28 @@ def main() -> int:
         ap.error("--target rust needs --rust-bin DIR (the binaries on the target) or --sync REPO (built there)")
     without = [t for t in args.without.split(",") if t]
 
-    server, offset, started = None, 0.0, False
-    if rust:
-        prep, teardown = FIXTURES, STOP_FIXTURES
-        if not args.setup_only:  # no agent, so no daemon
-            bins = args.rust_bin or build_rust(args.host, args.sync)
-            args.mcp_command = f"{shlex.quote(bins)}/hypr-computer-shim"
-            started = start_daemon(args.host, bins)
-            offset = clock_offset(args.host)
-    else:
-        server = sync_server(args.host, args.sync, args.label) if args.sync else args.server
-        prep, teardown = FIXTURES + DESKTOP_PREP, TEARDOWN
+    server, offset, root = None, 0.0, None
+    args.root, args.env = None, ""
     try:
+        if rust:
+            prep, teardown = FIXTURES, STOP_FIXTURES
+            if not args.setup_only:  # no agent, so no daemon
+                bins = args.rust_bin or build_rust(args.host, args.sync)
+                args.mcp_command = f"{shlex.quote(bins)}/hypr-computer-shim"
+                # Always a private HOME, XDG dirs and runtime dir: never the user's, so never their daemon.
+                root = f"{BENCH}/rt-{uuid.uuid4().hex[:8]}"
+                args.root, args.env = root, env_for(root)
+                make_root(args.host, root)
+                start_daemon(args.host, bins, root, args.env)
+                offset = clock_offset(args.host)
+        else:
+            server = sync_server(args.host, args.sync, args.label) if args.sync else args.server
+            prep, teardown = FIXTURES + DESKTOP_PREP, TEARDOWN
         prompt = system_prompt(args.target, args.server_name, args.prompt)
         return run_tasks(args, rust, without, prep, teardown, prompt, server, offset)
     finally:
-        if started:
-            remote(args.host, "kill $(cat $B/daemon.pid) 2>/dev/null || true")
+        if root:
+            drop_root(args.host, root)
 
 
 def run_tasks(args, rust: bool, without: list[str], prep: str, teardown: str, system_prompt: str,
@@ -354,8 +410,8 @@ def run_tasks(args, rust: bool, without: list[str], prep: str, teardown: str, sy
                 else:
                     record_dir = (None if args.no_record or rust
                                   else f"{BENCH}/rec-{stamp}-{args.label}-{task.id}-{rep + 1}")
-                    cfg = mcp_config(args.host, server, args.server_name, args.mcp_command, record_dir)
-                    logs = log_files(args.host) if rust else set()
+                    cfg = mcp_config(args.host, server, args.server_name, args.mcp_command, record_dir, args.env)
+                    logs = log_files(args.host, args.root) if rust else set()
                     try:
                         cmd = agent_command(task.prompt, cfg, args.server_name, system_prompt, task.max_turns,
                                             args.model, without)
@@ -364,7 +420,7 @@ def run_tasks(args, rust: bool, without: list[str], prep: str, teardown: str, sy
                         os.unlink(cfg)
                     result_at = stats.pop("result_at")
                     if rust:
-                        stats |= rust_server_time(new_log(args.host, logs), result_at, offset)
+                        stats |= rust_server_time(new_log(args.host, args.root, logs), result_at, offset)
                     else:
                         stats |= server_time(args.host, record_dir) if record_dir else {"server_ms": None}
                     ok = remote(args.host, task.check).returncode == 0
