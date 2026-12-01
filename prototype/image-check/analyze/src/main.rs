@@ -158,16 +158,16 @@ struct Method {
     time: Box<dyn Fn(&[Pair]) -> f64>,
 }
 
-fn timeit(pairs: &[Pair], f: &dyn Fn(&Pair) -> f64) -> f64 {
+fn timeit(pairs: &[Pair], f: &dyn Fn(usize, &Pair) -> f64) -> f64 {
     let mut sink = 0.0;
-    for p in pairs {
-        sink += f(p); // warm up
+    for (i, p) in pairs.iter().enumerate() {
+        sink += f(i, p); // warm up
     }
     let start = Instant::now();
     let mut n = 0u64;
     while start.elapsed().as_millis() < 400 {
-        for p in pairs {
-            sink += f(p);
+        for (i, p) in pairs.iter().enumerate() {
+            sink += f(i, p);
             n += 1;
         }
     }
@@ -178,16 +178,16 @@ fn timeit(pairs: &[Pair], f: &dyn Fn(&Pair) -> f64) -> f64 {
 
 fn methods() -> Vec<Method> {
     let mut v: Vec<Method> = Vec::new();
-    v.push(Method { name: "exact bytes".into(), unit: "0/1", dist: Box::new(exact), time: Box::new(|p| timeit(p, &|q| exact(&q.a, &q.b))) });
+    v.push(Method { name: "exact bytes".into(), unit: "0/1", dist: Box::new(exact), time: Box::new(|p| timeit(p, &|_, q| exact(&q.a, &q.b))) });
     for t in [0u8, 2, 4, 8, 16, 24, 32, 48, 64] {
         v.push(Method {
             name: format!("pixels differing by >{t}"),
             unit: "fraction of 4096",
             dist: Box::new(move |a, b| pixfrac(a, b, t)),
-            time: Box::new(move |p| timeit(p, &|q| pixfrac(&q.a, &q.b, t))),
+            time: Box::new(move |p| timeit(p, &|_, q| pixfrac(&q.a, &q.b, t))),
         });
     }
-    v.push(Method { name: "mean abs diff".into(), unit: "0..255", dist: Box::new(mad), time: Box::new(|p| timeit(p, &|q| mad(&q.a, &q.b))) });
+    v.push(Method { name: "mean abs diff".into(), unit: "0..255", dist: Box::new(mad), time: Box::new(|p| timeit(p, &|_, q| mad(&q.a, &q.b))) });
     for n in [8usize, 16] {
         v.push(Method {
             name: format!("dHash {n}x{n} ({} bits)", n * n),
@@ -197,7 +197,7 @@ fn methods() -> Vec<Method> {
             time: Box::new(move |p| {
                 let refs: Vec<Vec<u64>> = p.iter().map(|q| dhash(&q.a, n)).collect();
                 let mut i = 0;
-                let ns = timeit(p, &|q| {
+                let ns = timeit(p, &|_, q| {
                     let r = &refs[(q.id.len() + i) % refs.len()];
                     i += 1;
                     hamming(r, &dhash(&q.b, n))
@@ -206,7 +206,7 @@ fn methods() -> Vec<Method> {
             }),
         });
     }
-    v.push(Method { name: "NCC, +-2 px shift".into(), unit: "1-ncc", dist: Box::new(ncc), time: Box::new(|p| timeit(p, &|q| ncc(&q.a, &q.b))) });
+    v.push(Method { name: "NCC, +-2 px shift".into(), unit: "1-ncc", dist: Box::new(ncc), time: Box::new(|p| timeit(p, &|_, q| ncc(&q.a, &q.b))) });
     v
 }
 
