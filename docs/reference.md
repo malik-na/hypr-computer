@@ -135,6 +135,7 @@ These are the tools your agent gets. All work on its own screen. Coordinates are
 | `drag` | `x1`, `y1`, `x2`, `y2` | Presses the left button at one point, moves to the other and releases |
 | `open_url` | `url`, `private`, `profile` | Opens an `http://` or `https://` page in the screen's browser. Returns once it has loaded and painted, or says it was still loading. See below |
 | `batch` | `steps`, `screenshot` | Runs 1 to 50 input steps in one call. See below |
+| `save_workflow` | `name`, `description`, `from_step`, `fixed`, `secret`, `inputs` | Saves the session's recorded steps as a named workflow that `run_workflow` can run again. See below |
 
 Only `screenshot` is marked `readOnlyHint` in `tools/list`. `click` returns once the app has drawn its response, so the next screenshot shows it.
 
@@ -152,6 +153,13 @@ Only `screenshot` is marked `readOnlyHint` in `tools/list`. `click` returns once
 - Each step is checked by your limits and the stop switch, and logged, as a call of its own. A limit set or a stop made during a batch takes effect at the next step.
 - With `screenshot` true (default false), the result ends with a screenshot of the screen after the last step, if every step worked.
 - `batch` is refused in read-only mode, as every input is.
+
+**`save_workflow`.** Each action that worked is a recorded step, numbered from 1; `from_step` (default 1) is the first one saved. Typed texts and URLs in those steps become the workflow's inputs, which every run must give.
+- `fixed` lists typed texts or URLs to keep as they are in every run instead.
+- `secret` lists ones, such as passwords, never to write down. They stay inputs of kind `secret`.
+- `inputs` names inputs. Each item is an object with `text`, a typed text or URL in the steps saved, `name`, 1 to 32 lowercase letters, digits and `_` starting with a letter, and optionally `description`, what the input holds in one line of at most 120 characters. Inputs no item names are called `text_1`, `url_1`, `secret_1` and so on, so a name can't look like those. A text in `fixed`, one that matches no step, or one typed and also opened as a URL can't be named, and no two items may share a text or a name.
+- The answer, and `run_workflow`'s list of workflows, show each input as `name (kind)`, or `name (kind: description)`, for example `number (text: the invoice number)`.
+- The action log keeps only the length of each text in `fixed`, `secret` and `inputs`.
 
 Each result also says what happened in words, such as `Clicked at (640, 400).`. A call with an unknown tool or bad arguments is an MCP invalid-params error.
 

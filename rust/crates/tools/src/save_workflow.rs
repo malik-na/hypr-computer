@@ -8,12 +8,15 @@ use serde_json::{Map, Value, json};
 use crate::args;
 use crate::recording::RecordedStep;
 use crate::registry::{CallError, Effect, Guard, Tool, ToolOutput, ToolSpec};
-use crate::workflow::{self, Input, MAX_DESCRIPTION, Workflow};
+use crate::workflow::{self, Input, MAX_DESCRIPTION, MAX_INPUT_DESCRIPTION, Naming, Workflow};
 
 pub struct SaveWorkflow;
 
 /// Where workflows go when the daemon has nowhere to keep them.
 const NO_STORE: &str = "there is nowhere to keep workflows: neither HOME nor XDG_DATA_HOME is set";
+
+/// The longest an input's name may be, in characters.
+const MAX_INPUT_NAME: usize = 32;
 
 /// What a call asks for, its arguments checked.
 struct Request {
@@ -58,6 +61,35 @@ impl Tool for SaveWorkflow {
                     "description": "Typed texts or URLs, such as passwords, never to write \
                                     down: each becomes an input that every run must give.",
                 },
+                "inputs": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "description": "A typed text or URL in the steps saved.",
+                            },
+                            "name": {
+                                "type": "string",
+                                "description": "The name of the input made from it: 1 to 32 \
+                                                lowercase letters, digits and '_', starting \
+                                                with a letter.",
+                            },
+                            "description": {
+                                "type": "string",
+                                "description": "What the input holds, in one line of at most \
+                                                120 characters.",
+                            },
+                        },
+                        "required": ["text", "name"],
+                        "additionalProperties": false,
+                    },
+                    "description": "Names for the inputs: each item gives a typed text or URL \
+                                    of the steps saved, the name of the input made from it and \
+                                    maybe what that input holds. Inputs not named here are \
+                                    called text_1, url_1, secret_1, ...",
+                },
             },
             "required": ["name", "description"],
             "additionalProperties": false,
@@ -69,7 +101,9 @@ impl Tool for SaveWorkflow {
                           `run_workflow` can do them again later without deciding each step. \
                           Typed texts and URLs become the workflow's inputs, unless listed in \
                           `fixed`; those in `secret` are never written, and every run must give \
-                          them. Use `from_step` to leave out the steps before the task began."
+                          them. Use `from_step` to leave out the steps before the task began. \
+                          Name each input with `inputs`, and say what it holds, so that another \
+                          agent can match a task to it."
                 .into(),
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
@@ -120,6 +154,7 @@ impl Tool for SaveWorkflow {
                     }
                 }
             }
+            let named = namings(&args, &steps, &request.fixed, &request.secret)?;
             let Some(store) = session.workflows() else {
                 return Ok(ToolOutput::error(NO_STORE));
             };
@@ -137,6 +172,7 @@ impl Tool for SaveWorkflow {
                 &steps,
                 &request.fixed,
                 &request.secret,
+                &named,
             );
             let saved = workflow
                 .files()
@@ -154,7 +190,8 @@ impl Tool for SaveWorkflow {
         })
     }
 
-    /// The texts in `fixed` and `secret` are kept by their length only.
+    /// The texts in `fixed` and `secret`, and each `text` of `inputs`, are
+    /// kept by their length only.
     fn logged(&self, args: &Map<String, Value>) -> Map<String, Value> {
         let mut logged = args.clone();
         for key in ["fixed", "secret"] {
@@ -164,6 +201,26 @@ impl Tool for SaveWorkflow {
                     None => args::characters(list),
                 };
             }
+        }
+        if let Some(list) = logged.get_mut("inputs") {
+            *list = match list.as_array() {
+                Some(items) => Value::Array(
+                    items
+                        .iter()
+                        .map(|item| match item.as_object() {
+                            Some(object) => {
+                                let mut object = object.clone();
+                                if let Some(text) = object.get_mut("text") {
+                                    *text = args::characters(text);
+                                }
+                                Value::Object(object)
+                            }
+                            None => args::characters(item),
+                        })
+                        .collect(),
+                ),
+                None => args::characters(list),
+            };
         }
         logged
     }
@@ -214,10 +271,129 @@ fn request(args: &Map<String, Value>) -> Result<Request, CallError> {
 /// 1 to [`MAX_DESCRIPTION`] characters, no control characters, not only
 /// spaces.
 fn good_description(description: &str) -> bool {
-    let count = description.chars().count();
-    (1..=MAX_DESCRIPTION).contains(&count)
-        && !description.chars().any(char::is_control)
-        && !description.trim().is_empty()
+    workflow::one_line(description, MAX_DESCRIPTION)
+}
+
+/// The call's `inputs`, checked in item order against the steps saved and
+/// the call's `fixed` and `secret`.
+fn namings(
+    args: &Map<String, Value>,
+    steps: &[RecordedStep],
+    fixed: &[String],
+    secret: &[String],
+) -> Result<Vec<Naming>, CallError> {
+    let items = match args.get("inputs") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(bad_inputs()),
+    };
+    // The shape of every item first: (text, name, description as sent).
+    let mut shaped = Vec::with_capacity(items.len());
+    for item in items {
+        let object = item.as_object().ok_or_else(bad_inputs)?;
+        let text = object.get("text").and_then(Value::as_str);
+        let name = object.get("name").and_then(Value::as_str);
+        let (Some(text), Some(name)) = (text, name) else {
+            return Err(bad_inputs());
+        };
+        let description = object.get("description").filter(|d| !d.is_null());
+        shaped.push((text, name, description));
+    }
+    let mut named: Vec<Naming> = Vec::with_capacity(shaped.len());
+    for (i, (text, name, description)) in (1..).zip(shaped) {
+        if !good_input_name(name) {
+            return Err(invalid(format!(
+                "item {i} of `inputs`: `name` must be 1 to {MAX_INPUT_NAME} lowercase letters, \
+                 digits and '_', starting with a letter"
+            )));
+        }
+        if unnamed_name(name) {
+            return Err(invalid(format!(
+                "item {i} of `inputs`: `name` can't look like text_1, url_1 or secret_1, the \
+                 names unnamed inputs get"
+            )));
+        }
+        let description = match description {
+            None => None,
+            Some(description) => Some(
+                description
+                    .as_str()
+                    .filter(|d| workflow::one_line(d, MAX_INPUT_DESCRIPTION))
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "item {i} of `inputs`: `description` must be 1 to \
+                             {MAX_INPUT_DESCRIPTION} characters on one line"
+                        ))
+                    })?
+                    .to_owned(),
+            ),
+        };
+        let slots: Vec<&str> = steps
+            .iter()
+            .filter(|step| workflow::slot_text(step) == Some(text))
+            .map(|step| step.tool.as_str())
+            .collect();
+        if slots.is_empty() {
+            return Err(invalid(format!(
+                "item {i} of `inputs` matches no typed text or URL in the steps saved"
+            )));
+        }
+        if fixed.iter().any(|f| f == text) {
+            return Err(invalid(format!(
+                "item {i} of `inputs` is in `fixed`, so it is not an input"
+            )));
+        }
+        let typed = slots.iter().any(|tool| *tool == "type");
+        let opened = slots.iter().any(|tool| *tool != "type");
+        if typed && opened && !secret.iter().any(|s| s == text) {
+            return Err(invalid(format!(
+                "item {i} of `inputs` is both a typed text and a URL, so one name can't cover \
+                 it"
+            )));
+        }
+        if let Some(j) = (1..).zip(&named).find_map(|(j, n)| (n.text == text).then_some(j)) {
+            return Err(invalid(format!(
+                "items {j} and {i} of `inputs` have the same text"
+            )));
+        }
+        if let Some(j) = (1..).zip(&named).find_map(|(j, n)| (n.name == name).then_some(j)) {
+            return Err(invalid(format!(
+                "items {j} and {i} of `inputs` have the same name"
+            )));
+        }
+        named.push(Naming {
+            text: text.to_owned(),
+            name: name.to_owned(),
+            description,
+        });
+    }
+    Ok(named)
+}
+
+fn bad_inputs() -> CallError {
+    invalid(
+        "`inputs` must be a list of objects, each with a `text`, a `name` and maybe a \
+         `description`",
+    )
+}
+
+/// 1 to [`MAX_INPUT_NAME`] lowercase ASCII letters, digits and `_`,
+/// starting with a letter.
+fn good_input_name(name: &str) -> bool {
+    name.len() <= MAX_INPUT_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Whether `name` is `text_N`, `url_N` or `secret_N`: a name an unnamed
+/// input gets.
+fn unnamed_name(name: &str) -> bool {
+    ["text_", "url_", "secret_"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    })
 }
 
 /// Why there is nothing to save from step `from_step`, given the steps the
