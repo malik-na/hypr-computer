@@ -889,7 +889,15 @@ async fn save_workflow_is_a_listed_tool_that_isnt_read_only() {
     properties.sort();
     assert_eq!(
         properties,
-        ["description", "fixed", "from_step", "name", "secret"]
+        [
+            "description",
+            "fixed",
+            "from_step",
+            "inputs",
+            "name",
+            "secret"
+        ],
+        "#206 adds `inputs`"
     );
     assert_eq!(schema["properties"]["fixed"]["type"], json!("array"));
     assert_eq!(schema["properties"]["secret"]["type"], json!("array"));
