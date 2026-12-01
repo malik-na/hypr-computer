@@ -28,6 +28,7 @@ mod screenshot;
 mod scroll;
 mod r#type;
 
+pub use mismatch::{differing, looks_same};
 pub use recording::{RecordedStep, Recording, Reference};
 pub use registry::{
     Admit, Call, CallError, Content, Outcome, Refusal, Registry, ToolOutput, ToolSpec,
