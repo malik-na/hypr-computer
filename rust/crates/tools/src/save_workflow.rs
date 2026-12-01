@@ -154,14 +154,16 @@ impl Tool for SaveWorkflow {
         })
     }
 
-    /// The texts in `secret` are kept by their length only.
+    /// The texts in `fixed` and `secret` are kept by their length only.
     fn logged(&self, args: &Map<String, Value>) -> Map<String, Value> {
         let mut logged = args.clone();
-        if let Some(secret) = logged.get_mut("secret") {
-            *secret = match secret.as_array() {
-                Some(items) => Value::Array(items.iter().map(args::characters).collect()),
-                None => args::characters(secret),
-            };
+        for key in ["fixed", "secret"] {
+            if let Some(list) = logged.get_mut(key) {
+                *list = match list.as_array() {
+                    Some(items) => Value::Array(items.iter().map(args::characters).collect()),
+                    None => args::characters(list),
+                };
+            }
         }
         logged
     }
