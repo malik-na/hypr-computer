@@ -126,8 +126,6 @@ pub(crate) struct Workflow {
 }
 
 /// Why a workflow couldn't be loaded.
-// Read by `run_workflow` (#195).
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LoadError {
     /// The store failed.
@@ -255,8 +253,6 @@ impl Workflow {
 
     /// Workflow `name` from `store`; `None` if it isn't saved (no folder, or
     /// no [`WORKFLOW_FILE`] in it).
-    // Called by `run_workflow` (#195).
-    #[allow(dead_code)]
     pub(crate) fn load(
         store: &dyn Workflows,
         name: &WorkflowName,
