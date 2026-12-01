@@ -273,7 +273,7 @@ fn methods() -> Vec<Method> {
             }),
         });
     }
-    for t in [16u8, 32] {
+    for t in [0u8, 4, 8, 16, 32] {
         v.push(Method {
             name: format!("pixels >{t}, best of +-2 px shift"),
             unit: "fraction of 3600",
@@ -429,7 +429,7 @@ fn main() {
         }
         println!();
     }
-    for name in ["pixels >16, best of +-2 px shift", "pixels differing by >0"] {
+    for name in ["pixels >0, best of +-2 px shift", "pixels >16, best of +-2 px shift", "pixels differing by >0"] {
         let Some(i) = ms.iter().position(|m| m.name == name) else { continue };
         let ds = &all[i].0;
         println!("## Tolerance sweep: {name}\n");
