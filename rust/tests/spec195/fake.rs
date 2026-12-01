@@ -229,7 +229,10 @@ impl Screen for FakeScreen {
             let shot = match s.after {
                 After::FirstLookFails if first => Err(ScreenError("no screenshot".to_owned())),
                 After::FirstLookUndecodable if first => Ok(Png(b"not a png".to_vec())),
-                _ => Ok(Png(picture_png(s.picture, s.reencode && s.looks % 2 == 0))),
+                _ => Ok(Png(picture_png(
+                    s.picture,
+                    s.reencode && s.looks.is_multiple_of(2),
+                ))),
             };
             if s.pending > 0 {
                 s.picture += 1;

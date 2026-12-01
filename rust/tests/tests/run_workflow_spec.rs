@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use spec194::{BAD_NAME, NO_STORE, image_file, no_such_workflow};
 use spec195::fake::{Event, Session, reference_png};
 use spec195::{
-    BAD_INPUTS, INSTRUCTIONS_LINE, Listed, MAX_LISTED, document, done, files, listing,
+    BAD_INPUTS, Files, INSTRUCTIONS_LINE, Listed, MAX_LISTED, document, done, files, listing,
     missing_inputs, other_version, settle_looks, stopped_at, substitute, unknown_inputs,
     unreadable,
 };
@@ -278,7 +278,7 @@ async fn a_workflow_in_another_format_says_which() {
 #[tokio::test]
 async fn a_workflow_that_cant_be_read_runs_nothing() {
     let key = || ("key", json!({"keys": "Tab"}), None);
-    let mut cases: Vec<(&str, Vec<(String, Vec<u8>)>)> = Vec::new();
+    let mut cases: Vec<(&str, Files)> = Vec::new();
     cases.push((
         "not JSON",
         vec![("workflow.json".to_owned(), b"{not json".to_vec())],
