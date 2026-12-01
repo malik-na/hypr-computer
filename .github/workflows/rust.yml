@@ -107,4 +107,7 @@ jobs:
       - uses: taiki-e/install-action@v2.90.11
         with:
           tool: nextest@0.9.152
+      - run: nproc
+      # Compile and run apart, so the two times can be told apart.
+      - run: cargo nextest run --workspace --locked --no-run
       - run: cargo nextest run --workspace --locked --no-fail-fast
