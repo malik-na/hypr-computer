@@ -15,8 +15,8 @@ use serde_json::{Map, Value};
 use crate::args;
 use crate::recording::{self, Recording};
 use crate::{
-    batch, click, drag, key, launch_app, r#move, open_url, save_workflow, screenshot, scroll,
-    r#type,
+    batch, click, drag, forget_workflow, key, launch_app, r#move, open_url, save_workflow,
+    screenshot, scroll, r#type,
 };
 
 /// Every tool, one line each: `&screenshot::Screenshot,`. A tool's file is
@@ -33,6 +33,7 @@ const TOOLS: &[&dyn Tool] = &[
     &open_url::OpenUrl,
     &batch::Batch,
     &save_workflow::SaveWorkflow,
+    &forget_workflow::ForgetWorkflow,
 ];
 
 /// One MCP tool. Private to this crate: callers go through [`Registry::call`].
