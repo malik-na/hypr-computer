@@ -153,6 +153,8 @@ struct State {
     looks: u32,
     /// After look `.0` (1 is the first in all), show picture `.1`.
     jump: Option<(u32, u32)>,
+    /// How long each screenshot takes to come back.
+    look_takes: Duration,
     events: Vec<(Event, Instant)>,
 }
 
@@ -176,6 +178,7 @@ impl FakeScreen {
                 reencode: false,
                 looks: 0,
                 jump: None,
+                look_takes: Duration::ZERO,
                 events: Vec::new(),
             }),
             end_calls: AtomicUsize::new(0),
@@ -266,9 +269,15 @@ impl Screen for FakeScreen {
             {
                 s.picture = picture;
             }
-            shot
+            (shot, s.look_takes)
         };
-        Box::pin(async move { shot })
+        let (shot, takes) = shot;
+        Box::pin(async move {
+            if !takes.is_zero() {
+                tokio::time::sleep(takes).await;
+            }
+            shot
+        })
     }
 
     fn act(&self, action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {
@@ -411,6 +420,12 @@ impl Session {
     /// screen shows picture `picture`, with no action.
     pub fn set_picture_after_look(&self, look: u32, picture: u32) {
         self.screen.state.lock().unwrap().jump = Some((look, picture));
+    }
+
+    /// Each screenshot comes back `takes` after it is asked for (its look
+    /// is timed when asked).
+    pub fn set_look_takes(&self, takes: Duration) {
+        self.screen.state.lock().unwrap().look_takes = takes;
     }
 
     /// Every other look gives the same pixels in other PNG bytes.

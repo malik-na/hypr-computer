@@ -156,6 +156,46 @@ async fn a_screen_that_never_settles_waits_the_limit_each_step() {
     assert!(took < (SHORT.limit + SLACK) * 2 + SLACK, "{took:?}");
 }
 
+/// The limit is wall-clock time: screenshots slower than the interval
+/// don't stretch it. A screen that never settles gives up within the limit
+/// plus the one screenshot under way when it passes.
+#[tokio::test]
+async fn slow_screenshots_dont_stretch_the_limit() {
+    let settle = Settle {
+        interval: Duration::from_millis(100),
+        limit: Duration::from_millis(400),
+    };
+    let look = Duration::from_millis(300);
+    let s = Session::settling(settle);
+    s.set_after(After::NeverSettles);
+    s.set_look_takes(look);
+    save_keys(&s, 2);
+    let started = Instant::now();
+    run(&s, 2).await;
+    let took = started.elapsed();
+    let waits = waits(&s);
+    assert_eq!(waits.len(), 2, "{waits:?}");
+    for (step, wait) in waits.iter().enumerate() {
+        assert!(
+            *wait >= settle.limit,
+            "step {}: it never settled, so it waits the limit: {wait:?}",
+            step + 1
+        );
+        assert!(
+            *wait <= settle.limit + look + SLACK,
+            "step {}: gives up within the limit plus one screenshot \
+             ({:?}): {wait:?}",
+            step + 1,
+            settle.limit + look
+        );
+    }
+    // Two waits and the final screenshot, each bounded.
+    assert!(
+        took < (settle.limit + look + SLACK) * 2 + look + SLACK,
+        "{took:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_daemons_limit_is_three_seconds() {
     let s = Session::settling(Settle::REPLAY);
