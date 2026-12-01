@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use adapters::SystemClock;
 use adapters::profiles::ProfileStore;
+use adapters::workflows::WorkflowStore;
 use config::Settings;
 use domain::paths;
 use limits::LimitsFile;
@@ -125,6 +126,10 @@ fn main() -> ExitCode {
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     );
+    let workflows = paths::workflows_dir(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    );
     let screens = Arc::new(ScreenProcesses::new(
         program,
         listening.dir.clone(),
@@ -152,6 +157,7 @@ fn main() -> ExitCode {
         limits,
         proxy,
         profiles: profiles.map(ProfileStore::new),
+        workflows: workflows.map(|dir| Arc::new(WorkflowStore::new(dir))),
     };
     match runtime.block_on(serve::run(listening, stop, wiring)) {
         Ok(()) => ExitCode::SUCCESS,

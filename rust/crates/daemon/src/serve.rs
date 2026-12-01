@@ -8,6 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use adapters::profiles::ProfileStore;
+use adapters::workflows::WorkflowStore;
 use domain::EndReason;
 use ports::{Clock, Desktop, Notifications, Screens};
 use rmcp::ServiceExt;
@@ -47,6 +48,9 @@ pub struct Wiring {
     pub proxy: crate::proxy::Listener,
     /// The saved browser profiles; `None` without a home to keep them in.
     pub profiles: Option<ProfileStore>,
+    /// The saved workflows, one store for every session; `None` without a
+    /// home to keep them in.
+    pub workflows: Option<Arc<WorkflowStore>>,
 }
 
 /// Runs until `stop` is cancelled, which `watch_signals` does on SIGTERM or
@@ -65,6 +69,7 @@ pub async fn run(
         limits,
         proxy,
         profiles,
+        workflows,
     } = wiring;
     let Listening {
         listener,
@@ -77,8 +82,15 @@ pub async fn run(
     let control = into_tokio(control)?;
     let proxy = crate::proxy::start(proxy, limits.clone())?;
 
-    let (owner, owner_task) =
-        Owner::spawn(clock, screens, desktop, notifications, limits, profiles);
+    let (owner, owner_task) = Owner::spawn(
+        clock,
+        screens,
+        desktop,
+        notifications,
+        limits,
+        profiles,
+        workflows,
+    );
     let registry = Arc::new(Registry::builtin());
     let sessions = TaskTracker::new();
     let commands = tokio::spawn(control::serve(control, owner.clone(), log.clone()));
