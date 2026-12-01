@@ -62,10 +62,11 @@ python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
 - With `--target rust`, the agent connects through `hypr-computer-shim` and works
   on a screen of its own; nothing on your desktop is touched, and teardown only
   stops the bench's server. The runner starts `hypr-computer-daemon` and stops it
-  at the end. If a daemon, or its systemd socket, is already installed at
-  `$XDG_RUNTIME_DIR/hypr-computer/daemon.sock`, the runner refuses to run, so a
-  bench never uses your own daemon; stop it and remove the socket first. The
-  daemon it starts is headless: no live view or
+  at the end. It always gives the daemon and the shim a private `HOME`, `XDG_*`
+  dirs and `XDG_RUNTIME_DIR` under `/tmp/hcb/rt-<id>` (removed afterwards, the
+  action log included), so its socket is never `/run/user/<uid>/hypr-computer/daemon.sock`
+  and an installed daemon, or its systemd socket, is never met or used. It aborts
+  if the socket it would use resolves to that one. The daemon it starts is headless: no live view or
   notice on your desktop. Its system prompt names no desktop or tool; give v0.8
   the same one with `--prompt neutral` to compare the two.
   `server_ms` there is each call's time from reaching the daemon (the action

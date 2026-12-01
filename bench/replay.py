@@ -13,8 +13,8 @@ called `run_workflow` as a column of its own.
     python3 bench/replay.py --report bench/results/<file>.jsonl
 
 Every task and repetition gets its own HOME and XDG dirs (under /tmp/hcb/wf-<id>, runtime dir included),
-so workflows, the daemon's socket and its log are its own, and they are removed afterwards. The run
-refuses to start when a daemon is installed at the default socket.
+so workflows, the daemon's socket and its log are its own, and they are removed afterwards. The daemon and
+the agents never see the user's runtime dir, and the run aborts if the socket it would use resolves to it.
 """
 from __future__ import annotations
 
@@ -28,53 +28,13 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from run import (HERE, REFUSE_INSTALLED, RUST_BINS, agent_command, build_rust, mcp_config, remote,  # noqa: E402
-                 run_agent, start_daemon)
+from run import (HERE, RUST_BINS, agent_command, build_rust, drop_root, env_for, make_root, mcp_config,  # noqa: E402
+                 remote, run_agent, start_daemon, stop_daemon)
 from tasks import (BENCH, FIXTURES, NEUTRAL_SYSTEM_PROMPT, STOP_FIXTURES, WorkflowCase,  # noqa: E402
                    make_workflow_cases)
 
-DIRS = ("home", "data", "state", "config", "cache", "rt")
-
-
-def env_for(root: str) -> str:
-    """Shell that points everything of the daemon's and shim's at `root`, and takes the desktop away."""
-    return (f"export HOME={root}/home XDG_DATA_HOME={root}/data XDG_STATE_HOME={root}/state "
-            f"XDG_CONFIG_HOME={root}/config XDG_CACHE_HOME={root}/cache XDG_RUNTIME_DIR={root}/rt\n"
-            "unset WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE\n")
-
-
 def workflows_dir(root: str) -> str:
     return f"{root}/data/hypr-computer/workflows"
-
-
-def make_root(host: str, root: str) -> None:
-    r = remote(host, f"mkdir -p {' '.join(f'{root}/{d}' for d in DIRS)}; chmod 700 {root}/rt")
-    if r.returncode != 0:
-        raise SystemExit(f"couldn't create {root} on the target:\n{r.stderr}")
-
-
-def stop_daemon(host: str, root: str) -> None:
-    """Ends the daemon of `root`, if one runs, and removes its socket dir, so the next start is clean."""
-    r = remote(host, f"""
-if [ -f {root}/daemon.pid ]; then
-  p=$(cat {root}/daemon.pid)
-  kill $p 2>/dev/null || true
-  for i in $(seq 1 50); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
-  kill -9 $p 2>/dev/null || true
-  rm -f {root}/daemon.pid
-fi
-rm -rf {root}/rt/hypr-computer
-""")
-    if r.returncode != 0:
-        raise SystemExit(f"couldn't stop the daemon of {root}:\n{r.stderr}")
-
-
-def drop_root(host: str, root: str) -> None:
-    """Stops its daemon and removes the whole root. A failure stops the run: the dirs would be left behind."""
-    stop_daemon(host, root)
-    r = remote(host, f"rm -rf {root}; [ ! -e {root} ]")
-    if r.returncode != 0:
-        raise SystemExit(f"couldn't remove {root} on the target:\n{r.stderr}")
 
 
 def saved(host: str, root: str) -> bool:
@@ -267,17 +227,22 @@ def dry_run(args) -> int:
             d.check(c.secret in c.first.prompt and c.secret not in again, f"{c.id}: the secret is only in phase 1")
 
     before = remote(host, 'ls -A "$HOME/.local/share/hypr-computer" 2>&1 | sort').stdout
-    refuse = remote(host, f"""
-rt=$(mktemp -d); mkdir -p $rt/hypr-computer
-export XDG_RUNTIME_DIR=$rt
-( {REFUSE_INSTALLED} ) || exit 10
-python3 -c 'import socket,sys;socket.socket(socket.AF_UNIX).bind(sys.argv[1])' $rt/hypr-computer/daemon.sock
-rc=0; ( {REFUSE_INSTALLED} ) 2>/dev/null || rc=$?
-rm -rf $rt
-exit $rc
-""")
-    d.check(refuse.returncode == 3, "an installed daemon's socket makes the run refuse, and no socket doesn't",
-            f"rc {refuse.returncode}: {refuse.stderr}")
+    real = "/run/user/$(id -u)/hypr-computer/daemon.sock"
+    peers = lambda: remote(host, f'ss -xn 2>/dev/null | grep -cF "{real}" || true').stdout.strip()  # noqa: E731
+    peers_before = peers()
+    guard = f"{BENCH}/wf-guard{uuid.uuid4().hex[:6]}"
+    make_root(host, guard)
+    try:
+        ok = remote(host, env_for(guard) + 'echo "$XDG_RUNTIME_DIR"')
+        d.check(ok.returncode == 0 and ok.stdout.strip() == f"{guard}/rt", "a private runtime dir passes the guard",
+                ok.stderr)
+        remote(host, f"rmdir {guard}/rt && ln -s /run/user/$(id -u) {guard}/rt")
+        bad = remote(host, env_for(guard) + "echo reached")
+        d.check(bad.returncode == 3 and "reached" not in bad.stdout,
+                "the guard aborts when the socket would resolve to the user's own (here through a symlink)", bad.stderr)
+    finally:
+        remote(host, f"rm -f {guard}/rt")
+        drop_root(host, guard)
 
     for c in cases:
         root = f"{BENCH}/wf-{uuid.uuid4().hex[:8]}"
@@ -325,6 +290,8 @@ exit $rc
         d.check(remote(host, f"[ ! -e {root} ]").returncode == 0, f"{c.id}: the isolated dirs are removed")
 
     after = remote(host, 'ls -A "$HOME/.local/share/hypr-computer" 2>&1 | sort').stdout
+    d.check(peers() == peers_before, f"nothing connected to the user's own socket (its peers: {peers_before} before, "
+            f"{peers()} after)")
     d.check(before == after, "the user's own hypr-computer data dir is unchanged")
     print(f"\n{'dry run failed: ' + ', '.join(d.failed) if d.failed else 'dry run passed'}")
     return 1 if d.failed else 0
