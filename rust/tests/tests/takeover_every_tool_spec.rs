@@ -55,8 +55,42 @@ fn arguments(w: &World, tool: &str) -> Value {
         "open_url" => json!({"url": "http://127.0.0.1:9/"}),
         // #138: its steps are required; with none it can't run after the hand-back.
         "batch" => json!({"steps": [{"action": "move", "x": 300, "y": 300}]}),
+        // #192: it saves the steps the tools before it recorded.
+        "save_workflow" => json!({"name": "saved", "description": "Does what the tools did."}),
+        // A workflow `save_move_workflow` made before the first call.
+        "run_workflow" | "forget_workflow" => json!({"name": REPLAYED}),
         _ => json!({}),
     }
+}
+
+/// The workflow `run_workflow` replays and `forget_workflow` then deletes.
+const REPLAYED: &str = "move-there";
+
+/// Saves workflow [`REPLAYED`] in the daemon's store (format 1,
+/// spec194/mod.rs): one move to (300, 300), no reference.
+fn save_move_workflow(w: &World) {
+    let dir = w
+        .desk
+        .env
+        .path("home")
+        .join(".local/share/hypr-computer/workflows")
+        .join(REPLAYED);
+    fs::create_dir_all(&dir).unwrap();
+    let mut folder = dir.clone();
+    for _ in 0..3 {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        folder.pop();
+    }
+    let doc = json!({
+        "version": 1,
+        "name": REPLAYED,
+        "description": "Moves the pointer.",
+        "inputs": [],
+        "steps": [{"tool": "move", "arguments": {"x": 300, "y": 300}}],
+    });
+    let file = dir.join("workflow.json");
+    fs::write(&file, doc.to_string()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[test]
@@ -72,6 +106,7 @@ fn during_a_take_over_every_tool_waits_and_runs_after_give() {
     )
     .unwrap();
     fs::set_permissions(&browser, fs::Permissions::from_mode(0o755)).unwrap();
+    save_move_workflow(&w);
     let mut agent = w.agent("waiting-agent");
     let mut tools = tool_names(&w);
     assert!(
@@ -128,5 +163,8 @@ fn during_a_take_over_every_tool_waits_and_runs_after_give() {
         );
         // Let the call's input reach the app before the next take-over.
         thread::sleep(Duration::from_millis(200));
+    }
+    for tool in ["save_workflow", "run_workflow", "forget_workflow"] {
+        assert!(tools.iter().any(|t| t == tool), "no {tool} in {tools:?}");
     }
 }

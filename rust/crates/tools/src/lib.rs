@@ -10,6 +10,7 @@
 mod args;
 mod recording;
 mod registry;
+mod workflow;
 
 // One line per tool (rustfmt keeps them sorted):
 mod batch;
@@ -19,6 +20,7 @@ mod key;
 mod launch_app;
 mod r#move;
 mod open_url;
+mod save_workflow;
 mod screenshot;
 mod scroll;
 mod r#type;

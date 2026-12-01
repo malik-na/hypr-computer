@@ -28,6 +28,8 @@ xkbcommon = "0.8.0"
 adapters.workspace = true
 base64 = "0.22.1"
 command-fds = "0.3.3"
+# The workflow names and the limits a fake session answers (spec194/).
+domain.workspace = true
 futures-util = "0.3.31"
 png = "0.17.16"
 ports.workspace = true

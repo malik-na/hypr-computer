@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use domain::SessionId;
 use domain::profiles::ProfileName;
+use domain::workflows::WorkflowName;
 
 /// A boxed future, so async methods can sit behind `dyn` traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -351,4 +352,33 @@ pub trait Notifications: Send + Sync {
     fn flush(&self) -> BoxFuture<'_, ()>;
     /// The next thing heard from the service. One task at a time asks.
     fn heard(&self) -> BoxFuture<'_, Heard>;
+}
+
+/// Why the workflow store failed, in words for the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowStoreError(pub String);
+
+impl fmt::Display for WorkflowStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WorkflowStoreError {}
+
+/// The saved workflows: each a folder of files, by name.
+pub trait Workflows: Send + Sync {
+    /// Every workflow's name, sorted (byte order).
+    fn names(&self) -> Result<Vec<WorkflowName>, WorkflowStoreError>;
+    /// File `file` of workflow `name`; `None` if either is missing.
+    fn read(&self, name: &WorkflowName, file: &str) -> Result<Option<Vec<u8>>, WorkflowStoreError>;
+    /// Makes workflow `name` exactly these files (name, bytes), replacing
+    /// all of it if it exists. Says whether it did exist.
+    fn save(
+        &self,
+        name: &WorkflowName,
+        files: Vec<(String, Vec<u8>)>,
+    ) -> Result<bool, WorkflowStoreError>;
+    /// Deletes workflow `name` and every file in it. Says whether it existed.
+    fn forget(&self, name: &WorkflowName) -> Result<bool, WorkflowStoreError>;
 }
