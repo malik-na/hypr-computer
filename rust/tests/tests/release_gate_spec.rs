@@ -29,7 +29,8 @@ fn source() -> PathBuf {
 
 /// A stub `gh`: `repo view` names [`REPO`]; `api repos/<r>/commits/<sha>/status`
 /// prints `statuses/<sha>` ("context<TAB>state" lines, as the gate's `--jq`
-/// asks); every call is recorded in `calls`, one per line; anything else fails.
+/// asks); `run list` (release.sh's check for the rust and ci runs, #184) always
+/// answers one green run; every call is recorded in `calls`, one per line; anything else fails.
 struct Gh {
     dir: tempfile::TempDir,
 }
@@ -50,6 +51,7 @@ case "$1 $2" in
     sha=${{2#repos/{REPO}/commits/}}; sha=${{sha%/status}}
     cat "$d/statuses/$sha" 2>/dev/null; exit 0 ;;
   "api -X") exit 0 ;;
+  "run list") printf 'completed\tsuccess\n'; exit 0 ;;
 esac
 exit 1
 "#,
