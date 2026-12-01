@@ -1597,6 +1597,7 @@ name = "tools"
 version = "1.0.2"
 dependencies = [
  "domain",
+ "png",
  "ports",
  "serde_json",
  "tokio",

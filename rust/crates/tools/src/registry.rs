@@ -12,6 +12,7 @@ use ports::{BoxFuture, Png, Screen};
 use serde_json::{Map, Value};
 
 use crate::args;
+use crate::recording::{self, Recording};
 use crate::{batch, click, drag, key, launch_app, r#move, open_url, screenshot, scroll, r#type};
 
 /// Every tool, one line each: `&screenshot::Screenshot,`. A tool's file is
@@ -129,6 +130,10 @@ pub trait Admit: Send + Sync {
     /// A call is over: it goes in the session's action log.
     fn log(&self, call: &Call<'_>) {
         let _ = call;
+    }
+    /// Where this session's steps are recorded; `None`: nowhere.
+    fn recording(&self) -> Option<&Recording> {
+        None
     }
 }
 
@@ -314,10 +319,10 @@ impl Registry {
             // A `screenshot` that isn't true, false or null is bad arguments
             // before anything else, so it is never read as one or the other.
             Some(tool) if tool.takes_screenshot() => match args::flag(&args, "screenshot") {
-                Ok(_) => run(self, tool, session, args).await,
+                Ok(_) => run(self, tool, name, session, args).await,
                 Err(e) => (Err(e), Outcome::Invalid),
             },
-            Some(tool) => run(self, tool, session, args).await,
+            Some(tool) => run(self, tool, name, session, args).await,
             None => (
                 Err(CallError::UnknownTool(name.to_owned())),
                 Outcome::Invalid,
@@ -464,10 +469,13 @@ impl Drop for Record<'_> {
     }
 }
 
-/// Runs `tool` if `session` lets it, and says how that went.
+/// Runs `tool`, called `name`, if `session` lets it, and says how that
+/// went. A recorded tool's call that worked is added to the session's
+/// recording, with the reference image taken before the tool acted.
 async fn run(
     registry: &Registry,
     tool: &dyn Tool,
+    name: &str,
     session: &dyn Admit,
     args: Map<String, Value>,
 ) -> (Result<ToolOutput, CallError>, Outcome) {
@@ -488,6 +496,14 @@ async fn run(
         screen.end_call().await;
         return (Ok(ToolOutput::error(why.to_string())), Outcome::Error);
     }
+    // The guard's own look at the target: no call, so not logged or shown.
+    let step = match session.recording() {
+        Some(recording) if recording::records(name) => {
+            let reference = recording::reference(name, &args, screen.as_ref()).await;
+            Some((recording, args.clone(), reference))
+        }
+        _ => None,
+    };
     let guard = Guard {
         registry,
         session,
@@ -507,6 +523,9 @@ async fn run(
         Ok(_) => Outcome::Ok,
         Err(_) => Outcome::Invalid,
     };
+    if let Some((recording, args, reference)) = step.filter(|_| result == Outcome::Ok) {
+        recording.add(name, args, reference);
+    }
     (output, result)
 }
 
