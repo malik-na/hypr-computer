@@ -48,3 +48,8 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# Test programs link the dev profile (test inherits it), so this shrinks every test binary and the
+# dependencies they build; backtraces keep file:line, only variable-level debug info is dropped.
+[profile.dev]
+debug = "line-tables-only"
