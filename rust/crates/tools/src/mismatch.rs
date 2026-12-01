@@ -89,8 +89,10 @@ fn count(reference: &[u8], crop: &[u8], dx: usize, dy: usize, stop: usize) -> us
             return n;
         };
         n += a
-            .chunks_exact(4)
-            .zip(b.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
             .filter(|(p, q)| p[..3] != q[..3])
             .count();
         if n >= stop {
