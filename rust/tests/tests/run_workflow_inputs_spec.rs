@@ -16,7 +16,7 @@ mod spec206;
 use ports::Action;
 use serde_json::{Value, json};
 use spec195::fake::{Did, Event, Session};
-use spec195::{document, done, files, listing, missing_inputs, unknown_inputs, unreadable};
+use spec195::{LISTING_HEADER, document, done, files, listing, missing_inputs, unknown_inputs, unreadable};
 use spec206::{Shown, bad_stored_description, describe_inputs};
 use tools::{CallError, Content, Outcome, Registry, ToolOutput};
 
@@ -46,13 +46,14 @@ fn fixed_text() -> String {
 
 /// The listing of workflows (name, description, inputs), sorted by name.
 fn listed(workflows: &[(&str, &str, &[Shown<'_>])]) -> String {
-    let mut text = "\n\nSaved workflows:".to_owned();
+    let mut text = format!("\n\n{LISTING_HEADER}");
     for (name, description, inputs) in workflows {
         let inputs = if inputs.is_empty() {
             "No inputs.".to_owned()
         } else {
             format!("Inputs: {}.", describe_inputs(inputs))
         };
+        let description = serde_json::to_string(description).unwrap();
         text.push_str(&format!("\n- {name}: {description} {inputs}"));
     }
     text
@@ -109,9 +110,9 @@ async fn the_listing_shows_each_input_with_its_description() {
     );
     assert!(
         s.description().ends_with(
-            "\n- make-invoice: Write an invoice in Writer and export it as a PDF. Inputs: \
-             number (text: the invoice number), lines (text: the four body lines, one per \
-             line), pdf_path (text: where to save the PDF)."
+            "\n- make-invoice: \"Write an invoice in Writer and export it as a PDF.\" Inputs: \
+             number (text: \"the invoice number\"), lines (text: \"the four body lines, one \
+             per line\"), pdf_path (text: \"where to save the PDF\")."
         ),
         "the spec's example line"
     );

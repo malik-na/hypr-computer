@@ -68,8 +68,8 @@ fn inputs_are_shown_with_their_descriptions() {
             ("lines", "text", Some("the four body lines, one per line")),
             ("pdf_path", "text", Some("where to save the PDF")),
         ]),
-        "number (text: the invoice number), lines (text: the four body lines, one per line), \
-         pdf_path (text: where to save the PDF)"
+        "number (text: \"the invoice number\"), lines (text: \"the four body lines, one per \
+         line\"), pdf_path (text: \"where to save the PDF\")"
     );
     assert_eq!(
         describe_inputs(&[("site", "url", None), ("text_1", "text", None)]),
@@ -154,8 +154,8 @@ async fn named_inputs_are_stored_with_their_descriptions() {
     assert_eq!(
         text,
         "saved workflow \"make-invoice\": 4 steps (session steps 1 to 4)\n\
-         inputs: number (text: the invoice number), lines (text: the four body lines, one per \
-         line), pdf_path (text: where to save the PDF)"
+         inputs: number (text: \"the invoice number\"), lines (text: \"the four body lines, one \
+         per line\"), pdf_path (text: \"where to save the PDF\")"
     );
     for typed in [NUMBER, "hcLineA", "hcLineD", "hcInvoice"] {
         assert_eq!(
@@ -242,7 +242,7 @@ async fn urls_and_secrets_can_be_named_and_unnamed_ones_keep_their_names() {
     );
     assert!(
         text.ends_with(
-            "\ninputs: site (url), text_1 (text), password (secret: the user's password), \
+            "\ninputs: site (url), text_1 (text), password (secret: \"the user's password\"), \
              url_2 (url)"
         ),
         "{text}"
