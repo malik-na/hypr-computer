@@ -11,6 +11,7 @@ struct Pair {
     sub: String,
     id: String,
     note: String,
+    target: String,
     /// The group it is scored in (see `group_of`).
     group: &'static str,
     a: Vec<u8>,
@@ -36,7 +37,7 @@ fn load(dir: &Path) -> Vec<Pair> {
             let a = load_png(&dir.join(app).join(format!("{id}-ref.png")));
             let b = load_png(&dir.join(app).join(format!("{id}-cand.png")));
             let group = group_of(f[0], f[1], f[2], a == b);
-            v.push(Pair { app: f[0].into(), class: f[1].into(), sub: f[2].into(), id: id.into(), note: f[5].into(), group, a, b });
+            v.push(Pair { app: f[0].into(), class: f[1].into(), sub: f[2].into(), id: id.into(), note: f[5].into(), target: f[3].into(), group, a, b });
         }
     }
     v
@@ -420,7 +421,24 @@ fn main() {
         for ((c, s), (n, w)) in &groups {
             println!("| {c}/{s} | {n} | {w} ({}) |", pct(*w as f64 / *n as f64));
         }
+        println!("\nMisjudged pairs (group, app, id, target, note, distance):\n");
+        for (p, x) in ds {
+            if p.group != "hover" && (if expects_match(p.group) { *x > *bal } else { *x <= *bal }) {
+                println!("- {} {} {} target {} ({}) d={:.4}", p.group, p.app, p.id, p.target, p.note, x);
+            }
+        }
         println!();
+    }
+    println!("## Tolerance chosen on one app, tested on the other (three lowest-cost methods)\n");
+    println!("| method | tol from web | rates on term at that tol: {g} | tol from term | rates on web at that tol: {g} |", g = GROUPS.join(" / "));
+    println!("|---|---|---|---|---|");
+    for &i in order.iter().take(3) {
+        let ds = &all[i].0;
+        let by = |app: &str| -> Vec<(&Pair, f64)> { ds.iter().filter(|(p, _)| p.app == app).cloned().collect() };
+        let (web, term) = (by("web"), by("term"));
+        let (tw, _) = tolerances(&web);
+        let (tt, _) = tolerances(&term);
+        println!("| {} | {:.4} | {} | {:.4} | {} |", ms[i].name, tw, row(&rates(&term, tw, None)).replace(" | ", " / "), tt, row(&rates(&web, tt, None)).replace(" | ", " / "));
     }
 }
 
