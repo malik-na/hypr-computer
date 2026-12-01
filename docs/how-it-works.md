@@ -1,6 +1,6 @@
 # How it works
 
-[The design](design.md) has the whole picture. In short:
+The parts of hypr-computer, its limitations and the projects it builds on. [The design](design.md) has the whole picture. In short:
 
 - **One daemon per login session.** A systemd user socket starts `hypr-computer-daemon` when the first agent connects, and starts it again if it crashes.
 - **A tiny shim per agent.** Each agent starts `hypr-computer-shim` as its MCP server. The shim only joins the agent's input and output to the daemon's socket, so a session ends the moment its agent does, however it died.
@@ -21,7 +21,7 @@ python3 bench/run.py --host <ssh-host> --sync . --prompt neutral --label v08 --r
 python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
 ```
 
-With `--target rust` the runner starts a headless daemon of its own, and the agent works on its own screen. [The bench's README](../bench/README.md) has the options, such as `--without` and `--setup-only`. Results of the v1.0 run are in [PR #120](https://github.com/malik-na/hypr-computer/pull/120#issuecomment-7271834345).
+With `--target rust` the runner starts a headless daemon of its own, and the agent works on its own screen. [The bench's README](../bench/README.md) has the options, such as `--without` and `--setup-only`. See [the v1.0 benchmark results](https://github.com/malik-na/hypr-computer/pull/120#issuecomment-7271834345).
 
 ## Limitations
 

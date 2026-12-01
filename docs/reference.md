@@ -1,5 +1,21 @@
 # Reference
 
+Everything hypr-computer does, in detail. New here? Start with the [README](../README.md).
+
+On this page:
+
+- [Installing](#installing), [updating](#updating-and-rolling-back) and [uninstalling](#uninstalling)
+- [The agent's screen](#the-agents-screen), with [live views](#live-views) and [taking over](#taking-over)
+- [Tools](#tools) your agent gets
+- [The `hypr-computer` command](#the-hypr-computer-command)
+- [Limits](#limits) and [password managers](#password-managers)
+- [Saved profiles](#saved-profiles)
+- [The action log](#the-action-log)
+- [The notice](#the-notice)
+- [Settings](#settings) and [GPU rendering](#gpu-rendering)
+- [Privacy](#privacy) and [no network](#no-network)
+- [Developer install](#developer-install)
+
 ## Installing
 
 The installer:
@@ -82,7 +98,7 @@ Each agent has a screen of its own. It is a small Wayland compositor, `hypr-comp
 
 ### Live views
 
-Each screen also shows itself as a window on your Hyprland workspace 10, so you can watch. Press Super+0, or run `hypr-computer watch`.
+Each screen also shows itself as a window on your Hyprland workspace 10, so you can watch. Press Super+0 (workspace 10 in Hyprland's default keys), or run `hypr-computer watch`.
 
 - A view opens once the agent's screen is ready and the agent has said its name. It is called `name (session N)`, using the name the agent's MCP client gave. Use that name or number with `stop`, `take` and `log`.
 - A rule places views on workspace 10 without focusing them, so one never opens in your way or takes your keyboard focus.

@@ -1,6 +1,6 @@
 # Connecting your agent
 
-The [installer](../README.md#install) registers hypr-computer with Claude Code, Codex, opencode, Gemini CLI and Cursor for you. Use this page for any other client, or to set one up by hand.
+The [installer](../README.md#install) registers hypr-computer with Claude Code, Codex, opencode, Gemini CLI and Cursor for you, so most people don't need this page. Use it for any other client, or to set one up by hand.
 
 ## Requirements
 
@@ -18,18 +18,18 @@ formats were checked against each client's official docs in November 2026.
 the model. "Not documented" means: try `screenshot` once and ask the model
 whether it can see the screen.
 
-| Client | Images | Docs |
+| Client | Passes images to the model | Official docs |
 | --- | --- | --- |
-| Claude Code | Yes | [docs](https://code.claude.com/docs/en/mcp) |
-| Gemini CLI | Yes | [docs](https://geminicli.com/docs/tools/mcp-server/) |
-| Cursor | Yes | [docs](https://cursor.com/docs/context/mcp) |
-| Codex CLI | Not documented | [docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) |
-| VS Code (Copilot) | Not documented | [docs](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
-| opencode | Not documented (reported unreliable) | [docs](https://opencode.ai/docs/mcp-servers/) |
-| Zed | Not documented | [docs](https://zed.dev/docs/ai/mcp) |
-| Goose | Not documented | [docs](https://goose-docs.ai/docs/getting-started/using-extensions) |
-| Cline | Not documented | [docs](https://docs.cline.bot/mcp/configuring-mcp-servers) |
-| Windsurf | Not documented | [docs](https://docs.devin.ai/windsurf/plugins/cascade/mcp.md) |
+| Claude Code | Yes | [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) |
+| Gemini CLI | Yes | [Gemini CLI MCP docs](https://geminicli.com/docs/tools/mcp-server/) |
+| Cursor | Yes | [Cursor MCP docs](https://cursor.com/docs/context/mcp) |
+| Codex CLI | Not documented | [Codex MCP docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) |
+| VS Code (Copilot) | Not documented | [VS Code MCP docs](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
+| opencode | Not documented (reported unreliable) | [opencode MCP docs](https://opencode.ai/docs/mcp-servers/) |
+| Zed | Not documented | [Zed MCP docs](https://zed.dev/docs/ai/mcp) |
+| Goose | Not documented | [Goose extension docs](https://goose-docs.ai/docs/getting-started/using-extensions) |
+| Cline | Not documented | [Cline MCP docs](https://docs.cline.bot/mcp/configuring-mcp-servers) |
+| Windsurf | Not documented | [Windsurf MCP docs](https://docs.devin.ai/windsurf/plugins/cascade/mcp.md) |
 
 ### Claude Code
 

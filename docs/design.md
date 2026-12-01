@@ -1,5 +1,7 @@
 # Design
 
+This page is for contributors and anyone who wants to know why hypr-computer works the way it does. To use it, see the [README](../README.md) and the [reference](reference.md).
+
 hypr-computer v1.0 is written in Rust with the architecture below. It replaces the Python server (v0.8), which is kept only at the tag `v0.8.0`. The Rust code lives in [`rust/`](../rust).
 
 ## Architecture
