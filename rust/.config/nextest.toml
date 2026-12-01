@@ -1,0 +1,20 @@
+# nextest config for CI (#184). Workspace root is rust/.
+# No retries anywhere: a flaky test must fail, not pass on a second try.
+[profile.default]
+retries = 0
+
+# The heavy tests keep their timing margins by running at most two at a time
+# next to the rest of the suite: every test that drives the agent's real
+# Chromium, and every test that runs the agent's screen / the host compositor
+# (agent-screen, live-view, takeover and renderer tests).
+[test-groups.heavy]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = '''
+package(workspace-tests) & (
+    binary(/^(browser_.*|page_popups_spec|open_url.*|profile_command_spec|profile_lock_spec|proxy_fail_closed_spec|allowed_sites_spec|no_network_spec|cli_check_spec)$/)
+  | binary(/^(view_.*|live_suite_.*|live_view|renderer_spec|dmabuf_spec|screen|takeover_.*|stop_takeover_spec|limits_takeover_spec|batch_takeover_spec|handback_escape_spec|clipboard_spec|password_manager_view_log_spec|screenshot_.*_open_url_spec)$/)
+)
+'''
+test-group = 'heavy'
