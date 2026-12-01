@@ -47,6 +47,9 @@
 // Each test file uses a different subset of these helpers.
 #![allow(dead_code)]
 
+/// A fake session with a store on disk (or none), and its action log.
+pub mod fake;
+
 /// `forget_workflow`'s result text.
 pub fn forgot(name: &str) -> String {
     format!("forgot workflow \"{name}\" and its reference images")
