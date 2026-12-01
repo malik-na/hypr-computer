@@ -429,6 +429,22 @@ fn main() {
         }
         println!();
     }
+    for name in ["pixels >16, best of +-2 px shift", "pixels differing by >0"] {
+        let Some(i) = ms.iter().position(|m| m.name == name) else { continue };
+        let ds = &all[i].0;
+        println!("## Tolerance sweep: {name}\n");
+        println!("| tol (fraction of pixels) | {} |\n|---|---|---|---|---|---|---|", GROUPS.join(" | "));
+        for t in [0.005, 0.01, 0.02, 0.03, 0.035, 0.04, 0.05, 0.06, 0.08, 0.1] {
+            println!("| {t} | {} |", row(&rates(ds, t, None)));
+        }
+        for g in ["different", "loading", "same", "minor-text"] {
+            let mut v: Vec<f64> = ds.iter().filter(|(p, _)| p.group == g).map(|x| x.1).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let shown: Vec<String> = if expects_match(g) { v.iter().rev().take(8).map(|x| format!("{x:.4}")).collect() } else { v.iter().take(8).map(|x| format!("{x:.4}")).collect() };
+            println!("\n{} {g} distances: {}", if expects_match(g) { "largest 8" } else { "smallest 8" }, shown.join(", "));
+        }
+        println!();
+    }
     println!("## Tolerance chosen on one app, tested on the other (three lowest-cost methods)\n");
     println!("| method | tol from web | rates on term at that tol: {g} | tol from term | rates on web at that tol: {g} |", g = GROUPS.join(" / "));
     println!("|---|---|---|---|---|");
