@@ -2,9 +2,12 @@
 # Release a new version: scripts/release.sh patch|minor|major
 #   patch: fixes (0.6.0 -> 0.6.1), minor: features (0.6.1 -> 0.7.0), major: breaking changes.
 # Bumps the version in .claude-plugin/plugin.json, rust/Cargo.toml and rust/Cargo.lock together, pushes that
-# commit to main, runs the rust and ci workflows on it and waits for them and for its binaries run, packs that
-# run's binaries with install.sh into one hypr-computer-linux-<arch>.tar.gz per arch, then pushes the tag and
-# creates the GitHub Release with both attached. Users' `hypr-computer update` installs it.
+# commit to main and waits for its binaries run, packs that run's binaries with install.sh into one
+# hypr-computer-linux-<arch>.tar.gz per arch, then pushes the tag and creates the GitHub Release with both
+# attached. Users' `hypr-computer update` installs it.
+# Before asking or changing anything it requires a green live run (#36) and a successful latest run of the rust
+# and ci workflows on the commit being released (start them with `gh workflow run <wf> --ref main`). The bump
+# commit only changes version numbers, so it does not re-run rust or ci.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -29,6 +32,20 @@ case "$kind" in
 esac
 # The release gate (#36): this commit must have a passing live run on every machine in tests/live/required.
 tests/live/gate.sh "$(git rev-parse HEAD)" || die "no passing live run for this commit on every required machine (tests/live/required); run tests/live/run.sh and record it with HC_LIVE_MACHINE=<label> tests/live/record.sh"
+# rust and ci must already be green on this commit (#184); the latest run of each counts.
+head_sha=$(git rev-parse HEAD)
+not_green=()
+for wf in rust ci; do
+  latest=$(gh run list --workflow "$wf" --commit "$head_sha" --limit 1 --json status,conclusion \
+    --jq '.[0] | "\(.status)\t\(.conclusion)"' 2>/dev/null | head -n 1 || true)
+  [ "$latest" = "$(printf 'completed\tsuccess')" ] || not_green+=("$wf")
+done
+if [ ${#not_green[@]} -gt 0 ]; then
+  for wf in "${not_green[@]}"; do
+    printf '%s has no successful run on %s. Start it with: gh workflow run %s --ref main\n' "$wf" "${head_sha:0:10}" "$wf" >&2
+  done
+  die "rust and ci must both be green on ${head_sha:0:10} before a release; start the ones above, wait for them, then run this again"
+fi
 git rev-parse -q --verify "refs/tags/v$next" >/dev/null && die "v$next already exists"
 since=$(git describe --tags --abbrev=0 2>/dev/null || true)
 echo "Releasing v$next (was v$current). Changes since ${since:-the start}:"
@@ -63,16 +80,11 @@ run_of() {
   echo "$run"
 }
 
-# rust and ci run only on demand: dispatch both on the release commit, then wait for them. binaries runs on
-# the push itself.
-for wf in rust ci; do gh workflow run "$wf" --ref main >/dev/null || die "could not start the $wf workflow; v$next was not tagged"; done
-for wf in rust ci binaries; do
-  echo "Waiting for $wf on ${sha:0:10}..."
-  event=workflow_dispatch; [ "$wf" = binaries ] && event=push
-  run=$(run_of "$wf" "$event")
-  [ -n "$run" ] || die "$wf never started for ${sha:0:10}; v$next was not tagged"
-  gh run watch "$run" --exit-status >/dev/null || die "$wf failed on ${sha:0:10}; v$next was not tagged. Fix it, then run this again."
-done
+# Only binaries runs on the bump push; rust and ci were already green on the commit before it.
+echo "Waiting for binaries on ${sha:0:10}..."
+run=$(run_of binaries push)
+[ -n "$run" ] || die "binaries never started for ${sha:0:10}; v$next was not tagged"
+gh run watch "$run" --exit-status >/dev/null || die "binaries failed on ${sha:0:10}; v$next was not tagged. Fix it, then run this again."
 
 # The release's assets: that binaries run's artifacts, checked, packed with this commit's install.sh.
 assets=$(mktemp -d)
