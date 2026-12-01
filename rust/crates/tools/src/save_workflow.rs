@@ -351,12 +351,18 @@ fn namings(
                  it"
             )));
         }
-        if let Some(j) = (1..).zip(&named).find_map(|(j, n)| (n.text == text).then_some(j)) {
+        if let Some(j) = (1..)
+            .zip(&named)
+            .find_map(|(j, n)| (n.text == text).then_some(j))
+        {
             return Err(invalid(format!(
                 "items {j} and {i} of `inputs` have the same text"
             )));
         }
-        if let Some(j) = (1..).zip(&named).find_map(|(j, n)| (n.name == name).then_some(j)) {
+        if let Some(j) = (1..)
+            .zip(&named)
+            .find_map(|(j, n)| (n.name == name).then_some(j))
+        {
             return Err(invalid(format!(
                 "items {j} and {i} of `inputs` have the same name"
             )));
