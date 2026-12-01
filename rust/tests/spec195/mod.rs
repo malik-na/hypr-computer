@@ -212,10 +212,11 @@ pub const SETTLE_LIMIT: Duration = Duration::from_secs(3);
 /// The most workflows the description lists.
 pub const MAX_LISTED: usize = 100;
 
-/// #198's line in the MCP `instructions`.
-pub const INSTRUCTIONS_LINE: &str = "- When you finish a task you may be asked to do again, \
-save it with `save_workflow`; when a saved workflow fits a task, use `run_workflow` instead of \
-doing its steps yourself.";
+/// #198's line, as #207 rewrote it, in the MCP `instructions`.
+pub const INSTRUCTIONS_LINE: &str = "- Saved workflows replay a whole task in one call. Before a \
+task of several steps, load `run_workflow` if you haven't: its description lists the saved workflows. \
+When one fits, use it instead of doing the steps yourself. When you finish a task you may be asked to \
+do again, save it with `save_workflow` and name its inputs.";
 
 /// A bad `inputs`, after `invalid arguments: `.
 pub const BAD_INPUTS: &str = "`inputs` must be an object of input names to strings";
