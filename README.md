@@ -1,12 +1,19 @@
 # hypr-computer
 
 [![CI](https://github.com/malik-na/hypr-computer/actions/workflows/ci.yml/badge.svg)](https://github.com/malik-na/hypr-computer/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/malik-na/hypr-computer)](https://github.com/malik-na/hypr-computer/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/malik-na/hypr-computer)](https://github.com/malik-na/hypr-computer/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Let your AI agent use your Hyprland desktop, privately.**
+**Give your AI agent a screen of its own on Hyprland, so it can use apps and the web while you keep working.**
 
-hypr-computer gives agents like Claude Code, Codex, Cursor and Gemini CLI the ability to see your screen and use your mouse and keyboard. It runs entirely on your machine, with no account, no cloud service and no telemetry.
+hypr-computer is a local [MCP](https://modelcontextprotocol.io) server. It lets agents like Claude Code, Codex, Cursor, Gemini CLI and opencode see a screen, click, type and browse the web. That screen is theirs, not yours.
+
+## Why use it
+
+- **Your desktop stays yours.** The agent works on a separate screen. Your windows, keyboard focus and mouse are never touched.
+- **You can watch and take over.** Every agent's screen shows live on workspace 10. Click into it to take control. Press Escape twice to hand it back.
+- **You set the limits.** Keep agents to certain apps or websites, or let them only look. Stop them all with one command.
+- **It stays on your machine.** No account, no cloud service and no telemetry. Screenshots go only to your agent.
 
 ## Install
 
@@ -14,54 +21,88 @@ hypr-computer gives agents like Claude Code, Codex, Cursor and Gemini CLI the ab
 curl -fsSL malik-na.github.io/hypr-computer | bash
 ```
 
-You need Linux on x86-64 or ARM64, systemd's user manager, and Hyprland to watch your agents live (tested on 0.57.2). For `open_url` you also need a Chromium-family browser. The installer shows its plan and asks before it changes anything. It downloads prebuilt binaries, sets everything up, including your agents, and never uses `sudo`. If its self-check fails during an update, it puts the previous version back.
+The installer shows its plan and asks before it changes anything. It never uses `sudo`. It downloads prebuilt binaries, sets up a background service, runs a self-check and connects the agents it finds.
 
-Then restart your agent and ask it something like *"Open github.com in a private window"*. The agent works on [a screen of its own](docs/reference.md#the-agents-screen), so you can keep using yours. To see what it's doing, press Super+0 or run `hypr-computer watch`.
+You need:
 
-Using another agent, such as VS Code, Zed or Cline? See [Connecting your agent](docs/clients.md).
+- Linux on x86-64 or ARM64, with systemd
+- Hyprland, to watch your agents live (tested on 0.57.2)
+- a Chromium-family browser, such as Chromium or Google Chrome, for web pages
 
-## Everyday use
+Using VS Code, Zed, Cline or another agent? See [Connecting your agent](docs/clients.md).
+
+## Try it
+
+1. Restart your agent, so it loads its new tools.
+2. Ask it: *"Open github.com in a private window and take a screenshot."*
+3. Press Super+0 (workspace 10 in Hyprland's default keys), or run `hypr-computer watch`, to see it work.
+
+The agent works on [a screen of its own](docs/reference.md#the-agents-screen), so you can keep using yours the whole time.
+
+## Everyday commands
 
 | Command | What it does |
 | --- | --- |
-| `hypr-computer watch` | Watch the agents at work on workspace 10. Super+0 shows it too. Click into a view to take over; press Escape twice to hand back |
-| `hypr-computer stop` | Stop all agents from clicking, typing or taking screenshots, instantly |
-| `hypr-computer resume` | Let them continue |
+| `hypr-computer watch` | Show the agents' screens on workspace 10 |
+| `hypr-computer stop` | Stop every agent at once |
+| `hypr-computer resume` | Let them go on |
 | `hypr-computer allow foot,browser --for 30m` | Keep agents to these apps for 30 minutes |
 | `hypr-computer log <agent>` | See what an agent did |
-| `hypr-computer update` | Install the latest release, then restart your agents |
 | `hypr-computer check` | Check that everything works |
-| `hypr-computer uninstall` | Remove hypr-computer. Your saved browser profiles stay |
+| `hypr-computer update` | Install the latest release |
+| `hypr-computer uninstall` | Remove hypr-computer |
 
-Updates install tested releases only, and roll back on their own if something goes wrong. [The reference](docs/reference.md#the-hypr-computer-command) lists every command.
+`<agent>` is the name or number in the title of the agent's live view, such as `claude-code` or `2`. The reference lists [every command](docs/reference.md#the-hypr-computer-command).
 
 ## Private and safe
 
-- **Your screen stays yours.** Each agent opens apps and pages on a screen of its own, and your windows, workspace and keyboard focus are left alone. You watch it on workspace 10, and you can take over by clicking into it.
+- **Your screen stays yours.** Each agent opens apps and pages on its own screen. Your windows, workspace and keyboard focus are left alone.
 - **Nothing leaves your machine.** hypr-computer has no account, no telemetry and no network access of its own, apart from the proxy its browsers go through. Screenshots go only to your agent, which sends them to its own model provider.
-- **You set the limits.** `hypr-computer allow foot,browser --for 30m` keeps agents to the apps you name, `--sites` keeps their browsers to the sites you name, and `--read-only` lets them only look.
-- **You'll always know.** A notification appears when an agent starts working and says where to watch it. It stays until you press **OK** or **Stop agent**.
-- **Password managers are off-limits.** Agents can't launch or see 1Password, Bitwarden, KeePassXC or system password prompts, and their windows are never shown.
-- **Every action is logged**, for you only, and kept 3 days by default: `hypr-computer log <agent>`.
+- **You set the limits.** `allow` keeps agents to the apps you name, `--sites` keeps their browsers to the sites you name, and `--read-only` lets them only look. See [Limits](docs/reference.md#limits).
+- **You'll always know.** A notification appears when an agent starts working and says where to watch it. It stays until you choose **OK** or **Stop agent**.
+- **Password managers are off-limits.** Agents can't launch or see 1Password, Bitwarden, KeePassXC or system password prompts.
+- **Every action is logged**, for you only, and kept for 3 days by default. Typed text is never stored, only its length.
+
+hypr-computer is not a sandbox: the agent's apps run as you. See [Privacy](docs/reference.md#privacy) for the details.
 
 ## Troubleshooting
 
-| Problem | Fix |
-| --- | --- |
-| The agent has no hypr-computer tools | Restart the agent. Still missing? Run `hypr-computer check` |
-| You can't see what the agent is doing | Press Super+0 or run `hypr-computer watch`. Still nothing? Run `hypr-computer check` |
-| The agent can't see the screen | Your agent or model can't read images. See [Connecting your agent](docs/clients.md#requirements) |
-| Actions say "Stopped by the user" | Run `hypr-computer resume` |
-| `open_url` says there is no browser | Install Chromium, or point `HYPR_COMPUTER_BROWSER` at a Chromium-family browser. See [Settings](docs/reference.md#settings) |
-| `hypr-computer: command not found` | Add `~/.local/bin` to your `PATH` |
+**The agent has no hypr-computer tools.**
+Restart the agent. If they're still missing, run `hypr-computer check`.
+
+**You can't see what the agent is doing.**
+Press Super+0 or run `hypr-computer watch`. If nothing shows, run `hypr-computer check`.
+
+**The agent can't see the screen.**
+Your agent or its model can't read images. See [what your agent needs](docs/clients.md#requirements).
+
+**Every action fails with "Stopped by the user".**
+Run `hypr-computer resume`.
+
+**Opening a web page says there is no browser.**
+Install Chromium, or choose a browser with [`HYPR_COMPUTER_BROWSER`](docs/reference.md#settings).
+
+**Your shell says `hypr-computer: command not found`.**
+Add `~/.local/bin` to your `PATH`.
 
 ## Learn more
 
 - [Connecting your agent](docs/clients.md): setup for every supported agent
-- [Reference](docs/reference.md): installing, updating, tools, commands, limits, profiles, the action log, settings and privacy in detail
-- [How it works](docs/how-it-works.md): internals, limitations and credits
-- [For AI agents and contributors](AGENTS.md): setup steps for agents, plus development notes
+- [Reference](docs/reference.md): every tool, command, limit and setting
+- [How it works](docs/how-it-works.md): the parts, the limitations and the credits
+- [Design](docs/design.md): the architecture and the safety rules in depth
+- [Setup steps for AI agents](AGENTS.md), and notes for developers
+
+## Get involved
+
+- Questions and ideas: [GitHub Discussions](https://github.com/malik-na/hypr-computer/discussions)
+- Bugs: [open an issue](https://github.com/malik-na/hypr-computer/issues/new/choose)
+- Code and docs: read the [contributing guide](CONTRIBUTING.md)
+- Security problems: report them privately, as the [security policy](SECURITY.md) explains
+- Accessibility barriers: see [accessibility](ACCESSIBILITY.md)
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-[MIT](LICENSE)
+hypr-computer is released under the [MIT license](LICENSE).
