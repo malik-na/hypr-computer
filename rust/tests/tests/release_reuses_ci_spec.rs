@@ -25,6 +25,7 @@
 //! - `gh run download ...`: exits 1 (the tests stop the release there).
 //! - `gh workflow run ...`, `gh release ...`: recorded and exit 0, so a
 //!   script that wrongly calls them is caught by the recorded calls.
+//!
 //! Every call is recorded in `calls`, one per line.
 #![forbid(unsafe_code)]
 
