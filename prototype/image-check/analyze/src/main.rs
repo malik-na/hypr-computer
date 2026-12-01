@@ -437,6 +437,21 @@ fn main() {
         for t in [0.005, 0.01, 0.02, 0.03, 0.035, 0.04, 0.05, 0.06, 0.08, 0.1] {
             println!("| {t} | {} |", row(&rates(ds, t, None)));
         }
+        println!("\nPer app at tol 0.035 (pairs: {} web, {} term):\n", ds.iter().filter(|(p, _)| p.app == "web").count(), ds.iter().filter(|(p, _)| p.app == "term").count());
+        println!("| app | {} |\n|---|---|---|---|---|---|---|", GROUPS.join(" | "));
+        for app in ["web", "term"] {
+            println!("| {app} | {} |", row(&rates(ds, 0.035, Some(app))));
+        }
+        println!("\nWrong pairs at tol 0.035 by kind:\n");
+        let mut kinds: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+        for (p, x) in ds {
+            let e = kinds.entry((p.class.clone(), p.sub.clone())).or_default();
+            e.0 += 1;
+            e.1 += (if expects_match(p.group) { *x > 0.035 } else { *x <= 0.035 }) as usize;
+        }
+        for ((c, k), (n, w)) in &kinds {
+            println!("- {c}/{k}: {w} of {n}");
+        }
         for g in ["different", "loading", "same", "minor-text"] {
             let mut v: Vec<f64> = ds.iter().filter(|(p, _)| p.group == g).map(|x| x.1).collect();
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
