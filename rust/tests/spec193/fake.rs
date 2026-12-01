@@ -35,8 +35,10 @@ pub fn screen_rgba(frame: u32) -> Vec<u8> {
 /// That screen as the PNG a real one gives: 8-bit RGB, no alpha.
 fn screen_png(frame: u32) -> Vec<u8> {
     let rgb: Vec<u8> = screen_rgba(frame)
-        .chunks_exact(4)
-        .flat_map(|p| [p[0], p[1], p[2]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[r, g, b, _]| [*r, *g, *b])
         .collect();
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, WIDTH, HEIGHT);
