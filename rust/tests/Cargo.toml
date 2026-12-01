@@ -43,3 +43,8 @@ zbus = "6.5.0"
 
 [lints]
 workspace = true
+
+# Throwaway prototype for #196 (branch prototype/image-check only).
+[[test]]
+name = "image_check_capture"
+path = "../../prototype/image-check/capture.rs"
