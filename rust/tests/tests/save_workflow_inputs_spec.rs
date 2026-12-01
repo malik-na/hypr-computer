@@ -29,7 +29,9 @@ use tools::{Outcome, Registry};
 
 #[test]
 fn input_names_and_descriptions_follow_the_rule() {
-    for good in ["a", "number", "pdf_path", "a_1", "x9", "text_", "texts_1", "url_1a"] {
+    for good in [
+        "a", "number", "pdf_path", "a_1", "x9", "text_", "texts_1", "url_1a",
+    ] {
         assert!(valid_input_name(good), "{good}");
     }
     assert!(valid_input_name(&"a".repeat(32)));
@@ -46,7 +48,13 @@ fn input_names_and_descriptions_follow_the_rule() {
     }
     assert!(valid_input_description("the invoice number"));
     assert!(valid_input_description(&"d".repeat(120)));
-    for bad in ["", "   ", "two\nlines", "tab\there", "d".repeat(121).as_str()] {
+    for bad in [
+        "",
+        "   ",
+        "two\nlines",
+        "tab\there",
+        "d".repeat(121).as_str(),
+    ] {
         assert!(!valid_input_description(bad), "{bad:?}");
     }
 }
@@ -171,7 +179,10 @@ async fn a_name_without_a_description_stores_none() {
         }))
         .await;
     let document = s.document("w");
-    assert_eq!(document["inputs"], json!([{"name": "thing", "kind": "text"}]));
+    assert_eq!(
+        document["inputs"],
+        json!([{"name": "thing", "kind": "text"}])
+    );
     assert_eq!(input_keys(&document), [["name", "kind"]], "left out");
     assert_eq!(
         document["steps"][0]["arguments"],
@@ -410,7 +421,10 @@ async fn null_inputs_and_null_descriptions_are_absent() {
         }))
         .await;
     let document = s.document("w");
-    assert_eq!(document["inputs"], json!([{"name": "thing", "kind": "text"}]));
+    assert_eq!(
+        document["inputs"],
+        json!([{"name": "thing", "kind": "text"}])
+    );
     assert_eq!(input_keys(&document), [["name", "kind"]]);
     assert!(text.ends_with("\ninputs: thing (text)"), "{text}");
 }
@@ -545,7 +559,13 @@ async fn names_that_only_resemble_reserved_ones_are_taken() {
 #[tokio::test]
 async fn bad_descriptions_are_refused_by_item() {
     let s = session_for_errors().await;
-    for bad in ["", "   ", "two\nlines", "tab\there", "d".repeat(121).as_str()] {
+    for bad in [
+        "",
+        "   ",
+        "two\nlines",
+        "tab\there",
+        "d".repeat(121).as_str(),
+    ] {
         assert_eq!(
             s.invalid(with_inputs(json!([
                 {"text": "one", "name": "first", "description": "fine"},

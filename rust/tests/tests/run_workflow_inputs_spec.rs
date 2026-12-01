@@ -181,7 +181,10 @@ async fn a_stored_description_is_read_and_listed() {
             + &listed(&[(
                 "w",
                 "Does w.",
-                &[("who", "text", Some("the user's name")), ("site", "url", None)]
+                &[
+                    ("who", "text", Some("the user's name")),
+                    ("site", "url", None)
+                ]
             )])
     );
     let out = s
@@ -267,10 +270,7 @@ async fn a_bad_stored_description_makes_the_workflow_unreadable() {
             "{bad}: an unreadable workflow isn't listed"
         );
     }
-    assert_eq!(
-        bad_stored_description(2),
-        "input 2 has a bad description"
-    );
+    assert_eq!(bad_stored_description(2), "input 2 has a bad description");
 }
 
 #[tokio::test]
