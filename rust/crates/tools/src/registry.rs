@@ -14,9 +14,10 @@ use serde_json::{Map, Value};
 
 use crate::args;
 use crate::recording::{self, Recording};
+use crate::settle::Settle;
 use crate::{
-    batch, click, drag, key, launch_app, r#move, open_url, save_workflow, screenshot, scroll,
-    r#type,
+    batch, click, drag, key, launch_app, r#move, open_url, run_workflow, save_workflow, screenshot,
+    scroll, r#type,
 };
 
 /// Every tool, one line each: `&screenshot::Screenshot,`. A tool's file is
@@ -33,6 +34,7 @@ const TOOLS: &[&dyn Tool] = &[
     &open_url::OpenUrl,
     &batch::Batch,
     &save_workflow::SaveWorkflow,
+    &run_workflow::RunWorkflow,
 ];
 
 /// One MCP tool. Private to this crate: callers go through [`Registry::call`].
@@ -155,6 +157,11 @@ pub trait Admit: Send + Sync {
     /// Where saved workflows are kept; `None`: nowhere.
     fn workflows(&self) -> Option<&dyn Workflows> {
         None
+    }
+    /// How a workflow's replay waits for the screen to settle after each
+    /// step.
+    fn settle(&self) -> Settle {
+        Settle::REPLAY
     }
 }
 

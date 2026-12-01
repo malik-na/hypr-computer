@@ -36,6 +36,8 @@ pub(crate) async fn wait(screen: &dyn Screen, settle: Settle) {
     loop {
         at += settle.interval;
         if at > end {
+            // It hasn't settled: the wait ends at the limit, not before.
+            sleep_until(end).await;
             return;
         }
         sleep_until(at).await;
