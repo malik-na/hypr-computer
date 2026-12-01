@@ -368,8 +368,8 @@ fn a_planted_workflow_among_the_first_hundred_doesnt_use_up_a_place() {
     store.put("a-bad", files(&bad, vec![]));
     let description = store.description();
     let lines = listing_lines(&description);
-    // 101 names: the bad one sorts after the digits' names? Either way at
-    // most MAX_LISTED are read, and "and 1 more" counts names, not workflows.
+    // 101 names, the bad one first: it is read, left out, and "and 1 more"
+    // still counts names, not workflows.
     assert!(!description.contains("- a-bad:"));
     assert_eq!(
         lines.last().unwrap(),
