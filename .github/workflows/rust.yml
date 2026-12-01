@@ -104,4 +104,4 @@ jobs:
             echo "::error::$browser doesn't start; the browser tests would fail"
             exit 1
           }
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
