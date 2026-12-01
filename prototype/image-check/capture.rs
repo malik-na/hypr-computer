@@ -256,6 +256,21 @@ fn web_corpus() {
     w.mv(AWAY);
     ms(400);
     let a0 = w.shot();
+    // The browser window has its own tab strip and address bar above the page:
+    // find the page's origin on the screen from the blue button (page 60,280).
+    let (mut bx, mut by) = (i32::MAX, i32::MAX);
+    for y in 200..H {
+        for x in 0..400 {
+            if spec26::close(a0.pixel(x as u32, y as u32), [0x2b, 0x6c, 0xb0]) {
+                bx = bx.min(x);
+                by = by.min(y);
+            }
+        }
+    }
+    let (ox, oy) = (bx - 60, by - 280);
+    eprintln!("page origin on the screen: {ox},{oy}");
+    let tg: Vec<(i32, i32)> = T.iter().map(|p| (p.0 + ox, p.1 + oy)).collect();
+    let nav = (1020 + ox, 710 + oy);
 
     // ---- same: caret blink, pointer presence/hover, timing, a fresh render.
     for t in 0..6 {
@@ -269,7 +284,7 @@ fn web_corpus() {
                     rb = w.shot();
                 }
                 1 => {
-                    w.mv(T[t]);
+                    w.mv(tg[t]);
                     ra = w.shot();
                     w.mv(AWAY);
                     ms(rng.range(0, 700));
@@ -278,21 +293,21 @@ fn web_corpus() {
                 2 => {
                     w.mv(AWAY);
                     ra = w.shot();
-                    w.mv(T[t]);
+                    w.mv(tg[t]);
                     ms(rng.range(0, 700));
                     rb = w.shot();
                 }
                 _ => {
-                    w.mv(T[t]);
+                    w.mv(tg[t]);
                     ra = w.shot();
                     w.open("base", &base);
-                    w.mv((T[t].0 + 1, T[t].1));
+                    w.mv((tg[t].0 + 1, tg[t].1));
                     ms(rng.range(100, 700));
                     rb = w.shot();
                 }
             }
             let sub = ["time", "hover-off", "hover-on", "reload"][k];
-            out.pair("same", sub, t, sub, &ra, T[t], &rb, T[t]);
+            out.pair("same", sub, t, sub, &ra, tg[t], &rb, tg[t]);
         }
     }
 
@@ -314,7 +329,7 @@ fn web_corpus() {
         ms(300);
         let b = w.shot();
         for t in 0..6 {
-            out.pair("minor", if name.starts_with("badge") { "text" } else { "shift" }, t, name, &a0, T[t], &b, T[t]);
+            out.pair("minor", if name.starts_with("badge") { "text" } else { "shift" }, t, name, &a0, tg[t], &b, tg[t]);
         }
     }
 
@@ -333,7 +348,7 @@ fn web_corpus() {
         ms(300);
         let b = w.shot();
         for t in 0..6 {
-            out.pair("different", sub, t, name, &a0, T[t], &b, T[t]);
+            out.pair("different", sub, t, name, &a0, tg[t], &b, tg[t]);
         }
     }
 
@@ -348,14 +363,14 @@ fn web_corpus() {
             w.open("base", &base);
             w.mv(AWAY);
             ms(200);
-            w.a.shim.ok("click", json!({"x": 1020, "y": 710}));
+            w.a.shim.ok("click", json!({"x": nav.0, "y": nav.1}));
             ms(if rep == 0 { 500 } else { 1100 });
             let b = w.shot();
             for t in 0..6 {
                 if present[s as usize].contains(&t) {
                     continue; // already on screen: nothing is missing at this target
                 }
-                out.pair("loading", "partial", t, &format!("slow script before group {s}, {}ms", if rep == 0 { 500 } else { 1100 }), &a0, T[t], &b, T[t]);
+                out.pair("loading", "partial", t, &format!("slow script before group {s}, {}ms", if rep == 0 { 500 } else { 1100 }), &a0, tg[t], &b, tg[t]);
             }
         }
     }
@@ -366,7 +381,7 @@ fn web_corpus() {
             ms(rng.range(100, 900));
             let b = w.shot();
             for t in 0..6 {
-                out.pair("loading", "skeleton", t, &format!("skeleton {skel} #{rep}"), &a0, T[t], &b, T[t]);
+                out.pair("loading", "skeleton", t, &format!("skeleton {skel} #{rep}"), &a0, tg[t], &b, tg[t]);
             }
         }
     }
