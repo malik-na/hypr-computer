@@ -19,3 +19,9 @@ package(workspace-tests) & (
 )
 '''
 test-group = 'heavy'
+
+# The daemon's shutdown specs are bound by 1 s limits: they run alone, with no
+# other test running beside them (they need every test thread).
+[[profile.default.overrides]]
+filter = 'package(workspace-tests) & binary(/^daemon_.*$/)'
+threads-required = 'num-test-threads'
