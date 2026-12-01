@@ -50,7 +50,8 @@ fn elf(machine: u8, tag: &str) -> Vec<u8> {
 /// The stub `gh`. `run download` lays out `artifacts/` as the real one does
 /// (`-n NAME -D DIR`: NAME's files in DIR; no `-n`: one dir per artifact);
 /// `release create|upload` keeps a copy of every file it is given in
-/// `uploaded/`; `run list` names run 4242, which `run watch` passes; the
+/// `uploaded/`; `run list` names run 4242 (the binaries run), which `run watch` passes,
+/// except for the rust and ci pre-check, which gets one green run (#184); the
 /// commit status API says a live run passed on every machine in
 /// `tests/live/required` (#36's gate); `workflow run`
 /// (dispatching CI) succeeds.
@@ -83,7 +84,12 @@ case "$1 $2" in
   "api repos/"*) printf '{passed}'; exit 0 ;;
   "api -X") exit 0 ;;
   "workflow run"|"workflow view"|"workflow enable") exit 0 ;;
-  "run list") echo 4242; exit 0 ;;
+  "run list")
+    case "$*" in
+      *"--workflow rust "*|*"--workflow ci "*) printf 'completed\tsuccess\n' ;;
+      *) echo 4242 ;;
+    esac
+    exit 0 ;;
   "run watch") exit 0 ;;
   "run view") echo success; exit 0 ;;
   "run download")
