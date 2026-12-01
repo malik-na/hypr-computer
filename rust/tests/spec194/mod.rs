@@ -198,13 +198,14 @@
 //!     string in `arguments`, the only way a slot's string is written.
 //!   - otherwise an input of kind `"text"` (a `type`) or `"url"` (an
 //!     `open_url`).
-//!   Every input is required: it holds no value, no default, nothing of
-//!   the recorded string, and `run_workflow` must be given each one.
-//!   An input's slot holds `{"input": "<input name>"}` in place of the
-//!   string. Slots of one kind with equal strings share one input. Names are
-//!   `<kind>_<k>`, counted per kind from 1 in order of first use; `inputs`
-//!   lists each once, in order of first use. "Equal" is exact: the whole
-//!   string, case and all.
+//!
+//! Every input is required: it holds no value, no default, nothing of
+//! the recorded string, and `run_workflow` must be given each one.
+//! An input's slot holds `{"input": "<input name>"}` in place of the
+//! string. Slots of one kind with equal strings share one input. Names are
+//! `<kind>_<k>`, counted per kind from 1 in order of first use; `inputs`
+//! lists each once, in order of first use. "Equal" is exact: the whole
+//! string, case and all.
 //!
 //! # `save_workflow`
 //!

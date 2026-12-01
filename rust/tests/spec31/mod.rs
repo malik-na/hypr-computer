@@ -1004,6 +1004,38 @@ pub fn input_calls() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// The tools that save, replay and forget workflows (#192). Their effect is
+/// `Unchecked`: the user's limits don't check the call itself (read-only
+/// and app limits let it through), but each step a replay runs is checked
+/// on its own (spec194/mod.rs, "Registry changes").
+pub const WORKFLOW_TOOLS: [&str; 3] = ["save_workflow", "run_workflow", "forget_workflow"];
+
+/// Saves workflow `name` in the daemon's store (format 1, spec194/mod.rs)
+/// as one click at (640, 400) with no reference: replaying it clicks the
+/// app in front.
+pub fn save_click_workflow(env: &Env, name: &str) {
+    let dir = env
+        .path("home")
+        .join(".local/share/hypr-computer/workflows")
+        .join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let mut folder = dir.clone();
+    for _ in 0..3 {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        folder.pop();
+    }
+    let doc = json!({
+        "version": 1,
+        "name": name,
+        "description": "Clicks the middle of the screen.",
+        "inputs": [],
+        "steps": [{"tool": "click", "arguments": {"x": 640, "y": 400}}],
+    });
+    let file = dir.join("workflow.json");
+    fs::write(&file, doc.to_string()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 /// Valid arguments for `tool`, whose input schema is `schema`: for the tools
 /// of today, ones that do something; for a tool added later, a value of the
 /// right type for each argument it requires.
