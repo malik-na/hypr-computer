@@ -26,7 +26,7 @@ use ports::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tools::{Admit, Call, Refusal};
+use tools::{Admit, Call, Recording, Refusal};
 use tracing::info;
 
 use crate::landing::Landing;
@@ -272,6 +272,7 @@ impl Ticket {
             tx: self.tx.clone(),
             limits: self.limits.clone(),
             log: log.session(self.id),
+            recording: Recording::new(),
         }
     }
 
@@ -296,6 +297,8 @@ pub struct Gate {
     tx: mpsc::UnboundedSender<Msg>,
     limits: Arc<LimitsFile>,
     log: SessionLog,
+    /// The session's steps, in memory only: they go with the gate.
+    recording: Recording,
 }
 
 impl Gate {
@@ -330,6 +333,10 @@ impl Admit for Gate {
 
     fn allows(&self, action: Action<'_>) -> Result<(), LimitRefusal> {
         self.limits.check(action)
+    }
+
+    fn recording(&self) -> Option<&Recording> {
+        Some(&self.recording)
     }
 }
 
