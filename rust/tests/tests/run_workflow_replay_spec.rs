@@ -17,7 +17,7 @@ use domain::limits::{Refusal as LimitRefusal, normalize_site};
 use ports::{Action, Button, Point};
 use serde_json::{Map, Value, json};
 use spec194::image_file;
-use spec195::fake::{Did, Event, FAILING_X, Limits, STOPPED, Session, reference_png};
+use spec195::fake::{Did, Event, FAILING_X, Limits, STOPPED, Session, picture_reference};
 use spec195::{document, done, files, stopped_at, substitute};
 use tools::{CallError, Content, Outcome, ToolOutput};
 
@@ -93,6 +93,8 @@ fn sign_in() -> Vec<(&'static str, Value, Option<(u32, u32)>)> {
     ]
 }
 
+/// The click's reference shows picture 1, what the screen shows after the
+/// page opens, so #196's check finds it matches.
 fn save_sign_in(s: &Session) {
     let doc = document(
         "sign-in",
@@ -101,7 +103,7 @@ fn save_sign_in(s: &Session) {
     );
     s.put(
         "sign-in",
-        files(&doc, vec![(image_file(2), reference_png(64))]),
+        files(&doc, vec![(image_file(2), picture_reference(1))]),
     );
 }
 
@@ -430,7 +432,7 @@ async fn the_call_ends_its_own_turn_before_the_first_step() {
 }
 
 #[tokio::test]
-async fn a_step_with_a_reference_runs_and_the_check_takes_no_screenshot() {
+async fn a_step_whose_reference_matches_runs_after_one_look() {
     let s = Session::new();
     let doc = document(
         "w",
@@ -449,16 +451,16 @@ async fn a_step_with_a_reference_runs_and_the_check_takes_no_screenshot() {
         files(
             &doc,
             vec![
-                (image_file(1), reference_png(64)),
-                (image_file(2), reference_png(64)),
+                (image_file(1), picture_reference(0)),
+                (image_file(2), picture_reference(1)),
             ],
         ),
     );
     let out = answer(s.call("run_workflow", json!({"name": "w"})).await);
     assert_done(&s, &out, 2);
-    // #195's check always matches and looks at nothing: before the click the
-    // only look is the recording's own (#193), taken just before it acts.
+    // #196's check looks once and matches; then the recording's own look
+    // (#193), taken just before the click acts.
     let looks = s.screen.looks_between();
-    assert_eq!(looks[0], 1, "{:?}", s.screen.events());
-    assert!(matches!(s.screen.events()[1], Event::Did(_)));
+    assert_eq!(looks[0], 2, "{:?}", s.screen.events());
+    assert!(matches!(s.screen.events()[2], Event::Did(_)));
 }

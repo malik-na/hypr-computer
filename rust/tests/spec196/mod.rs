@@ -26,7 +26,8 @@
 //! /// How many pixels of the reference's 60×60 centre differ from the
 //! /// crop's, at the best of the 25 shifts of up to 2 px. Both are 64×64
 //! /// 8-bit RGBA, rows top to bottom (`Reference::rgba`'s layout,
-//! /// 16,384 bytes); anything else panics.
+//! /// 16,384 bytes). If either is another length: 3,600, all of them (it
+//! /// never panics).
 //! pub fn differing(reference: &[u8], crop: &[u8]) -> usize;
 //!
 //! /// `reference == crop` (bytes), or else `differing(..) <= 144`.
@@ -42,9 +43,12 @@
 //!   reference is never moved.
 //! - Two pixels differ if any of R, G, B differs at all. Alpha is ignored.
 //! - The result is the lowest count over the 25 shifts.
+//! - Either image not exactly 16,384 bytes: [`CENTRE_PIXELS`], so it never
+//!   matches (`looks_same` is false even if the two are equal bytes). No
+//!   panic: non-test code may not panic (AGENTS.md).
 //!
-//! [`looks_same`](fn@looks_same) checks byte equality first (the fast
-//! path), then matches when at most [`MOST_DIFFERING`] pixels differ (4%).
+//! [`looks_same`](fn@looks_same) is false for an image of the wrong size;
+//! else it checks byte equality first (the fast path), then matches when at most [`MOST_DIFFERING`] pixels differ (4%).
 //!
 //! # The check
 //!
@@ -60,6 +64,9 @@
 //! ) -> BoxFuture<'a, Check>;
 //! ```
 //!
+//! 0. If `reference.rgba` isn't 16,384 bytes: `Differs(`[`wrong_size`]`(len))`
+//!    at once, with no look and no wait (the store's loader refuses such an
+//!    image, so a replay never meets one; the check still doesn't panic).
 //! 1. **Look**: one `screen.screenshot()` (the replay's own: not a call, not
 //!    in the action log, not recorded, never in the answer). Decode it (RGB
 //!    or RGBA PNG) and cut the 64×64 window at the reference's `left`, `top`
@@ -121,10 +128,19 @@ pub fn differs(differing: usize) -> String {
     )
 }
 
-/// The rule, as the tests compute it: both 64×64 RGBA.
+/// `why` when the reference image is the wrong size: `len` bytes.
+pub fn wrong_size(len: usize) -> String {
+    format!(
+        "the reference image is the wrong size ({len} bytes, not {}: 64×64 RGBA)",
+        SIDE * SIDE * 4
+    )
+}
+
+/// The rule, as the tests compute it: both 64×64 RGBA, or else all of them.
 pub fn differing(reference: &[u8], crop: &[u8]) -> usize {
-    assert_eq!(reference.len(), SIDE * SIDE * 4);
-    assert_eq!(crop.len(), SIDE * SIDE * 4);
+    if reference.len() != SIDE * SIDE * 4 || crop.len() != SIDE * SIDE * 4 {
+        return CENTRE_PIXELS;
+    }
     let rgb = |image: &[u8], x: usize, y: usize| {
         let at = (y * SIDE + x) * 4;
         [image[at], image[at + 1], image[at + 2]]
