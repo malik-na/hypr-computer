@@ -18,6 +18,7 @@ mod workflow;
 mod batch;
 mod click;
 mod drag;
+mod forget_workflow;
 mod key;
 mod launch_app;
 mod r#move;
