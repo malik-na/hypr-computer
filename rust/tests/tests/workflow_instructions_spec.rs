@@ -89,8 +89,8 @@ fn listed<'a>(names: &[&'a str], descriptions: &'a [String]) -> Vec<Listed<'a>> 
     names
         .iter()
         .zip(descriptions)
-        .map(|(name, description)| Listed {
-            name: *name,
+        .map(|(&name, description)| Listed {
+            name,
             description: description.as_str(),
             inputs: vec![],
         })

@@ -308,14 +308,17 @@ pub fn listing(workflows: &[Listed<'_>]) -> String {
     text
 }
 
+/// One step of a workflow as [`document`] takes it: (tool, arguments,
+/// reference), where a reference is (left, top).
+pub type Step<'a> = (&'a str, Value, Option<(u32, u32)>);
+
+/// A workflow's files, as the store keeps them: (file name, bytes).
+pub type Files = Vec<(String, Vec<u8>)>;
+
 /// A `workflow.json` in format 1: `inputs` as (name, kind), `steps` as
 /// (tool, arguments, reference) where a reference is (left, top) and its
 /// image is `step-<i>.png`.
-pub fn document(
-    name: &str,
-    inputs: &[(&str, &str)],
-    steps: &[(&str, Value, Option<(u32, u32)>)],
-) -> Value {
+pub fn document(name: &str, inputs: &[(&str, &str)], steps: &[Step]) -> Value {
     let inputs: Vec<Value> = inputs
         .iter()
         .map(|(name, kind)| json!({"name": name, "kind": kind}))
@@ -345,7 +348,7 @@ pub fn document(
 
 /// A workflow's files: `workflow.json` holding `document`, then `images`
 /// (file name, PNG bytes).
-pub fn files(document: &Value, images: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+pub fn files(document: &Value, images: Files) -> Files {
     let mut files = vec![(WORKFLOW_FILE.to_owned(), document.to_string().into_bytes())];
     files.extend(images);
     files

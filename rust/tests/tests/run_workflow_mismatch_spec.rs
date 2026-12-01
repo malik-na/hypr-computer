@@ -16,10 +16,10 @@ mod spec196;
 use std::time::Duration;
 
 use ports::Action;
-use serde_json::{Value, json};
+use serde_json::json;
 use spec194::image_file;
 use spec195::fake::{Did, Event, SHORT, Session, picture_colour, picture_reference, picture_rgb};
-use spec195::{document, done, files, stopped_at};
+use spec195::{Step, document, done, files, stopped_at};
 use spec196::{CENTRE_PIXELS, MARGIN, MOST_DIFFERING, SIDE, differs, retry_wait, rgba_png};
 use tools::{CallError, Content, Outcome, ToolOutput};
 
@@ -33,17 +33,17 @@ fn key(keys: &str) -> Did {
     Did::Act(Action::Key(keys.to_owned()))
 }
 
-fn click() -> (&'static str, Value, Option<(u32, u32)>) {
+fn click() -> Step<'static> {
     ("click", json!({"x": 40, "y": 30}), Some((8, 0)))
 }
 
-fn press(keys: &str) -> (&'static str, Value, Option<(u32, u32)>) {
+fn press(keys: &str) -> Step<'static> {
     ("key", json!({"keys": keys}), None)
 }
 
 /// Saves workflow "w" of `steps`, each reference's image from `images`
 /// (step number, PNG).
-fn save(s: &Session, steps: &[(&str, Value, Option<(u32, u32)>)], images: Vec<(usize, Vec<u8>)>) {
+fn save(s: &Session, steps: &[Step], images: Vec<(usize, Vec<u8>)>) {
     let images = images
         .into_iter()
         .map(|(i, png)| (image_file(i), png))
@@ -245,7 +245,9 @@ async fn a_reference_that_matches_in_other_png_bytes_still_matches() {
     let s = Session::new();
     s.set_reencode(true);
     let rgba: Vec<u8> = picture_rgb(0)
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .take(SIDE * SIDE)
         .flat_map(|p| [p[0], p[1], p[2], 255])
         .collect();
