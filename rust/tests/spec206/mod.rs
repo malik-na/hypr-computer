@@ -157,7 +157,10 @@ pub fn describe_inputs(inputs: &[Shown<'_>]) -> String {
     inputs
         .iter()
         .map(|(name, kind, description)| match description {
-            Some(d) => format!("{name} ({kind}: {d})"),
+            Some(d) => format!(
+                "{name} ({kind}: {})",
+                serde_json::to_string(d).expect("a string")
+            ),
             None => format!("{name} ({kind})"),
         })
         .collect::<Vec<_>>()

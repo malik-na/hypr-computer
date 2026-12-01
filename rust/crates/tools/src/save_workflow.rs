@@ -8,15 +8,15 @@ use serde_json::{Map, Value, json};
 use crate::args;
 use crate::recording::RecordedStep;
 use crate::registry::{CallError, Effect, Guard, Tool, ToolOutput, ToolSpec};
-use crate::workflow::{self, Input, MAX_DESCRIPTION, MAX_INPUT_DESCRIPTION, Naming, Workflow};
+use crate::workflow::{
+    self, Input, MAX_DESCRIPTION, MAX_INPUT_DESCRIPTION, MAX_INPUT_NAME, Naming, Workflow,
+    good_input_name,
+};
 
 pub struct SaveWorkflow;
 
 /// Where workflows go when the daemon has nowhere to keep them.
 const NO_STORE: &str = "there is nowhere to keep workflows: neither HOME nor XDG_DATA_HOME is set";
-
-/// The longest an input's name may be, in characters.
-const MAX_INPUT_NAME: usize = 32;
 
 /// What a call asks for, its arguments checked.
 struct Request {
@@ -382,16 +382,6 @@ fn bad_inputs() -> CallError {
         "`inputs` must be a list of objects, each with a `text`, a `name` and maybe a \
          `description`",
     )
-}
-
-/// 1 to [`MAX_INPUT_NAME`] lowercase ASCII letters, digits and `_`,
-/// starting with a letter.
-fn good_input_name(name: &str) -> bool {
-    name.len() <= MAX_INPUT_NAME
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Whether `name` is `text_N`, `url_N` or `secret_N`: a name an unnamed

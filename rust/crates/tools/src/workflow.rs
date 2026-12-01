@@ -26,6 +26,9 @@ pub(crate) const MAX_DESCRIPTION: usize = 200;
 /// The longest an input's description may be, in characters.
 pub(crate) const MAX_INPUT_DESCRIPTION: usize = 120;
 
+/// The longest an input's name may be, in characters.
+pub(crate) const MAX_INPUT_NAME: usize = 32;
+
 /// The width and height of a reference image, in pixels.
 const SIDE: u32 = 64;
 
@@ -57,7 +60,8 @@ pub(crate) fn input_of(value: &Value) -> Option<&str> {
 }
 
 /// A workflow's inputs as the agent is shown them: each by its name and
-/// its kind, and what it holds if it says, every one required.
+/// its kind, and what it holds if it says, as a JSON string, every one
+/// required.
 pub(crate) fn describe_inputs(inputs: &[Input]) -> String {
     if inputs.is_empty() {
         return "none".to_owned();
@@ -66,12 +70,34 @@ pub(crate) fn describe_inputs(inputs: &[Input]) -> String {
         .iter()
         .map(|input| match &input.description {
             Some(description) => {
-                format!("{} ({}: {description})", input.name, input.kind.word())
+                format!(
+                    "{} ({}: {})",
+                    input.name,
+                    input.kind.word(),
+                    quoted(description)
+                )
             }
             None => format!("{} ({})", input.name, input.kind.word()),
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// `text` as a JSON string: in double quotes, with `"` and `\` escaped, so
+/// that it reads as data.
+pub(crate) fn quoted(text: &str) -> String {
+    Value::from(text).to_string()
+}
+
+/// 1 to [`MAX_INPUT_NAME`] lowercase ASCII letters, digits and `_`,
+/// starting with a letter. The `text_N`, `url_N` and `secret_N` names of
+/// unnamed inputs are such names too.
+pub(crate) fn good_input_name(name: &str) -> bool {
+    name.len() <= MAX_INPUT_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Whether `text` is 1 to `max` characters on one line: no control
@@ -150,6 +176,23 @@ pub(crate) struct Workflow {
     pub inputs: Vec<Input>,
     /// In order, numbered from 1.
     pub steps: Vec<Step>,
+}
+
+/// What a workflow's listing shows of it, read from its [`WORKFLOW_FILE`]
+/// alone.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Summary {
+    pub name: WorkflowName,
+    pub description: String,
+    pub inputs: Vec<Input>,
+}
+
+/// A workflow's [`WORKFLOW_FILE`], checked but for its steps.
+struct Checked {
+    description: String,
+    inputs: Vec<Input>,
+    /// At most [`recording::MAX_STEPS`], each not yet read.
+    steps: Vec<Value>,
 }
 
 /// Why a workflow couldn't be loaded.
@@ -298,49 +341,85 @@ impl Workflow {
         store: &dyn Workflows,
         name: &WorkflowName,
     ) -> Result<Option<Workflow>, LoadError> {
-        let Some(bytes) = store.read(name, WORKFLOW_FILE).map_err(LoadError::Store)? else {
+        let Some(checked) = check(store, name)? else {
             return Ok(None);
         };
-        let document: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| LoadError::Unreadable(format!("{WORKFLOW_FILE} is not JSON: {e}")))?;
-        let Some(document) = document.as_object() else {
-            return Err(LoadError::Unreadable(format!(
-                "{WORKFLOW_FILE} is not a JSON object"
-            )));
-        };
-        match document.get("version") {
-            None => {
-                return Err(LoadError::Unreadable(format!(
-                    "{WORKFLOW_FILE} doesn't say its format version"
-                )));
-            }
-            Some(version) if version.as_u64() != Some(FORMAT_VERSION) => {
-                return Err(LoadError::Unreadable(format!(
-                    "it is in format {version}; this hypr-computer reads format {FORMAT_VERSION}"
-                )));
-            }
-            Some(_) => {}
-        }
-        let description = document
-            .get("description")
-            .and_then(Value::as_str)
-            .ok_or_else(|| LoadError::Unreadable("it has no description".to_owned()))?
-            .to_owned();
-        let inputs = inputs_of(document).map_err(LoadError::Unreadable)?;
-        let Some(listed) = document.get("steps").and_then(Value::as_array) else {
-            return Err(LoadError::Unreadable("it has no list of steps".to_owned()));
-        };
-        let mut steps = Vec::with_capacity(listed.len());
-        for (i, step) in (1..).zip(listed) {
-            steps.push(step_of(store, name, i, step, &inputs)?);
+        let mut steps = Vec::with_capacity(checked.steps.len());
+        for (i, step) in (1..).zip(&checked.steps) {
+            steps.push(step_of(store, name, i, step, &checked.inputs)?);
         }
         Ok(Some(Workflow {
             name: name.clone(),
-            description,
-            inputs,
+            description: checked.description,
+            inputs: checked.inputs,
             steps,
         }))
     }
+
+    /// What the listing shows of workflow `name`, with the checks of
+    /// [`Workflow::load`] but for each step's: only [`WORKFLOW_FILE`] is
+    /// read, no image. `None` if it isn't saved.
+    pub(crate) fn summary(
+        store: &dyn Workflows,
+        name: &WorkflowName,
+    ) -> Result<Option<Summary>, LoadError> {
+        Ok(check(store, name)?.map(|checked| Summary {
+            name: name.clone(),
+            description: checked.description,
+            inputs: checked.inputs,
+        }))
+    }
+}
+
+/// Workflow `name`'s [`WORKFLOW_FILE`] from `store`, its version,
+/// description, inputs and number of steps checked; `None` if it isn't
+/// saved.
+fn check(store: &dyn Workflows, name: &WorkflowName) -> Result<Option<Checked>, LoadError> {
+    let Some(bytes) = store.read(name, WORKFLOW_FILE).map_err(LoadError::Store)? else {
+        return Ok(None);
+    };
+    let document: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| LoadError::Unreadable(format!("{WORKFLOW_FILE} is not JSON: {e}")))?;
+    let Some(document) = document.as_object() else {
+        return Err(LoadError::Unreadable(format!(
+            "{WORKFLOW_FILE} is not a JSON object"
+        )));
+    };
+    match document.get("version") {
+        None => {
+            return Err(LoadError::Unreadable(format!(
+                "{WORKFLOW_FILE} doesn't say its format version"
+            )));
+        }
+        Some(version) if version.as_u64() != Some(FORMAT_VERSION) => {
+            return Err(LoadError::Unreadable(format!(
+                "it is in format {version}; this hypr-computer reads format {FORMAT_VERSION}"
+            )));
+        }
+        Some(_) => {}
+    }
+    let description = document
+        .get("description")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LoadError::Unreadable("it has no description".to_owned()))?;
+    if !one_line(description, MAX_DESCRIPTION) {
+        return Err(LoadError::Unreadable("it has a bad description".to_owned()));
+    }
+    let inputs = inputs_of(document).map_err(LoadError::Unreadable)?;
+    let Some(steps) = document.get("steps").and_then(Value::as_array) else {
+        return Err(LoadError::Unreadable("it has no list of steps".to_owned()));
+    };
+    if steps.len() > recording::MAX_STEPS {
+        return Err(LoadError::Unreadable(format!(
+            "it has more than {} steps",
+            recording::MAX_STEPS
+        )));
+    }
+    Ok(Some(Checked {
+        description: description.to_owned(),
+        inputs,
+        steps: steps.clone(),
+    }))
 }
 
 /// A document's inputs.
@@ -359,6 +438,9 @@ fn inputs_of(document: &Map<String, Value>) -> Result<Vec<Input>, String> {
             .and_then(Value::as_str)
             .and_then(Kind::parse)
             .ok_or_else(bad)?;
+        if !good_input_name(name) {
+            return Err(format!("input {k} has a bad name"));
+        }
         let description = match input.get("description") {
             None => None,
             Some(description) => Some(

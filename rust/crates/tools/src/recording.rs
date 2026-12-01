@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::args;
 
 /// The most steps a recording keeps: adding one more drops the oldest.
-const MAX_STEPS: usize = 1000;
+pub(crate) const MAX_STEPS: usize = 1000;
 
 /// The width and height of a reference image, in pixels.
 const SIDE: u32 = 64;
