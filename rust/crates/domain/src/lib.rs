@@ -15,5 +15,6 @@ pub mod session;
 pub mod stop;
 pub mod takeover;
 pub mod view;
+pub mod workflows;
 
 pub use session::{EndReason, Gone, SessionId, Sessions, Stepped};

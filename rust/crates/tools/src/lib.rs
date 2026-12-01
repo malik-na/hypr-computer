@@ -8,7 +8,11 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod mismatch;
+mod recording;
 mod registry;
+mod settle;
+mod workflow;
 
 // One line per tool (rustfmt keeps them sorted):
 mod batch;
@@ -18,10 +22,15 @@ mod key;
 mod launch_app;
 mod r#move;
 mod open_url;
+mod run_workflow;
+mod save_workflow;
 mod screenshot;
 mod scroll;
 mod r#type;
 
+pub use mismatch::{differing, looks_same};
+pub use recording::{RecordedStep, Recording, Reference};
 pub use registry::{
     Admit, Call, CallError, Content, Outcome, Refusal, Registry, ToolOutput, ToolSpec,
 };
+pub use settle::Settle;

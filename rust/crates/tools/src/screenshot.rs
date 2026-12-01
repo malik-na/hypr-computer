@@ -13,7 +13,8 @@ impl Tool for Screenshot {
         ToolSpec {
             name: "screenshot",
             description: "Take a screenshot of your screen. Returns it as a 1280x800 PNG. \
-                          The screen is yours alone: no one else's windows are on it.",
+                          The screen is yours alone: no one else's windows are on it."
+                .into(),
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }
