@@ -6,6 +6,6 @@ In short: be kind, assume good faith, welcome newcomers, and keep criticism abou
 
 ## Reporting
 
-If someone's behaviour worries you, email the maintainer, Naeem Malik, at **malik2015naeem@gmail.com**. Reports are read only by the maintainer and kept confidential. You'll get a reply within a week.
+If someone's behaviour worries you, tell the maintainer privately: open a [private report](https://github.com/malik-na/hypr-computer/security/advisories/new) and start its title with "Conduct:". Only the maintainer can see it, and reports are kept confidential. You'll get a reply within a week. For abusive content, you can also use GitHub's [report content](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) feature.
 
 The maintainer may remove comments, commits or other contributions that break this code, and may warn, temporarily ban or permanently ban anyone who does so, following the Covenant's [enforcement guidelines](https://www.contributor-covenant.org/version/2/1/code_of_conduct/#enforcement-guidelines).

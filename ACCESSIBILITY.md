@@ -17,4 +17,4 @@ hypr-computer should be usable by everyone who runs Hyprland, including people w
 
 ## Reporting a barrier
 
-If something gets in your way, [open an issue](https://github.com/malik-na/hypr-computer/issues/new?template=accessibility.yml) with the accessibility template, or email malik2015naeem@gmail.com if you'd rather not post publicly. Accessibility bugs are treated as bugs, not feature requests.
+If something gets in your way, [open an issue](https://github.com/malik-na/hypr-computer/issues/new?template=accessibility.yml) with the accessibility template, or, if you'd rather not post publicly, open a [private report](https://github.com/malik-na/hypr-computer/security/advisories/new) and start its title with "Accessibility:". Accessibility bugs are treated as bugs, not feature requests.
