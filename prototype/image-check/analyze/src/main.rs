@@ -429,7 +429,7 @@ fn main() {
         }
         println!();
     }
-    for name in ["pixels >0, best of +-2 px shift", "pixels >16, best of +-2 px shift", "pixels differing by >0"] {
+    for name in ["pixels >0, best of +-2 px shift", "pixels >8, best of +-2 px shift", "pixels >16, best of +-2 px shift", "pixels differing by >0"] {
         let Some(i) = ms.iter().position(|m| m.name == name) else { continue };
         let ds = &all[i].0;
         println!("## Tolerance sweep: {name}\n");
@@ -451,6 +451,11 @@ fn main() {
         }
         for ((c, k), (n, w)) in &kinds {
             println!("- {c}/{k}: {w} of {n}");
+        }
+        {
+            let mut v: Vec<f64> = ds.iter().filter(|(p, _)| p.group == "different" && !(p.id == "different-036" || p.id == "different-042") || p.group == "different" && p.app == "term").map(|x| x.1).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!("\nsmallest 4 different distances without the two visually identical web pairs (different-036, different-042): {:?}", &v[..4.min(v.len())]);
         }
         for g in ["different", "loading", "same", "minor-text"] {
             let mut v: Vec<f64> = ds.iter().filter(|(p, _)| p.group == g).map(|x| x.1).collect();
