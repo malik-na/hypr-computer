@@ -375,7 +375,7 @@ fn web_corpus() {
 
 // ---------------------------------------------------------------- terminal
 
-const TERM_PY: &str = r#"
+const TERM_PY: &str = r##"
 import sys, termios
 ack = sys.argv[1]
 fd = sys.stdin.fileno()
@@ -432,7 +432,7 @@ for line in sys.stdin:
     p = dict(kv.split("=", 1) for kv in line.split() if "=" in kv)
     render(p); o.flush()
     open(ack, "w").write(p.get("id", "0"))
-"#;
+"##;
 
 /// The five terminal targets, as (row, col) of a cell (1-based).
 const TERM_CELLS: [(i32, i32); 5] = [(4, 3), (11, 12), (18, 13), (25, 23), (33, 12)];
