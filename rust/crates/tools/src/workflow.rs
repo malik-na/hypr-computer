@@ -23,6 +23,9 @@ pub(crate) const WORKFLOW_FILE: &str = "workflow.json";
 /// The longest a workflow's description may be, in characters.
 pub(crate) const MAX_DESCRIPTION: usize = 200;
 
+/// The longest an input's description may be, in characters.
+pub(crate) const MAX_INPUT_DESCRIPTION: usize = 120;
+
 /// The width and height of a reference image, in pixels.
 const SIDE: u32 = 64;
 
@@ -54,16 +57,38 @@ pub(crate) fn input_of(value: &Value) -> Option<&str> {
 }
 
 /// A workflow's inputs as the agent is shown them: each by its name and
-/// its kind, every one required.
+/// its kind, and what it holds if it says, every one required.
 pub(crate) fn describe_inputs(inputs: &[Input]) -> String {
     if inputs.is_empty() {
         return "none".to_owned();
     }
     inputs
         .iter()
-        .map(|input| format!("{} ({})", input.name, input.kind.word()))
+        .map(|input| match &input.description {
+            Some(description) => {
+                format!("{} ({}: {description})", input.name, input.kind.word())
+            }
+            None => format!("{} ({})", input.name, input.kind.word()),
+        })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Whether `text` is 1 to `max` characters on one line: no control
+/// characters, not only spaces.
+pub(crate) fn one_line(text: &str, max: usize) -> bool {
+    let count = text.chars().count();
+    (1..=max).contains(&count) && !text.chars().any(char::is_control) && !text.trim().is_empty()
+}
+
+/// The name and description the agent gave the input made from a typed
+/// text or URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Naming {
+    /// The typed text or URL, as the step holds it.
+    pub text: String,
+    pub name: String,
+    pub description: Option<String>,
 }
 
 /// What an input holds.
@@ -97,9 +122,11 @@ impl Kind {
 /// of the string it was made from, and a run must give its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Input {
-    /// `<kind>_<k>`.
+    /// The name the agent gave it, or `<kind>_<k>`.
     pub name: String,
     pub kind: Kind,
+    /// What it holds, if the agent said.
+    pub description: Option<String>,
 }
 
 /// One of a workflow's steps.
@@ -139,13 +166,16 @@ impl Workflow {
     /// a secret input if it equals an item of `secret`, kept as it is if it
     /// equals an item of `fixed` (the only way a slot's string is written),
     /// and otherwise an input of its slot's kind. Slots of one kind with
-    /// equal strings share one input.
+    /// equal strings share one input. An input made from the text of an
+    /// item of `named` takes its name and description; any other is
+    /// `<kind>_<k>`, the `k`th input of its kind.
     pub(crate) fn from_steps(
         name: WorkflowName,
         description: String,
         steps: &[RecordedStep],
         fixed: &[String],
         secret: &[String],
+        named: &[Naming],
     ) -> Workflow {
         // Each input, with the string it was made from.
         let mut inputs: Vec<(Input, String)> = Vec::new();
@@ -176,11 +206,16 @@ impl Workflow {
                         Some(input) => input,
                         None => {
                             let k = inputs.iter().filter(|(i, _)| i.kind == kind).count() + 1;
-                            let input = format!("{}_{k}", kind.word());
+                            let naming = named.iter().find(|n| n.text == text);
+                            let input = match naming {
+                                Some(naming) => naming.name.clone(),
+                                None => format!("{}_{k}", kind.word()),
+                            };
                             inputs.push((
                                 Input {
                                     name: input.clone(),
                                     kind,
+                                    description: naming.and_then(|n| n.description.clone()),
                                 },
                                 text,
                             ));
@@ -209,7 +244,13 @@ impl Workflow {
         let inputs: Vec<Value> = self
             .inputs
             .iter()
-            .map(|input| json!({ "name": input.name, "kind": input.kind.word() }))
+            .map(|input| {
+                let mut entry = json!({ "name": input.name, "kind": input.kind.word() });
+                if let Some(description) = &input.description {
+                    entry["description"] = json!(description);
+                }
+                entry
+            })
             .collect();
         let steps: Vec<Value> = (1..)
             .zip(&self.steps)
@@ -318,12 +359,23 @@ fn inputs_of(document: &Map<String, Value>) -> Result<Vec<Input>, String> {
             .and_then(Value::as_str)
             .and_then(Kind::parse)
             .ok_or_else(bad)?;
+        let description = match input.get("description") {
+            None => None,
+            Some(description) => Some(
+                description
+                    .as_str()
+                    .filter(|d| one_line(d, MAX_INPUT_DESCRIPTION))
+                    .ok_or_else(|| format!("input {k} has a bad description"))?
+                    .to_owned(),
+            ),
+        };
         if inputs.iter().any(|i| i.name == name) {
             return Err(format!("input {name} is listed twice"));
         }
         inputs.push(Input {
             name: name.to_owned(),
             kind,
+            description,
         });
     }
     Ok(inputs)
