@@ -274,10 +274,10 @@ fn web_corpus() {
 
     // ---- same: caret blink, pointer presence/hover, timing, a fresh render.
     for t in 0..6 {
-        for k in 0..4 {
+        for k in 0..6 {
             let (ra, rb);
             match k {
-                0 => {
+                0 | 4 => {
                     w.mv(AWAY);
                     ra = w.shot();
                     ms(rng.range(90, 900));
@@ -306,7 +306,7 @@ fn web_corpus() {
                     rb = w.shot();
                 }
             }
-            let sub = ["time", "hover-off", "hover-on", "reload"][k];
+            let sub = ["time", "hover-off", "hover-on", "reload", "time", "reload"][k];
             out.pair("same", sub, t, sub, &ra, tg[t], &rb, tg[t]);
         }
     }
@@ -427,7 +427,7 @@ def render(p):
             elif spin >= 0:
                 at(blocks[i] + dr, 3 + dc, "loading " + "|/-\\"[(spin + i) % 4] + " " + "..." * (1 + i % 2), "\033[2m")
         def b0(r):
-            at(r, 3 + dc, "$ "); at(r + 1, 3 + dc, "jobs: %d" % (100 + n))
+            at(r, 3 + dc, "# " if other else "$ "); at(r + 1, 3 + dc, ("tasks: %d" if other else "jobs: %d") % (100 + n))
         def b1(r):
             at(r, 3 + dc, "ok: found 3 files in config.d/ " if (alt & 2 or page == 3) else "error: file not found: config.toml"); at(r + 1, 3 + dc, "retries left: %d" % (100 + n))
         def b2(r):
@@ -536,7 +536,7 @@ fn term_corpus() {
 
     // ---- same: caret blink (foot blinks its cursor), pointer, timing, a redraw.
     for ti in 0..5 {
-        for k in 0..5 {
+        for k in 0..6 {
             let (ra, rb);
             match k {
                 0 | 1 => {
@@ -567,7 +567,7 @@ fn term_corpus() {
                     rb = t.shot();
                 }
             }
-            let sub = ["time", "time", "hover-off", "hover-on", "redraw"][k];
+            let sub = ["time", "time", "hover-off", "hover-on", "redraw", "redraw"][k];
             out.pair("same", sub, ti, sub, &ra, cells[ti], &rb, cells[ti]);
         }
     }
@@ -596,7 +596,7 @@ fn term_corpus() {
     for (name, spec) in [("moved-+5col", "page=0 dc=5"), ("moved-+1col", "page=0 dc=1"), ("moved-+1row", "page=0 dr=1"), ("moved-+2row", "page=0 dr=2"), ("moved-+9col", "page=0 dc=9")] {
         diff.push((name, "moved", spec.to_owned()));
     }
-    diff.push(("label-changed", "label", "page=0 alt=30".to_owned()));
+    diff.push(("label-changed", "label", "page=0 alt=31".to_owned()));
     diff.push(("page-dense-text", "page", "page=1".to_owned()));
     diff.push(("page-dense-blue", "page", "page=2".to_owned()));
     diff.push(("page-other-strings", "page", "page=3".to_owned()));

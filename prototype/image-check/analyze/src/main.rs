@@ -10,6 +10,9 @@ struct Pair {
     class: String,
     sub: String,
     id: String,
+    note: String,
+    /// The group it is scored in (see `group_of`).
+    group: &'static str,
     a: Vec<u8>,
     b: Vec<u8>,
 }
@@ -30,17 +33,37 @@ fn load(dir: &Path) -> Vec<Pair> {
         for line in m.lines() {
             let f: Vec<&str> = line.split('\t').collect();
             let id = f[4];
-            v.push(Pair {
-                app: f[0].into(),
-                class: f[1].into(),
-                sub: f[2].into(),
-                id: id.into(),
-                a: load_png(&dir.join(app).join(format!("{id}-ref.png"))),
-                b: load_png(&dir.join(app).join(format!("{id}-cand.png"))),
-            });
+            let a = load_png(&dir.join(app).join(format!("{id}-ref.png")));
+            let b = load_png(&dir.join(app).join(format!("{id}-cand.png")));
+            let group = group_of(f[0], f[1], f[2], a == b);
+            v.push(Pair { app: f[0].into(), class: f[1].into(), sub: f[2].into(), id: id.into(), note: f[5].into(), group, a, b });
         }
     }
     v
+}
+
+/// Scoring groups. `hover` is a pointer-state flip on the web page (the reference has the pointer
+/// on the target and the candidate does not, or the reverse), which really does change the pixels.
+/// `blind` is a pair labelled different/loading whose two crops are byte-identical: nothing in the
+/// crop changed, so no method can tell; it is listed and left out of the scoring.
+fn group_of(app: &str, class: &str, sub: &str, identical: bool) -> &'static str {
+    match (class, sub) {
+        ("same", s) if app == "web" && s.starts_with("hover") => "hover",
+        ("same", _) => "same",
+        ("minor", "text") => "minor-text",
+        ("minor", _) => "minor-shift",
+        ("different", _) if identical => "blind",
+        ("loading", _) if identical => "blind",
+        ("different", _) => "different",
+        _ => "loading",
+    }
+}
+
+const GROUPS: [&str; 6] = ["same", "hover", "minor-text", "minor-shift", "different", "loading"];
+/// Weight of each group's error rate in the cost used to pick a tolerance (hover is reported only).
+const WEIGHTS: [f64; 6] = [1.0, 0.0, 0.5, 0.5, 1.0, 1.0];
+fn expects_match(g: &str) -> bool {
+    matches!(g, "same" | "hover" | "minor-text" | "minor-shift")
 }
 
 // ------------------------------------------------------------------ methods
@@ -120,32 +143,81 @@ fn hamming(a: &[u64], b: &[u64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum::<u32>() as f64
 }
 
+/// Best over shifts of +-2 px of `f(a window, b window)` on the common 60x60 centre.
+fn best_shift(a: &[u8], b: &[u8], f: impl Fn(&[u8], &[u8], usize, usize, usize, usize) -> f64) -> f64 {
+    let mut best = f64::MAX;
+    for dy in -2i32..=2 {
+        for dx in -2i32..=2 {
+            best = best.min(f(a, b, 2, 2, (2 + dx) as usize, (2 + dy) as usize));
+        }
+    }
+    best
+}
+
+fn win_pixfrac(a: &[u8], b: &[u8], ax: usize, ay: usize, bx: usize, by: usize, t: u8) -> f64 {
+    let mut n = 0;
+    for y in 0..60 {
+        let (ra, rb) = (&a[((ay + y) * 64 + ax) * 4..][..240], &b[((by + y) * 64 + bx) * 4..][..240]);
+        for (p, q) in ra.chunks_exact(4).zip(rb.chunks_exact(4)) {
+            if (0..3).any(|i| p[i].abs_diff(q[i]) > t) {
+                n += 1;
+            }
+        }
+    }
+    n as f64 / 3600.0
+}
+
+fn win_mad(a: &[u8], b: &[u8], ax: usize, ay: usize, bx: usize, by: usize) -> f64 {
+    let mut s = 0u64;
+    for y in 0..60 {
+        let (ra, rb) = (&a[((ay + y) * 64 + ax) * 4..][..240], &b[((by + y) * 64 + bx) * 4..][..240]);
+        for (p, q) in ra.chunks_exact(4).zip(rb.chunks_exact(4)) {
+            for i in 0..3 {
+                s += p[i].abs_diff(q[i]) as u64;
+            }
+        }
+    }
+    s as f64 / (3600.0 * 3.0)
+}
+
 /// 1 - the best normalised cross-correlation of the 60x60 centre of `a` against `b` shifted by up to 2 px.
 fn ncc(a: &[u8], b: &[u8]) -> f64 {
     let (ga, gb) = (grey(a), grey(b));
-    let win = |g: &[f32], ox: usize, oy: usize| -> Vec<f32> { (0..60).flat_map(|y| (0..60).map(move |x| g[(oy + y) * 64 + ox + x])).collect() };
-    let wa = win(&ga, 2, 2);
-    let ma = wa.iter().sum::<f32>() / 3600.0;
-    let va: f32 = wa.iter().map(|v| (v - ma) * (v - ma)).sum();
-    let mut best = -1.0f64;
+    let stats = |g: &[f32], ox: usize, oy: usize| -> (f32, f32) {
+        let mut s = 0.0;
+        for y in 0..60 {
+            s += g[(oy + y) * 64 + ox..][..60].iter().sum::<f32>();
+        }
+        let m = s / 3600.0;
+        let mut v = 0.0;
+        for y in 0..60 {
+            v += g[(oy + y) * 64 + ox..][..60].iter().map(|x| (x - m) * (x - m)).sum::<f32>();
+        }
+        (m, v)
+    };
+    let (ma, va) = stats(&ga, 2, 2);
+    let mut best = -1.0f32;
     for dy in -2i32..=2 {
         for dx in -2i32..=2 {
-            let wb = win(&gb, (2 + dx) as usize, (2 + dy) as usize);
-            let mb = wb.iter().sum::<f32>() / 3600.0;
-            let vb: f32 = wb.iter().map(|v| (v - mb) * (v - mb)).sum();
-            let s = if va < 1.0 && vb < 1.0 {
+            let (bx, by) = ((2 + dx) as usize, (2 + dy) as usize);
+            let (mb, vb) = stats(&gb, bx, by);
+            let sc = if va < 1.0 && vb < 1.0 {
                 // both flat: a match only if the colour is the same
                 if (ma - mb).abs() < 8.0 { 1.0 } else { 0.0 }
             } else if va < 1.0 || vb < 1.0 {
                 0.0
             } else {
-                let c: f32 = wa.iter().zip(&wb).map(|(p, q)| (p - ma) * (q - mb)).sum();
-                (c / (va * vb).sqrt()) as f64 as f32
+                let mut c = 0.0;
+                for y in 0..60 {
+                    let (ra, rb) = (&ga[(2 + y) * 64 + 2..][..60], &gb[(by + y) * 64 + bx..][..60]);
+                    c += ra.iter().zip(rb).map(|(p, q)| (p - ma) * (q - mb)).sum::<f32>();
+                }
+                c / (va * vb).sqrt()
             };
-            best = best.max(s as f64);
+            best = best.max(sc);
         }
     }
-    1.0 - best
+    1.0 - best as f64
 }
 
 type Dist = Box<dyn Fn(&[u8], &[u8]) -> f64>;
@@ -200,51 +272,76 @@ fn methods() -> Vec<Method> {
             }),
         });
     }
+    for t in [16u8, 32] {
+        v.push(Method {
+            name: format!("pixels >{t}, best of +-2 px shift"),
+            unit: "fraction of 3600",
+            dist: Box::new(move |a, b| best_shift(a, b, |a, b, ax, ay, bx, by| win_pixfrac(a, b, ax, ay, bx, by, t))),
+            time: Box::new(move |p| timeit(p, &|_, q| best_shift(&q.a, &q.b, |a, b, ax, ay, bx, by| win_pixfrac(a, b, ax, ay, bx, by, t)))),
+        });
+    }
+    v.push(Method {
+        name: "mean abs diff, best of +-2 px shift".into(),
+        unit: "0..255",
+        dist: Box::new(|a, b| best_shift(a, b, win_mad)),
+        time: Box::new(|p| timeit(p, &|_, q| best_shift(&q.a, &q.b, win_mad))),
+    });
     v.push(Method { name: "NCC, +-2 px shift".into(), unit: "1-ncc", dist: Box::new(ncc), time: Box::new(|p| timeit(p, &|_, q| ncc(&q.a, &q.b))) });
     v
 }
 
 // ------------------------------------------------------------------ evaluation
 
-#[derive(Clone, Copy, Default)]
-struct Rates {
-    same: f64,
-    minor: f64,
-    diff: f64,
-    loading: f64,
-}
+type Rates = [f64; 6];
 
-/// Error rates when "match" means distance <= tol. same/minor: false-mismatch; different/loading: false-match.
+/// Error rate per group when "match" means distance <= tol. Groups that expect a match count a
+/// distance above tol as an error (false mismatch); the others count a distance <= tol (false match).
 fn rates(ds: &[(&Pair, f64)], tol: f64, app: Option<&str>) -> Rates {
-    let mut r = Rates::default();
-    for (class, slot) in [("same", 0), ("minor", 1), ("different", 2), ("loading", 3)] {
-        let sel: Vec<_> = ds.iter().filter(|(p, _)| p.class == class && app.is_none_or(|a| p.app == a)).collect();
+    let mut r = [0.0; 6];
+    for (i, g) in GROUPS.iter().enumerate() {
+        let sel: Vec<_> = ds.iter().filter(|(p, _)| p.group == *g && app.is_none_or(|a| p.app == a)).collect();
         if sel.is_empty() {
             continue;
         }
-        let bad = sel.iter().filter(|(_, d)| if slot < 2 { *d > tol } else { *d <= tol }).count();
-        let rate = bad as f64 / sel.len() as f64;
-        match slot {
-            0 => r.same = rate,
-            1 => r.minor = rate,
-            2 => r.diff = rate,
-            _ => r.loading = rate,
-        }
+        let bad = sel.iter().filter(|(_, d)| if expects_match(g) { *d > tol } else { *d <= tol }).count();
+        r[i] = bad as f64 / sel.len() as f64;
     }
     r
 }
 
 fn cost(r: &Rates) -> f64 {
-    r.same + 0.5 * r.minor + r.diff + r.loading
+    r.iter().zip(WEIGHTS).map(|(a, w)| a * w).sum()
 }
 
 fn pct(x: f64) -> String {
     format!("{:.1}%", 100.0 * x)
 }
 
-fn quant(v: &mut Vec<f64>, q: f64) -> f64 {
+fn quant(v: &mut [f64], q: f64) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     v[((v.len() - 1) as f64 * q).round() as usize]
+}
+
+fn row(r: &Rates) -> String {
+    r.iter().map(|x| pct(*x)).collect::<Vec<_>>().join(" | ")
+}
+
+/// (balanced tol, strict tol if any)
+fn tolerances(ds: &[(&Pair, f64)]) -> (f64, Option<f64>) {
+    let mut cands: Vec<f64> = ds.iter().map(|x| x.1).collect();
+    cands.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    cands.dedup();
+    let (mut best_t, mut best_c) = (cands[0], f64::MAX);
+    for &t in &cands {
+        let c = cost(&rates(ds, t, None));
+        if c < best_c - 1e-12 {
+            best_c = c;
+            best_t = t;
+        }
+    }
+    let min_bad = ds.iter().filter(|(p, _)| !expects_match(p.group) && p.group != "blind").map(|x| x.1).fold(f64::MAX, f64::min);
+    let strict = cands.iter().copied().filter(|t| *t < min_bad).fold(-1.0, f64::max);
+    (best_t, if strict >= 0.0 { Some(strict) } else { None })
 }
 
 fn main() {
@@ -254,82 +351,71 @@ fn main() {
     if args[1] == "sheet" {
         return sheet(&pairs, Path::new(&args[3]));
     }
-    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut counts: BTreeMap<(String, &str), usize> = BTreeMap::new();
     for p in &pairs {
-        *counts.entry((p.app.clone(), p.class.clone())).or_default() += 1;
+        *counts.entry((p.app.clone(), p.group)).or_default() += 1;
     }
-    println!("## Corpus\n\n| app | class | pairs |\n|---|---|---|");
+    println!("## Corpus\n\n| app | group | pairs |\n|---|---|---|");
     for ((a, c), n) in &counts {
         println!("| {a} | {c} | {n} |");
     }
-    let ms = methods();
-    println!("\n## Best tolerance per method\n");
-    println!("Match means distance <= tolerance. Balanced = tolerance minimising same + 0.5*minor false-mismatch + different + loading false-match rates (ties: smallest). Strict = the largest tolerance with no false match at all.\n");
-    println!("| method | unit | balanced tol | same FMis | minor FMis | different FM | loading FM | strict tol | same FMis | minor FMis | ns/compare |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|");
-    let mut dists_all: Vec<Vec<f64>> = Vec::new();
-    for m in &ms {
-        let ds: Vec<(&Pair, f64)> = pairs.iter().map(|p| (p, (m.dist)(&p.a, &p.b))).collect();
-        dists_all.push(ds.iter().map(|x| x.1).collect());
-        let mut cands: Vec<f64> = ds.iter().map(|x| x.1).collect();
-        cands.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        cands.dedup();
-        let (mut best_t, mut best_c) = (cands[0], f64::MAX);
-        for &t in &cands {
-            let c = cost(&rates(&ds, t, None));
-            if c < best_c - 1e-12 {
-                best_c = c;
-                best_t = t;
-            }
-        }
-        let rb = rates(&ds, best_t, None);
-        // strict: largest tolerance below the smallest distance of any different/loading pair
-        let min_bad = ds.iter().filter(|(p, _)| p.class == "different" || p.class == "loading").map(|x| x.1).fold(f64::MAX, f64::min);
-        let strict_t = cands.iter().copied().filter(|t| *t < min_bad).fold(-1.0, f64::max);
-        let rs = if strict_t >= 0.0 { rates(&ds, strict_t, None) } else { Rates { same: 1.0, minor: 1.0, ..Default::default() } };
-        let ns = (m.time)(&pairs);
-        println!(
-            "| {} | {} | {:.4} | {} | {} | {} | {} | {} | {} | {} | {:.0} |",
-            m.name, m.unit, best_t, pct(rb.same), pct(rb.minor), pct(rb.diff), pct(rb.loading),
-            if strict_t >= 0.0 { format!("{strict_t:.4}") } else { "none".into() }, pct(rs.same), pct(rs.minor), ns
-        );
+    println!("\nLeft out as blind (the two crops are byte-identical although the pair was labelled different or loading):");
+    for p in pairs.iter().filter(|p| p.group == "blind") {
+        println!("- {} {} ({}/{}, {})", p.app, p.id, p.class, p.sub, p.note);
     }
-    println!("\n## Distance spread per class (min / median / max), all apps\n");
-    println!("| method | same | minor | different | loading |\n|---|---|---|---|---|");
-    for (m, d) in ms.iter().zip(&dists_all) {
+    let ms = methods();
+    let scored: Vec<&Pair> = pairs.iter().filter(|p| p.group != "blind").collect();
+    println!("\n## Best tolerance per method\n");
+    println!("Match means distance <= tolerance. Error rates are false-mismatch for same, hover, minor-text, minor-shift and false-match for different, loading. Balanced tolerance minimises same + 0.5*minor-text + 0.5*minor-shift + different + loading (hover is reported, not scored; ties go to the smallest tolerance). Strict tolerance is the largest with no false match at all.\n");
+    println!("| method | unit | balanced tol | {} | strict tol | strict: same | strict: hover | strict: minor-text | strict: minor-shift | ns/compare |", GROUPS.join(" | "));
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let mut all: Vec<(Vec<(&Pair, f64)>, f64, Option<f64>, f64)> = Vec::new();
+    for m in &ms {
+        let ds: Vec<(&Pair, f64)> = scored.iter().map(|p| (*p, (m.dist)(&p.a, &p.b))).collect();
+        let (bal, strict) = tolerances(&ds);
+        let rb = rates(&ds, bal, None);
+        let ns = (m.time)(&pairs);
+        let strict_cells = match strict {
+            Some(t) => {
+                let r = rates(&ds, t, None);
+                format!("{t:.4} | {} | {} | {} | {}", pct(r[0]), pct(r[1]), pct(r[2]), pct(r[3]))
+            }
+            None => "none | - | - | - | -".into(),
+        };
+        println!("| {} | {} | {:.4} | {} | {} | {:.0} |", m.name, m.unit, bal, row(&rb), strict_cells, ns);
+        all.push((ds, bal, strict, ns));
+    }
+    println!("\n## Distance spread per group (min / median / max)\n");
+    println!("| method | {} |\n|---|---|---|---|---|---|---|", GROUPS.join(" | "));
+    for (m, (ds, ..)) in ms.iter().zip(&all) {
         let mut cells = Vec::new();
-        for class in ["same", "minor", "different", "loading"] {
-            let mut v: Vec<f64> = pairs.iter().zip(d).filter(|(p, _)| p.class == class).map(|(_, x)| *x).collect();
+        for g in GROUPS {
+            let mut v: Vec<f64> = ds.iter().filter(|(p, _)| p.group == g).map(|x| x.1).collect();
             cells.push(format!("{:.3} / {:.3} / {:.3}", quant(&mut v, 0.0), quant(&mut v, 0.5), quant(&mut v, 1.0)));
         }
         println!("| {} | {} |", m.name, cells.join(" | "));
     }
-    // Per-app and per-sub breakdown for every method at its balanced tolerance.
-    println!("\n## Per app and per kind, at each method's balanced tolerance\n");
-    for (m, d) in ms.iter().zip(&dists_all) {
-        let ds: Vec<(&Pair, f64)> = pairs.iter().zip(d).map(|(p, x)| (p, *x)).collect();
-        let mut cands: Vec<f64> = d.clone();
-        cands.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        cands.dedup();
-        let mut best = (cands[0], f64::MAX);
-        for &t in &cands {
-            let c = cost(&rates(&ds, t, None));
-            if c < best.1 - 1e-12 {
-                best = (t, c);
-            }
-        }
-        println!("### {} (tol {:.4})\n", m.name, best.0);
-        println!("| group | pairs | wrong |\n|---|---|---|");
+    // Breakdown for the methods with the lowest cost.
+    let mut order: Vec<usize> = (0..ms.len()).collect();
+    order.sort_by(|a, b| cost(&rates(&all[*a].0, all[*a].1, None)).partial_cmp(&cost(&rates(&all[*b].0, all[*b].1, None))).unwrap());
+    println!("\n## Breakdown at the balanced tolerance, three lowest-cost methods and exact bytes\n");
+    let mut show: Vec<usize> = order.iter().copied().take(3).collect();
+    if !show.contains(&0) {
+        show.push(0);
+    }
+    for i in show {
+        let (ds, bal, ..) = &all[i];
+        println!("### {} (tol {:.4})\n", ms[i].name, bal);
+        println!("| app | {} |\n|---|---|---|---|---|---|---|", GROUPS.join(" | "));
         for app in ["web", "term"] {
-            let r = rates(&ds, best.0, Some(app));
-            println!("| {app} | same/minor/different/loading | FMis {} / {} ; FM {} / {} |", pct(r.same), pct(r.minor), pct(r.diff), pct(r.loading));
+            println!("| {app} | {} |", row(&rates(ds, *bal, Some(app))));
         }
+        println!("\n| class/kind | pairs | wrong |\n|---|---|---|");
         let mut groups: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
-        for (p, x) in &ds {
+        for (p, x) in ds {
             let e = groups.entry((p.class.clone(), p.sub.clone())).or_default();
             e.0 += 1;
-            let wrong = if p.class == "same" || p.class == "minor" { *x > best.0 } else { *x <= best.0 };
-            e.1 += wrong as usize;
+            e.1 += (if expects_match(p.group) { *x > *bal } else { *x <= *bal }) as usize;
         }
         for ((c, s), (n, w)) in &groups {
             println!("| {c}/{s} | {n} | {w} ({}) |", pct(*w as f64 / *n as f64));
