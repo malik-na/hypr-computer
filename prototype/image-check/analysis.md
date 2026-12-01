@@ -22,26 +22,26 @@ Match means distance <= tolerance. Error rates are false-mismatch for same, hove
 
 | method | unit | balanced tol | same | hover | minor-text | minor-shift | different | loading | strict tol | strict: same | strict: hover | strict: minor-text | strict: minor-shift | ns/compare |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| exact bytes | 0/1 | 0.0000 | 13.0% | 58.3% | 88.6% | 96.0% | 0.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 88.6% | 96.0% | 194 |
-| pixels differing by >0 | fraction of 4096 | 0.0454 | 0.0% | 50.0% | 2.3% | 96.0% | 0.0% | 0.0% | 0.0454 | 0.0% | 50.0% | 2.3% | 96.0% | 4924 |
-| pixels differing by >2 | fraction of 4096 | 0.0430 | 0.0% | 50.0% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 4942 |
-| pixels differing by >4 | fraction of 4096 | 0.0408 | 0.0% | 50.0% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 4959 |
-| pixels differing by >8 | fraction of 4096 | 0.0381 | 0.0% | 50.0% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5016 |
-| pixels differing by >16 | fraction of 4096 | 0.0366 | 0.0% | 33.3% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5158 |
-| pixels differing by >24 | fraction of 4096 | 0.0332 | 0.0% | 33.3% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5269 |
-| pixels differing by >32 | fraction of 4096 | 0.0322 | 0.0% | 33.3% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5300 |
-| pixels differing by >48 | fraction of 4096 | 0.0217 | 0.0% | 33.3% | 4.5% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5301 |
-| pixels differing by >64 | fraction of 4096 | 0.0188 | 0.0% | 33.3% | 4.5% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5340 |
-| mean abs diff | 0..255 | 4.1729 | 0.0% | 33.3% | 2.3% | 96.0% | 4.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 88.6% | 96.0% | 1909 |
-| dHash 8x8 (64 bits) | bits | 9.0000 | 0.0% | 0.0% | 0.0% | 0.0% | 21.2% | 0.0% | none | - | - | - | - | 7584 |
-| dHash 16x16 (256 bits) | bits | 32.0000 | 0.0% | 0.0% | 0.0% | 8.0% | 23.2% | 0.0% | none | - | - | - | - | 9081 |
-| pixels >0, best of +-2 px shift | fraction of 3600 | 0.0489 | 0.0% | 50.0% | 2.3% | 0.0% | 0.0% | 0.0% | 0.0489 | 0.0% | 50.0% | 2.3% | 0.0% | 83396 |
-| pixels >4, best of +-2 px shift | fraction of 3600 | 0.0436 | 0.0% | 50.0% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 86120 |
-| pixels >8, best of +-2 px shift | fraction of 3600 | 0.0408 | 0.0% | 50.0% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 87654 |
-| pixels >16, best of +-2 px shift | fraction of 3600 | 0.0392 | 0.0% | 33.3% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 90881 |
-| pixels >32, best of +-2 px shift | fraction of 3600 | 0.0342 | 0.0% | 33.3% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 95668 |
-| mean abs diff, best of +-2 px shift | 0..255 | 4.3642 | 0.0% | 33.3% | 2.3% | 0.0% | 4.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 75.0% | 0.0% | 35384 |
-| NCC, +-2 px shift | 1-ncc | 0.1018 | 7.4% | 16.7% | 4.5% | 0.0% | 4.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 75.0% | 0.0% | 73826 |
+| exact bytes | 0/1 | 0.0000 | 13.0% | 58.3% | 88.6% | 96.0% | 0.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 88.6% | 96.0% | 198 |
+| pixels differing by >0 | fraction of 4096 | 0.0454 | 0.0% | 50.0% | 2.3% | 96.0% | 0.0% | 0.0% | 0.0454 | 0.0% | 50.0% | 2.3% | 96.0% | 4851 |
+| pixels differing by >2 | fraction of 4096 | 0.0430 | 0.0% | 50.0% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 4873 |
+| pixels differing by >4 | fraction of 4096 | 0.0408 | 0.0% | 50.0% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 4931 |
+| pixels differing by >8 | fraction of 4096 | 0.0381 | 0.0% | 50.0% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 4954 |
+| pixels differing by >16 | fraction of 4096 | 0.0366 | 0.0% | 33.3% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5108 |
+| pixels differing by >24 | fraction of 4096 | 0.0332 | 0.0% | 33.3% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5196 |
+| pixels differing by >32 | fraction of 4096 | 0.0322 | 0.0% | 33.3% | 2.3% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5211 |
+| pixels differing by >48 | fraction of 4096 | 0.0217 | 0.0% | 33.3% | 4.5% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5244 |
+| pixels differing by >64 | fraction of 4096 | 0.0188 | 0.0% | 33.3% | 4.5% | 96.0% | 2.0% | 0.0% | none | - | - | - | - | 5276 |
+| mean abs diff | 0..255 | 4.1729 | 0.0% | 33.3% | 2.3% | 96.0% | 4.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 88.6% | 96.0% | 1936 |
+| dHash 8x8 (64 bits) | bits | 9.0000 | 0.0% | 0.0% | 0.0% | 0.0% | 21.2% | 0.0% | none | - | - | - | - | 7489 |
+| dHash 16x16 (256 bits) | bits | 32.0000 | 0.0% | 0.0% | 0.0% | 8.0% | 23.2% | 0.0% | none | - | - | - | - | 9002 |
+| pixels >0, best of +-2 px shift | fraction of 3600 | 0.0489 | 0.0% | 50.0% | 2.3% | 0.0% | 0.0% | 0.0% | 0.0489 | 0.0% | 50.0% | 2.3% | 0.0% | 82611 |
+| pixels >4, best of +-2 px shift | fraction of 3600 | 0.0436 | 0.0% | 50.0% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 85248 |
+| pixels >8, best of +-2 px shift | fraction of 3600 | 0.0408 | 0.0% | 50.0% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 86268 |
+| pixels >16, best of +-2 px shift | fraction of 3600 | 0.0392 | 0.0% | 33.3% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 90218 |
+| pixels >32, best of +-2 px shift | fraction of 3600 | 0.0342 | 0.0% | 33.3% | 2.3% | 0.0% | 2.0% | 0.0% | none | - | - | - | - | 94262 |
+| mean abs diff, best of +-2 px shift | 0..255 | 4.3642 | 0.0% | 33.3% | 2.3% | 0.0% | 4.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 75.0% | 0.0% | 35038 |
+| NCC, +-2 px shift | 1-ncc | 0.1018 | 7.4% | 16.7% | 4.5% | 0.0% | 4.0% | 0.0% | 0.0000 | 13.0% | 58.3% | 75.0% | 0.0% | 73049 |
 
 ## Distance spread per group (min / median / max)
 
@@ -313,6 +313,8 @@ Wrong pairs at tol 0.035 by kind:
 - same/reload: 0 of 12
 - same/time: 0 of 22
 
+smallest 4 different distances without the two visually identical web pairs (different-036, different-042): [0.051666666666666666, 0.051666666666666666, 0.06916666666666667, 0.07083333333333333]
+
 smallest 8 different distances: 0.0517, 0.0517, 0.0678, 0.0678, 0.0692, 0.0708, 0.0708, 0.0736
 
 smallest 8 loading distances: 0.1103, 0.1103, 0.1103, 0.1103, 0.1103, 0.1103, 0.1103, 0.1103
@@ -320,6 +322,54 @@ smallest 8 loading distances: 0.1103, 0.1103, 0.1103, 0.1103, 0.1103, 0.1103, 0.
 largest 8 same distances: 0.0250, 0.0250, 0.0250, 0.0250, 0.0047, 0.0047, 0.0047, 0.0000
 
 largest 8 minor-text distances: 0.0978, 0.0489, 0.0458, 0.0419, 0.0419, 0.0419, 0.0419, 0.0419
+
+## Tolerance sweep: pixels >8, best of +-2 px shift
+
+| tol (fraction of pixels) | same | hover | minor-text | minor-shift | different | loading |
+|---|---|---|---|---|---|---|
+| 0.005 | 7.4% | 50.0% | 65.9% | 0.0% | 2.0% | 0.0% |
+| 0.01 | 7.4% | 50.0% | 61.4% | 0.0% | 2.0% | 0.0% |
+| 0.02 | 7.4% | 50.0% | 38.6% | 0.0% | 2.0% | 0.0% |
+| 0.03 | 0.0% | 50.0% | 20.5% | 0.0% | 2.0% | 0.0% |
+| 0.035 | 0.0% | 50.0% | 20.5% | 0.0% | 2.0% | 0.0% |
+| 0.04 | 0.0% | 50.0% | 4.5% | 0.0% | 2.0% | 0.0% |
+| 0.05 | 0.0% | 50.0% | 2.3% | 0.0% | 4.0% | 0.0% |
+| 0.06 | 0.0% | 50.0% | 2.3% | 0.0% | 7.1% | 0.0% |
+| 0.08 | 0.0% | 50.0% | 0.0% | 0.0% | 19.2% | 0.0% |
+| 0.1 | 0.0% | 50.0% | 0.0% | 0.0% | 22.2% | 10.3% |
+
+Per app at tol 0.035 (pairs: 210 web, 165 term):
+
+| app | same | hover | minor-text | minor-shift | different | loading |
+|---|---|---|---|---|---|---|
+| web | 0.0% | 50.0% | 25.0% | 0.0% | 3.7% | 0.0% |
+| term | 0.0% | 0.0% | 15.0% | 0.0% | 0.0% | 0.0% |
+
+Wrong pairs at tol 0.035 by kind:
+
+- different/label: 1 of 11
+- different/moved: 0 of 55
+- different/page: 1 of 33
+- loading/partial: 0 of 60
+- loading/skeleton: 0 of 36
+- loading/spinner: 0 of 20
+- minor/shift: 0 of 50
+- minor/text: 9 of 44
+- same/hover-off: 3 of 11
+- same/hover-on: 3 of 11
+- same/redraw: 0 of 10
+- same/reload: 0 of 12
+- same/time: 0 of 22
+
+smallest 4 different distances without the two visually identical web pairs (different-036, different-042): [0.04527777777777778, 0.04527777777777778, 0.05277777777777778, 0.05277777777777778]
+
+smallest 8 different distances: 0.0000, 0.0000, 0.0453, 0.0453, 0.0528, 0.0528, 0.0578, 0.0622
+
+smallest 8 loading distances: 0.0947, 0.0947, 0.0947, 0.0947, 0.0947, 0.0947, 0.0947, 0.0947
+
+largest 8 same distances: 0.0244, 0.0244, 0.0244, 0.0244, 0.0047, 0.0047, 0.0047, 0.0000
+
+largest 8 minor-text distances: 0.0708, 0.0408, 0.0386, 0.0381, 0.0381, 0.0381, 0.0381, 0.0381
 
 ## Tolerance sweep: pixels >16, best of +-2 px shift
 
@@ -358,6 +408,8 @@ Wrong pairs at tol 0.035 by kind:
 - same/redraw: 0 of 10
 - same/reload: 0 of 12
 - same/time: 0 of 22
+
+smallest 4 different distances without the two visually identical web pairs (different-036, different-042): [0.04527777777777778, 0.04527777777777778, 0.05, 0.05]
 
 smallest 8 different distances: 0.0000, 0.0000, 0.0453, 0.0453, 0.0500, 0.0500, 0.0550, 0.0589
 
@@ -404,6 +456,8 @@ Wrong pairs at tol 0.035 by kind:
 - same/redraw: 0 of 10
 - same/reload: 0 of 12
 - same/time: 0 of 22
+
+smallest 4 different distances without the two visually identical web pairs (different-036, different-042): [0.048828125, 0.048828125, 0.064208984375, 0.068115234375]
 
 smallest 8 different distances: 0.0488, 0.0488, 0.0615, 0.0615, 0.0642, 0.0681, 0.0681, 0.0725
 
