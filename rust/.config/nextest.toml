@@ -20,8 +20,9 @@ package(workspace-tests) & (
 '''
 test-group = 'heavy'
 
-# The daemon's shutdown specs are bound by 1 s limits: they run alone, with no
+# The daemon's shutdown specs (1 s limits) and the interrupted-install specs (they
+# send Ctrl-C at a moment that depends on speed) run alone, with no
 # other test running beside them (they need every test thread).
 [[profile.default.overrides]]
-filter = 'package(workspace-tests) & binary(/^daemon_.*$/)'
+filter = 'package(workspace-tests) & binary(/^(daemon_.*|install_interrupted_spec)$/)'
 threads-required = 'num-test-threads'
