@@ -32,9 +32,9 @@ const TOOLS: &[&dyn Tool] = &[
     &scroll::Scroll,
     &drag::Drag,
     &open_url::OpenUrl,
-    &batch::Batch,
     &save_workflow::SaveWorkflow,
     &run_workflow::RunWorkflow,
+    &batch::Batch,
 ];
 
 /// One MCP tool. Private to this crate: callers go through [`Registry::call`].
