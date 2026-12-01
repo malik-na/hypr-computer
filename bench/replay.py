@@ -6,6 +6,8 @@ phase 1 does the task and saves it with `save_workflow`; phase 2, in a fresh dae
 values and a prompt that never mentions workflows, should find and call `run_workflow`. Phase 3 repeats
 phase 2. Saving a workflow changes `run_workflow`'s description, so phase 2 rewrites the agent's prompt
 cache; phase 3 is the warm replay a saved workflow gets on every later use, and the verdict judges it.
+Time is judged as work time, model plus tools (`work_s`): the agent's start-up, about 4 s in every run,
+is the same for a task and its replay, and no tool can shorten it.
 For each phase the table shows turns, wall time, cost and pass/fail, and the warm replay against phase 1,
 with phase 2's cold cost and whether the agent called `run_workflow` as columns of their own.
 
@@ -108,8 +110,15 @@ def run_phase(args, bins: str, case: WorkflowCase, phase: int, root: str, raw: P
         remote(args.host, STOP_FIXTURES)
 
 
+def work(row: dict) -> dict:
+    """The row with `work_s`: wall time less the agent's start-up, i.e. model time plus tool time."""
+    if row.get("api_s") is None or row.get("tool_s") is None:
+        return row
+    return {**row, "work_s": round(row["api_s"] + row["tool_s"], 1)}
+
+
 def ratio(first: dict, again: dict, key: str) -> float | None:
-    a, b = first.get(key), again.get(key)
+    a, b = work(first).get(key), work(again).get(key)
     return round(b / a, 2) if a and b is not None else None
 
 
@@ -126,7 +135,7 @@ def cold(rows: list[dict], first: dict) -> dict:
 
 def verdict(rows: list[dict], faster: float) -> list[str]:
     """What stops the workflow shipping: every replay must pass, call run_workflow, finish by itself, and
-    take at most `faster` of phase 1's wall time and cost. Empty when it may ship."""
+    take at most `faster` of phase 1's work time and cost. Empty when it may ship."""
     problems = []
     for first, again in pairs(rows):
         who = f"{first['task']} #{first['rep']}"
@@ -141,7 +150,7 @@ def verdict(rows: list[dict], faster: float) -> list[str]:
                 problems.append(f"{who}: the replay never called run_workflow")
             elif again.get("replay") != "done":
                 problems.append(f"{who}: run_workflow handed the task back to the agent")
-            for key in ("wall_s", "cost_usd"):
+            for key in ("work_s", "cost_usd"):
                 r = ratio(first, again, key)
                 if r is None or r > faster:
                     problems.append(f"{who}: {key} is {r if r is not None else 'unknown'} of phase 1's, "
@@ -151,7 +160,7 @@ def verdict(rows: list[dict], faster: float) -> list[str]:
 
 def print_report(rows: list[dict], faster: float) -> None:
     cols = ["task", "rep", "p1 pass", "p2 pass", "ran run_workflow", "replay", "turns 1>2", "wall_s 1>2",
-            "cost 1>2", "turns x", "wall x", "cost x", "cold cost"]
+            "cost 1>2", "turns x", "wall x", "work x", "cost x", "cold cost"]
     print("\n| " + " | ".join(cols) + " |\n|" + "---|" * len(cols))
     for first, again in pairs(rows):
         a = again or {}
@@ -159,12 +168,12 @@ def print_report(rows: list[dict], faster: float) -> None:
                  ("yes" if a.get("run_workflow_calls") else "NO") if again else "-", a.get("replay") or "-",
                  f"{first.get('turns')}>{a.get('turns')}", f"{first.get('wall_s')}>{a.get('wall_s')}",
                  f"{first.get('cost_usd')}>{a.get('cost_usd')}"]
-        cells += [ratio(first, a, k) if again else "-" for k in ("turns", "wall_s", "cost_usd")]
+        cells += [ratio(first, a, k) if again else "-" for k in ("turns", "wall_s", "work_s", "cost_usd")]
         cells.append(cold(rows, first).get("cost_usd", "-"))
         print("| " + " | ".join(str(c) for c in cells) + " |")
     problems = verdict(rows, faster)
     print("\nverdict: " + ("every replay passed, ran run_workflow, finished by itself and took at most "
-                           f"{faster} of phase 1's wall time and cost" if not problems else
+                           f"{faster} of phase 1's work time and cost" if not problems else
                            "NOT ready to ship:\n  " + "\n  ".join(problems)))
 
 
@@ -318,7 +327,7 @@ def main() -> int:
     ap.add_argument("--model")
     ap.add_argument("--timeout", type=int, default=900, help="seconds per phase")
     ap.add_argument("--clearly-faster", type=float, default=0.5, metavar="RATIO",
-                    help="phase 2 must take at most this fraction of phase 1's wall time and cost (default 0.5)")
+                    help="the warm replay must take at most this fraction of phase 1's work time and cost (default 0.5)")
     ap.add_argument("--dry-run", action="store_true",
                     help="no agent: load the tasks, set up and tear down the isolation, run every check")
     ap.add_argument("--report", type=Path, help="print the table of a results file and stop")
