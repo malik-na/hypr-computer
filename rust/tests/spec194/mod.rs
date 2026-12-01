@@ -37,7 +37,10 @@
 //!   daemon, handed to every session's `Gate`. `crates/daemon/src/mcp.rs`:
 //!   `list_tools` calls `Registry::list_for` (nothing else in it).
 //!
-//! **Test agent**: `rust/tests/spec194/`, `rust/tests/tests/save_workflow_spec.rs`,
+//! **Test agent**: `rust/tests/spec194/` (with `fake.rs`, a session and
+//! screen for driving the registry, which a test file includes beside this
+//! one; this file itself needs no implementation), `rust/tests/tests/save_workflow_spec.rs`,
+//! `rust/tests/tests/workflow_store_spec.rs`,
 //! `rust/tests/tests/save_workflow_disk_spec.rs`, and the `TOOLS_NOT_A_TOOL`
 //! line of `rust/tests/tests/architecture.rs` (it gains `workflow.rs`).
 //!
@@ -113,9 +116,11 @@
 //! the folder `dir` (the tests give it a temporary one). File names are plain
 //! (no '/', not hidden); `save` refuses others. `save` is all or nothing: it
 //! writes the new folder beside the old as a hidden `.<name>.new`, then swaps
-//! it in, so a reader sees the old workflow or the new one, never a mix, and
-//! the old one's files (a step image the new one lacks) are gone. Saves and
-//! forgets of one store are serialised. Nothing is ever deleted on a timer:
+//! it in, and the old one's files (a step image the new one lacks) are gone;
+//! no hidden entry is left behind. Saves, forgets and reads of one store are
+//! serialised (a lock in the store), so `read` and `names` called while a
+//! save of the same name runs see the old workflow or the new one, whole:
+//! never neither, never a mix of the two. Nothing is ever deleted on a timer:
 //! workflows and their images stay until `forget_workflow`.
 //!
 //! The session reaches the store through one new provided method of
@@ -154,8 +159,8 @@
 //!   "name": "sign-in",
 //!   "description": "Signs in to the example site.",
 //!   "inputs": [
-//!     {"name": "url_1", "kind": "url", "default": "https://example.com/login"},
-//!     {"name": "text_1", "kind": "text", "default": "ada"},
+//!     {"name": "url_1", "kind": "url"},
+//!     {"name": "text_1", "kind": "text"},
 //!     {"name": "secret_1", "kind": "secret"}
 //!   ],
 //!   "steps": [
@@ -182,21 +187,25 @@
 //!   `Reference::rgba` (decoding it gives those bytes back). One per step
 //!   with a reference, none for the others.
 //! - **Inputs**. A step's *slot* is `type`'s `text` or `open_url`'s `url`
-//!   ([`SLOTS`]); no other argument ever becomes an input. A slot's string
-//!   is, in this order:
+//!   ([`SLOTS`]); no other argument ever becomes an input. Nothing typed is
+//!   saved by accident: a slot's string is written only if the agent lists
+//!   it in `fixed`. In this order, it is:
 //!   - *secret*, if it equals an item of `secret`: an input of kind
-//!     `"secret"`, with no `default`. The string is written nowhere: not in
-//!     `workflow.json`, not in any file, not in the action log, not in the
+//!     `"secret"`. The agent's `secret` items are written nowhere either: not
+//!     in any file, not in the action log (only their lengths), not in the
 //!     answer.
 //!   - *fixed*, if it equals an item of `fixed`: kept as it is, a plain
-//!     string in `arguments`.
+//!     string in `arguments`, the only way a slot's string is written.
 //!   - otherwise an input of kind `"text"` (a `type`) or `"url"` (an
-//!     `open_url`) whose `default` is the string.
-//!   An input's slot holds `{"input": "<input name>"}` in place of the
-//!   string. Slots of one kind with equal strings share one input. Names are
-//!   `<kind>_<k>`, counted per kind from 1 in order of first use; `inputs`
-//!   lists each once, in order of first use. "Equal" is exact: the whole
-//!   string, case and all.
+//!     `open_url`).
+//!
+//! Every input is required: it holds no value, no default, nothing of
+//! the recorded string, and `run_workflow` must be given each one.
+//! An input's slot holds `{"input": "<input name>"}` in place of the
+//! string. Slots of one kind with equal strings share one input. Names are
+//! `<kind>_<k>`, counted per kind from 1 in order of first use; `inputs`
+//! lists each once, in order of first use. "Equal" is exact: the whole
+//! string, case and all.
 //!
 //! # `save_workflow`
 //!
@@ -218,12 +227,12 @@
 //!
 //! ```text
 //! saved workflow "sign-in": 6 steps (session steps 3 to 8)
-//! inputs: url_1 (default "https://example.com/login"), text_1 (default "ada"), secret_1 (required)
+//! inputs: url_1 (url), text_1 (text), secret_1 (secret)
 //! ```
 //!
-//! `replaced` in place of `saved` if one of that name existed. With no
-//! inputs, the second line is `inputs: none`. A default is shown as a JSON
-//! string ([`describe_inputs`]).
+//! `replaced` in place of `saved` if one of that name existed. Each input is
+//! its name and its kind ([`describe_inputs`]); with none, the second line
+//! is `inputs: none`. The answer holds no slot's string but a fixed one's.
 //!
 //! Errors, checked in this order. Bad arguments are `CallError::InvalidArguments`
 //! (the text after `invalid arguments: ` is given):
@@ -351,17 +360,14 @@ pub fn nothing_to_save(from_step: u64, recorded: Option<(u64, u64)>) -> String {
 }
 
 /// A workflow's inputs as `save_workflow` and `run_workflow`'s listing show
-/// them: each `(name, default)`; `None` is a secret, required.
-pub fn describe_inputs(inputs: &[(&str, Option<&str>)]) -> String {
+/// them: each `(name, kind)`, every one required.
+pub fn describe_inputs(inputs: &[(&str, &str)]) -> String {
     if inputs.is_empty() {
         return "none".to_owned();
     }
     inputs
         .iter()
-        .map(|(name, default)| match default {
-            Some(default) => format!("{name} (default {})", Value::from(*default)),
-            None => format!("{name} (required)"),
-        })
+        .map(|(name, kind)| format!("{name} ({kind})"))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -372,7 +378,7 @@ pub fn saved_text(
     name: &str,
     session_steps: (u64, u64),
     count: usize,
-    inputs: &[(&str, Option<&str>)],
+    inputs: &[(&str, &str)],
 ) -> String {
     let (first, last) = session_steps;
     format!(
@@ -447,10 +453,7 @@ pub fn expected_document(
     }
     let inputs: Vec<Value> = inputs
         .into_iter()
-        .map(|(kind, text, name)| match kind {
-            "secret" => json!({ "name": name, "kind": kind }),
-            _ => json!({ "name": name, "kind": kind, "default": text }),
-        })
+        .map(|(kind, _, name)| json!({ "name": name, "kind": kind }))
         .collect();
     json!({
         "version": FORMAT_VERSION,
@@ -462,7 +465,7 @@ pub fn expected_document(
 }
 
 /// A document's inputs as [`describe_inputs`] takes them.
-pub fn inputs_of(document: &Value) -> Vec<(&str, Option<&str>)> {
+pub fn inputs_of(document: &Value) -> Vec<(&str, &str)> {
     document["inputs"]
         .as_array()
         .into_iter()
@@ -470,7 +473,7 @@ pub fn inputs_of(document: &Value) -> Vec<(&str, Option<&str>)> {
         .map(|input| {
             (
                 input["name"].as_str().unwrap_or_default(),
-                input["default"].as_str(),
+                input["kind"].as_str().unwrap_or_default(),
             )
         })
         .collect()

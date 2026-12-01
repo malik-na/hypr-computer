@@ -32,6 +32,9 @@ fn handshake_then_the_tool_list() {
             "scroll",
             "drag",
             "open_url",
+            "save_workflow",
+            "run_workflow",
+            "forget_workflow",
             "batch"
         ]
     );
