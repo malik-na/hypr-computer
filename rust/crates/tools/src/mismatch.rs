@@ -43,11 +43,12 @@ pub(crate) enum Check {
 
 /// How many pixels of the reference's 60×60 centre differ from the crop's,
 /// at the best of the 25 shifts of up to 2 px. Both are 64×64 8-bit RGBA,
-/// rows top to bottom ([`Reference::rgba`]'s layout, 16,384 bytes);
-/// anything else panics.
+/// rows top to bottom ([`Reference::rgba`]'s layout, 16,384 bytes). If
+/// either is another length: 3,600, all of them.
 pub fn differing(reference: &[u8], crop: &[u8]) -> usize {
-    assert_eq!(reference.len(), BYTES, "a reference is 64×64 RGBA");
-    assert_eq!(crop.len(), BYTES, "a crop is 64×64 RGBA");
+    if reference.len() != BYTES || crop.len() != BYTES {
+        return CENTRE_PIXELS;
+    }
     // No shift first: it is the likeliest best, and every later shift stops
     // counting once it can't beat the best so far.
     let mut best = count(reference, crop, SHIFT, SHIFT, usize::MAX);
@@ -64,10 +65,12 @@ pub fn differing(reference: &[u8], crop: &[u8]) -> usize {
     best
 }
 
-/// Whether the crop looks as the reference did: the same bytes, or else at
-/// most 144 pixels differing.
+/// Whether the crop looks as the reference did: never for an image of the
+/// wrong size; else the same bytes, or at most 144 pixels differing.
 pub fn looks_same(reference: &[u8], crop: &[u8]) -> bool {
-    reference == crop || differing(reference, crop) <= MOST_DIFFERING
+    reference.len() == BYTES
+        && crop.len() == BYTES
+        && (reference == crop || differing(reference, crop) <= MOST_DIFFERING)
 }
 
 /// The differing pixels with the reference's centre over the crop at
@@ -107,6 +110,9 @@ pub(crate) fn check<'a>(
     settle: Settle,
 ) -> BoxFuture<'a, Check> {
     Box::pin(async move {
+        if reference.rgba.len() != BYTES {
+            return Check::Differs(wrong_size(reference.rgba.len()));
+        }
         if let Ok(crop) = look(screen, reference).await
             && looks_same(&reference.rgba, &crop)
         {
@@ -114,11 +120,8 @@ pub(crate) fn check<'a>(
         }
         tokio::time::sleep(retry_wait(settle.interval)).await;
         match look(screen, reference).await {
-            Ok(crop) if reference.rgba == crop => Check::Matches,
-            Ok(crop) => match differing(&reference.rgba, &crop) {
-                n if n <= MOST_DIFFERING => Check::Matches,
-                n => Check::Differs(differs(n)),
-            },
+            Ok(crop) if looks_same(&reference.rgba, &crop) => Check::Matches,
+            Ok(crop) => Check::Differs(differs(differing(&reference.rgba, &crop))),
             Err(why) => Check::Differs(format!("{CANT_CHECK}{why}")),
         }
     })
@@ -137,12 +140,15 @@ fn differs(differing: usize) -> String {
     )
 }
 
+/// Why the step stops when its reference image is `len` bytes, not 64×64
+/// RGBA.
+fn wrong_size(len: usize) -> String {
+    format!("the reference image is the wrong size ({len} bytes, not {BYTES}: 64×64 RGBA)")
+}
+
 /// The 64×64 window at the reference's place on a screenshot taken now, as
 /// RGBA; or why there is none.
 async fn look(screen: &dyn Screen, reference: &Reference) -> Result<Vec<u8>, String> {
-    if reference.rgba.len() != BYTES {
-        return Err("its reference image isn't 64×64".to_owned());
-    }
     let shot = screen.screenshot().await.map_err(|e| e.to_string())?;
     window(&shot, reference.left, reference.top)
         .ok_or_else(|| "the screenshot isn't a PNG that can be read".to_owned())
