@@ -3,9 +3,11 @@
 
 Each task runs twice on the Rust daemon, with Claude Code in headless mode and only its MCP tools:
 phase 1 does the task and saves it with `save_workflow`; phase 2, in a fresh daemon and agent with other
-values and a prompt that never mentions workflows, should find and call `run_workflow`. For each phase
-the table shows turns, wall time, cost and pass/fail, and phase 2 against phase 1, with whether the agent
-called `run_workflow` as a column of its own.
+values and a prompt that never mentions workflows, should find and call `run_workflow`. Phase 3 repeats
+phase 2. Saving a workflow changes `run_workflow`'s description, so phase 2 rewrites the agent's prompt
+cache; phase 3 is the warm replay a saved workflow gets on every later use, and the verdict judges it.
+For each phase the table shows turns, wall time, cost and pass/fail, and the warm replay against phase 1,
+with phase 2's cold cost and whether the agent called `run_workflow` as columns of their own.
 
     python3 bench/replay.py --host my-linux-box --dry-run             # tasks, isolation, checks; no agent
     python3 bench/replay.py --host my-linux-box --dry-run --rust-bin DIR
@@ -70,7 +72,7 @@ def replay_outcome(transcript: Path) -> str | None:
 
 
 def run_phase(args, bins: str, case: WorkflowCase, phase: int, root: str, raw: Path, rep: int) -> dict:
-    task = case.first if phase == 1 else case.again
+    task = case.first if phase == 1 else case.again  # phases 2 and 3 both replay
     prompt = task.prompt + (case.save if phase == 1 else "")
     r = remote(args.host, FIXTURES + task.setup)
     if r.returncode != 0:
@@ -112,8 +114,14 @@ def ratio(first: dict, again: dict, key: str) -> float | None:
 
 
 def pairs(rows: list[dict]) -> list[tuple[dict, dict | None]]:
-    again = {(r["task"], r["rep"]): r for r in rows if r["phase"] == 2}
+    """Each phase 1 row with its warm replay: phase 3, or phase 2 in results from before phase 3 existed."""
+    again = {(r["task"], r["rep"]): r for r in sorted(rows, key=lambda r: r["phase"]) if r["phase"] >= 2}
     return [(r, again.get((r["task"], r["rep"]))) for r in rows if r["phase"] == 1]
+
+
+def cold(rows: list[dict], first: dict) -> dict:
+    return next((r for r in rows if r["phase"] == 2 and (r["task"], r["rep"]) == (first["task"], first["rep"])),
+                {})
 
 
 def verdict(rows: list[dict], faster: float) -> list[str]:
@@ -125,12 +133,12 @@ def verdict(rows: list[dict], faster: float) -> list[str]:
         if not first["success"]:
             problems.append(f"{who}: phase 1 failed, so there was nothing to replay")
         elif again is None:
-            problems.append(f"{who}: phase 2 didn't run")
+            problems.append(f"{who}: the replay didn't run")
         else:
             if not again["success"]:
                 problems.append(f"{who}: the replay failed the task")
             if not again["run_workflow_calls"]:
-                problems.append(f"{who}: phase 2 never called run_workflow")
+                problems.append(f"{who}: the replay never called run_workflow")
             elif again.get("replay") != "done":
                 problems.append(f"{who}: run_workflow handed the task back to the agent")
             for key in ("wall_s", "cost_usd"):
@@ -143,7 +151,7 @@ def verdict(rows: list[dict], faster: float) -> list[str]:
 
 def print_report(rows: list[dict], faster: float) -> None:
     cols = ["task", "rep", "p1 pass", "p2 pass", "ran run_workflow", "replay", "turns 1>2", "wall_s 1>2",
-            "cost 1>2", "turns x", "wall x", "cost x"]
+            "cost 1>2", "turns x", "wall x", "cost x", "cold cost"]
     print("\n| " + " | ".join(cols) + " |\n|" + "---|" * len(cols))
     for first, again in pairs(rows):
         a = again or {}
@@ -152,6 +160,7 @@ def print_report(rows: list[dict], faster: float) -> None:
                  f"{first.get('turns')}>{a.get('turns')}", f"{first.get('wall_s')}>{a.get('wall_s')}",
                  f"{first.get('cost_usd')}>{a.get('cost_usd')}"]
         cells += [ratio(first, a, k) if again else "-" for k in ("turns", "wall_s", "cost_usd")]
+        cells.append(cold(rows, first).get("cost_usd", "-"))
         print("| " + " | ".join(str(c) for c in cells) + " |")
     problems = verdict(rows, faster)
     print("\nverdict: " + ("every replay passed, ran run_workflow, finished by itself and took at most "
@@ -178,7 +187,7 @@ def run_all(args) -> int:
             print(f"[{case.id} #{rep}] isolated in {root}", flush=True)
             make_root(args.host, root)
             try:
-                for phase in (1, 2):
+                for phase in (1, 2, 3):
                     row = run_phase(args, bins, case, phase, root, raw, rep)
                     rows.append(row)
                     with summary.open("a") as f:
