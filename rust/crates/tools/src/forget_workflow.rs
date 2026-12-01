@@ -55,6 +55,11 @@ impl Tool for ForgetWorkflow {
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
         Box::pin(async move {
+            if let Some(extra) = args.keys().find(|k| *k != "name") {
+                return Err(CallError::InvalidArguments(format!(
+                    "`{extra}` isn't an argument of forget_workflow: it takes only `name`"
+                )));
+            }
             // A name that isn't a string is as bad as "": the text says what a
             // name may hold, and never repeats what was sent.
             let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
