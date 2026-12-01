@@ -60,9 +60,9 @@
 //!    starting [`unreadable`]`(name)`, then why; for a `version` other than 1,
 //!    why is [`other_version`]`(v)`. Nothing has run.
 //! 3. Inputs: a name in `inputs` that the workflow doesn't have:
-//!    [`unknown_inputs`], invalid arguments. Then a secret input not given:
-//!    [`missing_inputs`], invalid arguments. A text or URL input not given
-//!    takes its `default`. Nothing has run.
+//!    [`unknown_inputs`], invalid arguments. Then any input not given (text,
+//!    URL or secret: every input is required, none holds a value):
+//!    [`missing_inputs`], invalid arguments. Nothing has run.
 //! 4. As `batch` does, `screen.end_call()` before the first step: the call
 //!    gives no input itself, so each step takes a turn of its own.
 //! 5. **Replay.** For each step `i` of `N`, in order:
@@ -134,9 +134,9 @@
 //! So a screen that shows `k` different pictures after a step and then
 //! keeps the same one settles after exactly `k + 2` looks (`k` = 0: two
 //! looks, one interval). Tests drive it with a fake `ports::Screen` of their
-//! own (spec195/fake.rs, phase B) whose screenshot changes on each of its
-//! first `k` looks after an action and then repeats, counting its
-//! screenshots, with a fake session whose `settle()` is short (e.g. 10 ms
+//! own (spec195/fake.rs) whose screenshot changes on each of its first `k`
+//! looks after an action and then repeats, counting its screenshots, with a
+//! fake session whose `settle()` is short (e.g. 10 ms
 //! and 300 ms) and a real `adapters::workflows::WorkflowStore` on a
 //! temporary folder, holding workflows the tests write in spec194's format
 //! (or save through `save_workflow`). A screen that never settles shows
@@ -190,11 +190,13 @@
 // Each test file uses a different subset of these helpers.
 #![allow(dead_code)]
 
+pub mod fake;
+
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::spec194::describe_inputs;
+use crate::spec194::{FORMAT_VERSION, WORKFLOW_FILE, describe_inputs};
 
 /// `Settle::REPLAY`.
 pub const SETTLE_INTERVAL: Duration = Duration::from_millis(100);
@@ -229,7 +231,7 @@ pub fn unknown_inputs(name: &str, unknown: &[&str]) -> String {
     format!("workflow \"{name}\" has no input {}", unknown.join(", "))
 }
 
-/// Secret inputs not given (in the workflow's order), after
+/// Inputs not given (in the workflow's order), after
 /// `invalid arguments: `.
 pub fn missing_inputs(name: &str, missing: &[&str]) -> String {
     format!("workflow \"{name}\" needs input {}", missing.join(", "))
@@ -277,8 +279,8 @@ pub fn substitute(
 pub struct Listed<'a> {
     pub name: &'a str,
     pub description: &'a str,
-    /// spec194's `(name, default)`; `None`: a secret, required.
-    pub inputs: Vec<(&'a str, Option<&'a str>)>,
+    /// spec194's `(name, kind)`.
+    pub inputs: Vec<(&'a str, &'a str)>,
 }
 
 /// What follows the description's fixed text: a blank line, then the list.
@@ -303,4 +305,47 @@ pub fn listing(workflows: &[Listed<'_>]) -> String {
         ));
     }
     text
+}
+
+/// A `workflow.json` in format 1: `inputs` as (name, kind), `steps` as
+/// (tool, arguments, reference) where a reference is (left, top) and its
+/// image is `step-<i>.png`.
+pub fn document(
+    name: &str,
+    inputs: &[(&str, &str)],
+    steps: &[(&str, Value, Option<(u32, u32)>)],
+) -> Value {
+    let inputs: Vec<Value> = inputs
+        .iter()
+        .map(|(name, kind)| json!({"name": name, "kind": kind}))
+        .collect();
+    let steps: Vec<Value> = (1..)
+        .zip(steps)
+        .map(|(i, (tool, arguments, reference))| {
+            let mut step = json!({"tool": tool, "arguments": arguments});
+            if let Some((left, top)) = reference {
+                step["reference"] = json!({
+                    "left": left,
+                    "top": top,
+                    "image": crate::spec194::image_file(i),
+                });
+            }
+            step
+        })
+        .collect();
+    json!({
+        "version": FORMAT_VERSION,
+        "name": name,
+        "description": format!("Does {name}."),
+        "inputs": inputs,
+        "steps": steps,
+    })
+}
+
+/// A workflow's files: `workflow.json` holding `document`, then `images`
+/// (file name, PNG bytes).
+pub fn files(document: &Value, images: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    let mut files = vec![(WORKFLOW_FILE.to_owned(), document.to_string().into_bytes())];
+    files.extend(images);
+    files
 }
