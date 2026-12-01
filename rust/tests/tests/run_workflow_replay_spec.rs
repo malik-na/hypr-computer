@@ -18,7 +18,7 @@ use ports::{Action, Button, Point};
 use serde_json::{Map, Value, json};
 use spec194::image_file;
 use spec195::fake::{Did, Event, FAILING_X, Limits, STOPPED, Session, picture_reference};
-use spec195::{document, done, files, stopped_at, substitute};
+use spec195::{Step, document, done, files, stopped_at, substitute};
 use tools::{CallError, Content, Outcome, ToolOutput};
 
 /// The tools that take `screenshot` (#178's `SHOT_TOOLS`).
@@ -82,7 +82,7 @@ fn typed(text: &str) -> Did {
 
 /// The steps of the sign-in example: open a page, click, type the user,
 /// Tab, type the password, Return.
-fn sign_in() -> Vec<(&'static str, Value, Option<(u32, u32)>)> {
+fn sign_in() -> Vec<Step<'static>> {
     vec![
         ("open_url", json!({"url": {"input": "url_1"}}), None),
         ("click", json!({"x": 40, "y": 30}), Some((8, 0))),

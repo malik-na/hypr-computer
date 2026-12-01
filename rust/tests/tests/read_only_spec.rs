@@ -10,7 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use spec31::{BLUE, GREEN, ORANGE, PURPLE, QUIET, World, arguments, assert_refused, input_calls};
+use spec31::{
+    BLUE, GREEN, ORANGE, PURPLE, QUIET, WORKFLOW_TOOLS, World, arguments, assert_refused,
+    input_calls, save_click_workflow,
+};
 
 const NOTES: (spec31::Rgb, spec31::Rgb) = (GREEN, BLUE);
 
@@ -55,7 +58,12 @@ fn the_tools_say_whether_they_only_read() {
 
 /// Read-only set mid-session applies to the next call: every tool that does
 /// more than read is refused, saying read-only and to ask the user, and
-/// nothing reaches the screen. Looking still works.
+/// nothing reaches the screen. Looking still works. The workflow tools are
+/// the exception: read-only lets the call through (saving and forgetting
+/// give no input), but each step a replay runs is refused, so a replay
+/// stops at its first step and nothing reaches the screen.
+/// run_workflow_replay_spec (`read_only_refuses_every_step_but_shows_the_screen`)
+/// checks the replay's refusals step by step.
 #[test]
 fn read_only_lets_agents_only_look() {
     let mut fake = None;
@@ -66,6 +74,7 @@ fn read_only_lets_agents_only_look() {
         path
     });
     let fake = fake.unwrap();
+    save_click_workflow(&world.env, "click-centre");
     let mut agent = world.agent("alpha");
     let notes = agent.launch(&world.env, "notes", NOTES);
     agent.click_reaches(&notes);
@@ -80,6 +89,9 @@ fn read_only_lets_agents_only_look() {
     let mut refused = Vec::new();
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
+        if WORKFLOW_TOOLS.contains(&name) {
+            continue;
+        }
         let args = arguments(&world.env, name, &tool["inputSchema"]);
         let reply = agent.shim.call(name, args.clone());
         if only_reads(tool) {
@@ -100,6 +112,36 @@ fn read_only_lets_agents_only_look() {
     for (tool, _) in input_calls() {
         assert!(refused.iter().any(|t| t == tool), "{tool} wasn't refused");
     }
+    let listed: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    for name in WORKFLOW_TOOLS {
+        assert!(listed.contains(&name), "no tool {name} in {listed:?}");
+    }
+    // Saving and forgetting give no input: read-only lets them through.
+    let save = json!({"name": "saved", "description": "Clicks in notes."});
+    let reply = agent.shim.call("save_workflow", save.clone());
+    assert!(
+        !reply.is_error(),
+        "save_workflow {save} gives no input, so read-only lets it through: {}",
+        reply.raw
+    );
+    let reply = agent.shim.call("forget_workflow", json!({"name": "saved"}));
+    assert!(
+        !reply.is_error(),
+        "forget_workflow gives no input, so read-only lets it through: {}",
+        reply.raw
+    );
+    // A replay's call passes, but its first step, a click, is refused.
+    let reply = agent
+        .shim
+        .call("run_workflow", json!({"name": "click-centre"}));
+    assert_refused(&reply, "read-only", "a replayed click in read-only mode");
+    assert!(
+        reply
+            .text()
+            .contains("workflow \"click-centre\" stopped at step 1 of 1 (click)"),
+        "run_workflow must run and stop at its first step, refused: {}",
+        reply.raw
+    );
     thread::sleep(QUIET);
     assert_eq!(
         notes.log.inputs()[before..].to_vec(),
