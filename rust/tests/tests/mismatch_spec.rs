@@ -107,7 +107,9 @@ fn any_channel_counts_alpha_does_not() {
     // Alpha alone, everywhere: not a difference. The bytes differ, so this
     // is not the fast path.
     let crop: Vec<u8> = reference
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2], 0])
         .collect();
     assert_eq!(differing(&reference, &crop), 0);
