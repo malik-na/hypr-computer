@@ -1,0 +1,11 @@
+[package]
+name = "image-check-analyze"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Throwaway prototype for #196: not part of the rust/ workspace.
+[workspace]
+
+[dependencies]
+png = "0.17.16"

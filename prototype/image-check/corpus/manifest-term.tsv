@@ -1,0 +1,160 @@
+term	same	time	0	same-001	time
+term	same	time	0	same-002	time
+term	same	hover-off	0	same-003	hover-off
+term	same	hover-on	0	same-004	hover-on
+term	same	redraw	0	same-005	redraw
+term	same	time	1	same-006	time
+term	same	time	1	same-007	time
+term	same	hover-off	1	same-008	hover-off
+term	same	hover-on	1	same-009	hover-on
+term	same	redraw	1	same-010	redraw
+term	same	time	2	same-011	time
+term	same	time	2	same-012	time
+term	same	hover-off	2	same-013	hover-off
+term	same	hover-on	2	same-014	hover-on
+term	same	redraw	2	same-015	redraw
+term	same	time	3	same-016	time
+term	same	time	3	same-017	time
+term	same	hover-off	3	same-018	hover-off
+term	same	hover-on	3	same-019	hover-on
+term	same	redraw	3	same-020	redraw
+term	same	time	4	same-021	time
+term	same	time	4	same-022	time
+term	same	hover-off	4	same-023	hover-off
+term	same	hover-on	4	same-024	hover-on
+term	same	redraw	4	same-025	redraw
+term	minor	text	0	minor-001	digits-1
+term	minor	text	1	minor-002	digits-1
+term	minor	text	2	minor-003	digits-1
+term	minor	text	3	minor-004	digits-1
+term	minor	text	4	minor-005	digits-1
+term	minor	text	0	minor-006	digits-2
+term	minor	text	1	minor-007	digits-2
+term	minor	text	2	minor-008	digits-2
+term	minor	text	3	minor-009	digits-2
+term	minor	text	4	minor-010	digits-2
+term	minor	text	0	minor-011	digits-3
+term	minor	text	1	minor-012	digits-3
+term	minor	text	2	minor-013	digits-3
+term	minor	text	3	minor-014	digits-3
+term	minor	text	4	minor-015	digits-3
+term	minor	text	0	minor-016	digits-4
+term	minor	text	1	minor-017	digits-4
+term	minor	text	2	minor-018	digits-4
+term	minor	text	3	minor-019	digits-4
+term	minor	text	4	minor-020	digits-4
+term	minor	shift	0	minor-021	offset-+1,0
+term	minor	shift	1	minor-022	offset-+1,0
+term	minor	shift	2	minor-023	offset-+1,0
+term	minor	shift	3	minor-024	offset-+1,0
+term	minor	shift	4	minor-025	offset-+1,0
+term	minor	shift	0	minor-026	offset--1,0
+term	minor	shift	1	minor-027	offset--1,0
+term	minor	shift	2	minor-028	offset--1,0
+term	minor	shift	3	minor-029	offset--1,0
+term	minor	shift	4	minor-030	offset--1,0
+term	minor	shift	0	minor-031	offset-0,+1
+term	minor	shift	1	minor-032	offset-0,+1
+term	minor	shift	2	minor-033	offset-0,+1
+term	minor	shift	3	minor-034	offset-0,+1
+term	minor	shift	4	minor-035	offset-0,+1
+term	minor	shift	0	minor-036	offset-0,-1
+term	minor	shift	1	minor-037	offset-0,-1
+term	minor	shift	2	minor-038	offset-0,-1
+term	minor	shift	3	minor-039	offset-0,-1
+term	minor	shift	4	minor-040	offset-0,-1
+term	different	moved	0	different-001	moved-+5col
+term	different	moved	1	different-002	moved-+5col
+term	different	moved	2	different-003	moved-+5col
+term	different	moved	3	different-004	moved-+5col
+term	different	moved	4	different-005	moved-+5col
+term	different	moved	0	different-006	moved-+1col
+term	different	moved	1	different-007	moved-+1col
+term	different	moved	2	different-008	moved-+1col
+term	different	moved	3	different-009	moved-+1col
+term	different	moved	4	different-010	moved-+1col
+term	different	moved	0	different-011	moved-+1row
+term	different	moved	1	different-012	moved-+1row
+term	different	moved	2	different-013	moved-+1row
+term	different	moved	3	different-014	moved-+1row
+term	different	moved	4	different-015	moved-+1row
+term	different	moved	0	different-016	moved-+2row
+term	different	moved	1	different-017	moved-+2row
+term	different	moved	2	different-018	moved-+2row
+term	different	moved	3	different-019	moved-+2row
+term	different	moved	4	different-020	moved-+2row
+term	different	moved	0	different-021	moved-+9col
+term	different	moved	1	different-022	moved-+9col
+term	different	moved	2	different-023	moved-+9col
+term	different	moved	3	different-024	moved-+9col
+term	different	moved	4	different-025	moved-+9col
+term	different	label	0	different-026	label-changed
+term	different	label	1	different-027	label-changed
+term	different	label	2	different-028	label-changed
+term	different	label	3	different-029	label-changed
+term	different	label	4	different-030	label-changed
+term	different	page	0	different-031	page-dense-text
+term	different	page	1	different-032	page-dense-text
+term	different	page	2	different-033	page-dense-text
+term	different	page	3	different-034	page-dense-text
+term	different	page	4	different-035	page-dense-text
+term	different	page	0	different-036	page-dense-blue
+term	different	page	1	different-037	page-dense-blue
+term	different	page	2	different-038	page-dense-blue
+term	different	page	3	different-039	page-dense-blue
+term	different	page	4	different-040	page-dense-blue
+term	different	page	0	different-041	page-other-strings
+term	different	page	1	different-042	page-other-strings
+term	different	page	2	different-043	page-other-strings
+term	different	page	3	different-044	page-other-strings
+term	different	page	4	different-045	page-other-strings
+term	loading	partial	0	loading-001	load=0 spin=0
+term	loading	partial	1	loading-002	load=0 spin=0
+term	loading	partial	2	loading-003	load=0 spin=0
+term	loading	partial	3	loading-004	load=0 spin=0
+term	loading	partial	4	loading-005	load=0 spin=0
+term	loading	partial	0	loading-006	load=0 spin=2
+term	loading	partial	1	loading-007	load=0 spin=2
+term	loading	partial	2	loading-008	load=0 spin=2
+term	loading	partial	3	loading-009	load=0 spin=2
+term	loading	partial	4	loading-010	load=0 spin=2
+term	loading	partial	1	loading-011	load=1 spin=1
+term	loading	partial	2	loading-012	load=1 spin=1
+term	loading	partial	3	loading-013	load=1 spin=1
+term	loading	partial	4	loading-014	load=1 spin=1
+term	loading	partial	1	loading-015	load=1 spin=3
+term	loading	partial	2	loading-016	load=1 spin=3
+term	loading	partial	3	loading-017	load=1 spin=3
+term	loading	partial	4	loading-018	load=1 spin=3
+term	loading	partial	2	loading-019	load=2 spin=0
+term	loading	partial	3	loading-020	load=2 spin=0
+term	loading	partial	4	loading-021	load=2 spin=0
+term	loading	partial	2	loading-022	load=2 spin=2
+term	loading	partial	3	loading-023	load=2 spin=2
+term	loading	partial	4	loading-024	load=2 spin=2
+term	loading	partial	3	loading-025	load=3 spin=1
+term	loading	partial	4	loading-026	load=3 spin=1
+term	loading	partial	3	loading-027	load=3 spin=3
+term	loading	partial	4	loading-028	load=3 spin=3
+term	loading	partial	4	loading-029	load=4 spin=0
+term	loading	partial	4	loading-030	load=4 spin=2
+term	loading	spinner	0	loading-031	spinner phase 0
+term	loading	spinner	1	loading-032	spinner phase 0
+term	loading	spinner	2	loading-033	spinner phase 0
+term	loading	spinner	3	loading-034	spinner phase 0
+term	loading	spinner	4	loading-035	spinner phase 0
+term	loading	spinner	0	loading-036	spinner phase 1
+term	loading	spinner	1	loading-037	spinner phase 1
+term	loading	spinner	2	loading-038	spinner phase 1
+term	loading	spinner	3	loading-039	spinner phase 1
+term	loading	spinner	4	loading-040	spinner phase 1
+term	loading	spinner	0	loading-041	spinner phase 2
+term	loading	spinner	1	loading-042	spinner phase 2
+term	loading	spinner	2	loading-043	spinner phase 2
+term	loading	spinner	3	loading-044	spinner phase 2
+term	loading	spinner	4	loading-045	spinner phase 2
+term	loading	spinner	0	loading-046	spinner phase 3
+term	loading	spinner	1	loading-047	spinner phase 3
+term	loading	spinner	2	loading-048	spinner phase 3
+term	loading	spinner	3	loading-049	spinner phase 3
+term	loading	spinner	4	loading-050	spinner phase 3

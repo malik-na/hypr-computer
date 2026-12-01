@@ -1,0 +1,198 @@
+web	same	time	0	same-001	time
+web	same	hover-off	0	same-002	hover-off
+web	same	hover-on	0	same-003	hover-on
+web	same	reload	0	same-004	reload
+web	same	time	1	same-005	time
+web	same	hover-off	1	same-006	hover-off
+web	same	hover-on	1	same-007	hover-on
+web	same	reload	1	same-008	reload
+web	same	time	2	same-009	time
+web	same	hover-off	2	same-010	hover-off
+web	same	hover-on	2	same-011	hover-on
+web	same	reload	2	same-012	reload
+web	same	time	3	same-013	time
+web	same	hover-off	3	same-014	hover-off
+web	same	hover-on	3	same-015	hover-on
+web	same	reload	3	same-016	reload
+web	same	time	4	same-017	time
+web	same	hover-off	4	same-018	hover-off
+web	same	hover-on	4	same-019	hover-on
+web	same	reload	4	same-020	reload
+web	same	time	5	same-021	time
+web	same	hover-off	5	same-022	hover-off
+web	same	hover-on	5	same-023	hover-on
+web	same	reload	5	same-024	reload
+web	minor	text	0	minor-001	badge-1glyph
+web	minor	text	1	minor-002	badge-1glyph
+web	minor	text	2	minor-003	badge-1glyph
+web	minor	text	3	minor-004	badge-1glyph
+web	minor	text	4	minor-005	badge-1glyph
+web	minor	text	5	minor-006	badge-1glyph
+web	minor	text	0	minor-007	badge-2glyph
+web	minor	text	1	minor-008	badge-2glyph
+web	minor	text	2	minor-009	badge-2glyph
+web	minor	text	3	minor-010	badge-2glyph
+web	minor	text	4	minor-011	badge-2glyph
+web	minor	text	5	minor-012	badge-2glyph
+web	minor	text	0	minor-013	badge-3glyph
+web	minor	text	1	minor-014	badge-3glyph
+web	minor	text	2	minor-015	badge-3glyph
+web	minor	text	3	minor-016	badge-3glyph
+web	minor	text	4	minor-017	badge-3glyph
+web	minor	text	5	minor-018	badge-3glyph
+web	minor	text	0	minor-019	badge-4glyph
+web	minor	text	1	minor-020	badge-4glyph
+web	minor	text	2	minor-021	badge-4glyph
+web	minor	text	3	minor-022	badge-4glyph
+web	minor	text	4	minor-023	badge-4glyph
+web	minor	text	5	minor-024	badge-4glyph
+web	minor	shift	0	minor-025	shift-0,+1
+web	minor	shift	1	minor-026	shift-0,+1
+web	minor	shift	2	minor-027	shift-0,+1
+web	minor	shift	3	minor-028	shift-0,+1
+web	minor	shift	4	minor-029	shift-0,+1
+web	minor	shift	5	minor-030	shift-0,+1
+web	minor	shift	0	minor-031	shift-0,-1
+web	minor	shift	1	minor-032	shift-0,-1
+web	minor	shift	2	minor-033	shift-0,-1
+web	minor	shift	3	minor-034	shift-0,-1
+web	minor	shift	4	minor-035	shift-0,-1
+web	minor	shift	5	minor-036	shift-0,-1
+web	minor	shift	0	minor-037	shift-+1,0
+web	minor	shift	1	minor-038	shift-+1,0
+web	minor	shift	2	minor-039	shift-+1,0
+web	minor	shift	3	minor-040	shift-+1,0
+web	minor	shift	4	minor-041	shift-+1,0
+web	minor	shift	5	minor-042	shift-+1,0
+web	minor	shift	0	minor-043	shift--1,0
+web	minor	shift	1	minor-044	shift--1,0
+web	minor	shift	2	minor-045	shift--1,0
+web	minor	shift	3	minor-046	shift--1,0
+web	minor	shift	4	minor-047	shift--1,0
+web	minor	shift	5	minor-048	shift--1,0
+web	minor	shift	0	minor-049	shift-+1,+1
+web	minor	shift	1	minor-050	shift-+1,+1
+web	minor	shift	2	minor-051	shift-+1,+1
+web	minor	shift	3	minor-052	shift-+1,+1
+web	minor	shift	4	minor-053	shift-+1,+1
+web	minor	shift	5	minor-054	shift-+1,+1
+web	different	moved	0	different-001	moved-+40,0
+web	different	moved	1	different-002	moved-+40,0
+web	different	moved	2	different-003	moved-+40,0
+web	different	moved	3	different-004	moved-+40,0
+web	different	moved	4	different-005	moved-+40,0
+web	different	moved	5	different-006	moved-+40,0
+web	different	moved	0	different-007	moved-0,+40
+web	different	moved	1	different-008	moved-0,+40
+web	different	moved	2	different-009	moved-0,+40
+web	different	moved	3	different-010	moved-0,+40
+web	different	moved	4	different-011	moved-0,+40
+web	different	moved	5	different-012	moved-0,+40
+web	different	moved	0	different-013	moved--30,+30
+web	different	moved	1	different-014	moved--30,+30
+web	different	moved	2	different-015	moved--30,+30
+web	different	moved	3	different-016	moved--30,+30
+web	different	moved	4	different-017	moved--30,+30
+web	different	moved	5	different-018	moved--30,+30
+web	different	moved	0	different-019	moved-+100,0
+web	different	moved	1	different-020	moved-+100,0
+web	different	moved	2	different-021	moved-+100,0
+web	different	moved	3	different-022	moved-+100,0
+web	different	moved	4	different-023	moved-+100,0
+web	different	moved	5	different-024	moved-+100,0
+web	different	moved	0	different-025	moved-0,+24
+web	different	moved	1	different-026	moved-0,+24
+web	different	moved	2	different-027	moved-0,+24
+web	different	moved	3	different-028	moved-0,+24
+web	different	moved	4	different-029	moved-0,+24
+web	different	moved	5	different-030	moved-0,+24
+web	different	label	0	different-031	label-changed
+web	different	label	1	different-032	label-changed
+web	different	label	2	different-033	label-changed
+web	different	label	3	different-034	label-changed
+web	different	label	4	different-035	label-changed
+web	different	label	5	different-036	label-changed
+web	different	page	0	different-037	page-other-strings
+web	different	page	1	different-038	page-other-strings
+web	different	page	2	different-039	page-other-strings
+web	different	page	3	different-040	page-other-strings
+web	different	page	4	different-041	page-other-strings
+web	different	page	5	different-042	page-other-strings
+web	different	page	0	different-043	page-dark
+web	different	page	1	different-044	page-dark
+web	different	page	2	different-045	page-dark
+web	different	page	3	different-046	page-dark
+web	different	page	4	different-047	page-dark
+web	different	page	5	different-048	page-dark
+web	different	page	0	different-049	page-other-layout
+web	different	page	1	different-050	page-other-layout
+web	different	page	2	different-051	page-other-layout
+web	different	page	3	different-052	page-other-layout
+web	different	page	4	different-053	page-other-layout
+web	different	page	5	different-054	page-other-layout
+web	loading	partial	0	loading-001	slow script before group 0, 500ms
+web	loading	partial	1	loading-002	slow script before group 0, 500ms
+web	loading	partial	2	loading-003	slow script before group 0, 500ms
+web	loading	partial	3	loading-004	slow script before group 0, 500ms
+web	loading	partial	4	loading-005	slow script before group 0, 500ms
+web	loading	partial	5	loading-006	slow script before group 0, 500ms
+web	loading	partial	0	loading-007	slow script before group 0, 1100ms
+web	loading	partial	1	loading-008	slow script before group 0, 1100ms
+web	loading	partial	2	loading-009	slow script before group 0, 1100ms
+web	loading	partial	3	loading-010	slow script before group 0, 1100ms
+web	loading	partial	4	loading-011	slow script before group 0, 1100ms
+web	loading	partial	5	loading-012	slow script before group 0, 1100ms
+web	loading	partial	0	loading-013	slow script before group 1, 500ms
+web	loading	partial	1	loading-014	slow script before group 1, 500ms
+web	loading	partial	2	loading-015	slow script before group 1, 500ms
+web	loading	partial	5	loading-016	slow script before group 1, 500ms
+web	loading	partial	0	loading-017	slow script before group 1, 1100ms
+web	loading	partial	1	loading-018	slow script before group 1, 1100ms
+web	loading	partial	2	loading-019	slow script before group 1, 1100ms
+web	loading	partial	5	loading-020	slow script before group 1, 1100ms
+web	loading	partial	1	loading-021	slow script before group 2, 500ms
+web	loading	partial	2	loading-022	slow script before group 2, 500ms
+web	loading	partial	5	loading-023	slow script before group 2, 500ms
+web	loading	partial	1	loading-024	slow script before group 2, 1100ms
+web	loading	partial	2	loading-025	slow script before group 2, 1100ms
+web	loading	partial	5	loading-026	slow script before group 2, 1100ms
+web	loading	partial	2	loading-027	slow script before group 3, 500ms
+web	loading	partial	5	loading-028	slow script before group 3, 500ms
+web	loading	partial	2	loading-029	slow script before group 3, 1100ms
+web	loading	partial	5	loading-030	slow script before group 3, 1100ms
+web	loading	skeleton	0	loading-031	skeleton 1 #0
+web	loading	skeleton	1	loading-032	skeleton 1 #0
+web	loading	skeleton	2	loading-033	skeleton 1 #0
+web	loading	skeleton	3	loading-034	skeleton 1 #0
+web	loading	skeleton	4	loading-035	skeleton 1 #0
+web	loading	skeleton	5	loading-036	skeleton 1 #0
+web	loading	skeleton	0	loading-037	skeleton 1 #1
+web	loading	skeleton	1	loading-038	skeleton 1 #1
+web	loading	skeleton	2	loading-039	skeleton 1 #1
+web	loading	skeleton	3	loading-040	skeleton 1 #1
+web	loading	skeleton	4	loading-041	skeleton 1 #1
+web	loading	skeleton	5	loading-042	skeleton 1 #1
+web	loading	skeleton	0	loading-043	skeleton 2 #0
+web	loading	skeleton	1	loading-044	skeleton 2 #0
+web	loading	skeleton	2	loading-045	skeleton 2 #0
+web	loading	skeleton	3	loading-046	skeleton 2 #0
+web	loading	skeleton	4	loading-047	skeleton 2 #0
+web	loading	skeleton	5	loading-048	skeleton 2 #0
+web	loading	skeleton	0	loading-049	skeleton 2 #1
+web	loading	skeleton	1	loading-050	skeleton 2 #1
+web	loading	skeleton	2	loading-051	skeleton 2 #1
+web	loading	skeleton	3	loading-052	skeleton 2 #1
+web	loading	skeleton	4	loading-053	skeleton 2 #1
+web	loading	skeleton	5	loading-054	skeleton 2 #1
+web	loading	skeleton	0	loading-055	skeleton 3 #0
+web	loading	skeleton	1	loading-056	skeleton 3 #0
+web	loading	skeleton	2	loading-057	skeleton 3 #0
+web	loading	skeleton	3	loading-058	skeleton 3 #0
+web	loading	skeleton	4	loading-059	skeleton 3 #0
+web	loading	skeleton	5	loading-060	skeleton 3 #0
+web	loading	skeleton	0	loading-061	skeleton 3 #1
+web	loading	skeleton	1	loading-062	skeleton 3 #1
+web	loading	skeleton	2	loading-063	skeleton 3 #1
+web	loading	skeleton	3	loading-064	skeleton 3 #1
+web	loading	skeleton	4	loading-065	skeleton 3 #1
+web	loading	skeleton	5	loading-066	skeleton 3 #1
