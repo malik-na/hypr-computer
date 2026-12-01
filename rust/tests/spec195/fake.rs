@@ -42,10 +42,15 @@ pub const SHORT: Settle = Settle {
 /// What the user stops the agent with, as the fake's refusal says it.
 pub const STOPPED: &str = "The user stopped you.";
 
-/// Picture `n` as 8-bit RGB pixels: every pixel the same colour.
-pub fn picture_rgb(n: u32) -> Vec<u8> {
+/// Picture `n`'s one colour.
+pub fn picture_colour(n: u32) -> [u8; 3] {
     let [a, b, c, _] = n.to_le_bytes();
     [a, b, c ^ 0x5a]
+}
+
+/// Picture `n` as 8-bit RGB pixels: every pixel the same colour.
+pub fn picture_rgb(n: u32) -> Vec<u8> {
+    picture_colour(n)
         .into_iter()
         .cycle()
         .take((WIDTH * HEIGHT * 3) as usize)
@@ -80,6 +85,21 @@ pub fn reference_png(side: u32) -> Vec<u8> {
         .collect();
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, side, side);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&rgba).unwrap();
+    writer.finish().unwrap();
+    png
+}
+
+/// A 64×64 8-bit RGBA PNG of picture `n`'s colour: the reference image of
+/// a step whose area matches the screen (#196) while it shows picture `n`.
+pub fn picture_reference(n: u32) -> Vec<u8> {
+    let [r, g, b] = picture_colour(n);
+    let rgba = [r, g, b, 255].repeat(64 * 64);
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 64, 64);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().unwrap();
@@ -131,6 +151,8 @@ struct State {
     reencode: bool,
     /// Looks taken in all, for `reencode`.
     looks: u32,
+    /// After look `.0` (1 is the first in all), show picture `.1`.
+    jump: Option<(u32, u32)>,
     /// How long each screenshot takes to come back.
     look_takes: Duration,
     events: Vec<(Event, Instant)>,
@@ -155,6 +177,7 @@ impl FakeScreen {
                 after: After::Changes(0),
                 reencode: false,
                 looks: 0,
+                jump: None,
                 look_takes: Duration::ZERO,
                 events: Vec::new(),
             }),
@@ -240,6 +263,11 @@ impl Screen for FakeScreen {
             if s.pending > 0 {
                 s.picture += 1;
                 s.pending -= 1;
+            }
+            if let Some((look, picture)) = s.jump
+                && look == s.looks
+            {
+                s.picture = picture;
             }
             (shot, s.look_takes)
         };
@@ -386,6 +414,12 @@ impl Session {
 
     pub fn set_after(&self, after: After) {
         self.screen.state.lock().unwrap().after = after;
+    }
+
+    /// Once look `look` (1 is the first the screen gives) is taken, the
+    /// screen shows picture `picture`, with no action.
+    pub fn set_picture_after_look(&self, look: u32, picture: u32) {
+        self.screen.state.lock().unwrap().jump = Some((look, picture));
     }
 
     /// Each screenshot comes back `takes` after it is asked for (its look

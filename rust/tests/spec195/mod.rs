@@ -158,7 +158,8 @@
 //!     Differs(String),
 //! }
 //! /// Whether the screen around a step's target still looks as it did when
-//! /// the step was recorded. #195: always `Matches`, taking no screenshot.
+//! /// the step was recorded. #195: always `Matches`, taking no screenshot;
+//! /// #196 (spec196) fills it in.
 //! pub(crate) fn check<'a>(
 //!     screen: &'a dyn Screen,
 //!     reference: &'a Reference, // tools::Reference, from the step's image
