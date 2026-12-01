@@ -61,10 +61,11 @@ python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
   a run is going.
 - With `--target rust`, the agent connects through `hypr-computer-shim` and works
   on a screen of its own; nothing on your desktop is touched, and teardown only
-  stops the bench's server. The runner starts `hypr-computer-daemon` if nothing
-  answers on `$XDG_RUNTIME_DIR/hypr-computer/daemon.sock`, and stops it at the
-  end. If a daemon, or its systemd socket, is already there, that one is used,
-  and the runner says so. The daemon it starts is headless: no live view or
+  stops the bench's server. The runner starts `hypr-computer-daemon` and stops it
+  at the end. If a daemon, or its systemd socket, is already installed at
+  `$XDG_RUNTIME_DIR/hypr-computer/daemon.sock`, the runner refuses to run, so a
+  bench never uses your own daemon; stop it and remove the socket first. The
+  daemon it starts is headless: no live view or
   notice on your desktop. Its system prompt names no desktop or tool; give v0.8
   the same one with `--prompt neutral` to compare the two.
   `server_ms` there is each call's time from reaching the daemon (the action
@@ -81,3 +82,38 @@ python3 bench/compare.py bench/results/A.jsonl bench/results/B.jsonl
   screenshots of your screen.
 - Use `--reps 3` or more when comparing versions. In single runs, the model's
   choices vary enough to swing the turn count by 30% on one task.
+
+## Saved workflows: a normal run against its replay
+
+`bench/replay.py` runs four tasks twice (#199, part of #192). The tasks are `form`
+(a form fill), `search` (a web search, then the first result), `terminal` (a file
+written in a terminal) and `signin` (a sign-in with a password the agent must mark
+secret). Both runs use the Rust daemon.
+
+1. **Phase 1** runs the task as `run.py` would, and its prompt adds a request to
+   save it with `save_workflow`. It passes if the task's check passes and a
+   workflow file exists. For `signin` it also fails if the password is in any
+   saved file.
+2. **Phase 2** is a fresh daemon and a fresh agent on the same workflows, with the
+   plain task again and **different** values (the name, the query, the word). Its
+   prompt never mentions workflows: the agent has to find `run_workflow` from the
+   tool's description. The page checks fail if the first run's values are replayed.
+
+Each pair gets its own `HOME` and `XDG_*` dirs under `/tmp/hcb/wf-<id>`, including
+its own runtime dir, so the workflows (`$XDG_DATA_HOME/hypr-computer/workflows`),
+the daemon's socket and its log are the pair's alone. They are removed when the
+pair ends, even on failure. The agent is not given the user's Wayland display.
+
+```bash
+python3 bench/replay.py --host <ssh-host> --dry-run                    # tasks, isolation, checks; no agent, no daemon
+python3 bench/replay.py --host <ssh-host> --dry-run --rust-bin DIR     # also starts and stops an isolated daemon
+python3 bench/replay.py --host <ssh-host> --sync . --label replay --reps 3
+python3 bench/replay.py --report bench/results/<file>.jsonl            # print the table again
+```
+
+The table shows, per task, phase 1 against phase 2 for turns, wall time and cost,
+the ratio of the two, and whether phase 2 called `run_workflow` and how it ended
+(`done`, or `handed-back` when the replay stopped and the agent finished the task).
+The workflow ships only if every replay passed, called `run_workflow` and ended
+`done`, and used at most `--clearly-faster` (default 0.5) of phase 1's wall time and
+cost; the last line says whether it did.

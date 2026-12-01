@@ -74,10 +74,11 @@ SESSION_ENV = ("export XDG_RUNTIME_DIR=/run/user/$(id -u); "
                "export HYPRLAND_INSTANCE_SIGNATURE=$(ls -t $XDG_RUNTIME_DIR/hypr | head -1); ")
 
 
-def mcp_config(host: str, server: str, name: str, command: str | None, record_dir: str | None) -> str:
+def mcp_config(host: str, server: str, name: str, command: str | None, record_dir: str | None,
+               env: str = "") -> str:
     browser = f"chromium --user-data-dir={BENCH}/chrome --no-first-run --no-default-browser-check"
     record = f" HYPR_COMPUTER_RECORD_DIR={shlex.quote(record_dir)}" if record_dir else ""
-    run = (SESSION_ENV + f"export HYPR_COMPUTER_WORKSPACE=user HYPR_COMPUTER_BROWSER={shlex.quote(browser)}"
+    run = (SESSION_ENV + env + f"export HYPR_COMPUTER_WORKSPACE=user HYPR_COMPUTER_BROWSER={shlex.quote(browser)}"
            f"{record}; exec " + (command or f"uv run --quiet --script {server}"))
     if host == "local":
         entry = {"command": "bash", "args": ["-lc", run]}
@@ -114,23 +115,36 @@ def build_rust(host: str, src: Path) -> str:
     return f"{dest}/target/release"
 
 
-def start_daemon(host: str, bins: str) -> bool:
-    """Starts the daemon from `bins` unless one already answers on its socket. True if this started it."""
+# Fails unless nothing is at the default socket: an installed daemon, or the socket systemd holds for one.
+# It looks at the file and never connects, since a connection would start a daemon that is only socket-activated.
+REFUSE_INSTALLED = f"""
+if [ -S {DAEMON_SOCKET} ]; then
+  echo "a daemon (or systemd's socket for one) is installed at {DAEMON_SOCKET}" >&2; exit 3
+fi
+"""
+
+
+def start_daemon(host: str, bins: str, root: str = "$B", env: str = "") -> bool:
+    """Starts the daemon from `bins`, with its log and pid in `root` and `env` (shell, e.g. exports) applied.
+    Refuses to run when a daemon is installed at the default socket, so a bench never uses the user's own.
+    True if this started it."""
     q = shlex.quote(bins)
     r = remote(host, f"""
 for b in {" ".join(RUST_BINS)}; do [ -x {q}/$b ] || {{ echo "no $b in {bins}" >&2; exit 1; }}; done
-if {ANSWERS}; then echo running; exit 0; fi
+{REFUSE_INSTALLED}
+{env}
 # Headless: no live view or notice on the user's desktop, which the bench never touches.
 env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS=unix:path=$B/no-bus \
-  nohup {q}/hypr-computer-daemon </dev/null >$B/daemon.log 2>&1 & echo $! > $B/daemon.pid
+  nohup {q}/hypr-computer-daemon </dev/null >{root}/daemon.log 2>&1 & echo $! > {root}/daemon.pid
 for i in $(seq 1 100); do {ANSWERS} && {{ echo started; exit 0; }}; sleep 0.1; done
-cat $B/daemon.log >&2; exit 1
+cat {root}/daemon.log >&2; exit 1
 """)
+    if r.returncode == 3:
+        raise SystemExit(f"refusing to run: {r.stderr.strip()}. The bench would use that daemon, not {bins}'s. "
+                         "Stop it and remove the socket (systemctl --user stop hypr-computer.socket hypr-computer), "
+                         "or run on a machine without one.")
     if r.returncode != 0:
         raise SystemExit(f"the Rust daemon didn't start:\n{r.stderr}")
-    if "running" in r.stdout:
-        print(f"WARNING: a daemon (or systemd's socket for one) already answers at {DAEMON_SOCKET}, so the run "
-              f"uses that one, not {bins}'s. Stop it first to benchmark these binaries.", flush=True)
     return "started" in r.stdout
 
 
