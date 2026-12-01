@@ -85,10 +85,11 @@ impl Tool for SaveWorkflow {
                         "required": ["text", "name"],
                         "additionalProperties": false,
                     },
-                    "description": "Names for the inputs: each item gives a typed text or URL \
-                                    of the steps saved, the name of the input made from it and \
-                                    maybe what that input holds. Inputs not named here are \
-                                    called text_1, url_1, secret_1, ...",
+                    "description": "Names for the inputs: each item gives `text`, a typed text \
+                                    or URL of the steps saved; `name`, the name of the input \
+                                    made from it; and maybe `description`, what that input \
+                                    holds. Inputs not named here are called text_1, url_1, \
+                                    secret_1, ...",
                 },
             },
             "required": ["name", "description"],
