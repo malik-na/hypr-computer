@@ -136,6 +136,8 @@
 // Each test file uses a different subset of these helpers.
 #![allow(dead_code)]
 
+pub mod fake;
+
 /// The width and height of a reference image, in pixels.
 pub const SIDE: u32 = 64;
 
