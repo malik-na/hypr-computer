@@ -125,7 +125,11 @@
 //!   before it (decoded pixels compared, not PNG bytes). The next step
 //!   starts at once.
 //! - If `limit` has passed since the step returned and it hasn't settled,
-//!   the next step starts anyway (no error); no wait goes past the limit.
+//!   the next step starts anyway (no error). The limit is wall-clock time
+//!   since the step returned, read from the clock, not counted in
+//!   intervals: looks that take longer than `interval` (a slow screenshot)
+//!   don't stretch it. No wait goes past the limit but by the one look
+//!   under way when it passes: at most `limit` plus one screenshot's time.
 //! - A look that fails (no screenshot, or one that won't decode) ends the
 //!   wait at once; the next step starts.
 //! - The looks are the replay's own: not calls, not in the action log (no
@@ -140,7 +144,9 @@
 //! and 300 ms) and a real `adapters::workflows::WorkflowStore` on a
 //! temporary folder, holding workflows the tests write in spec194's format
 //! (or save through `save_workflow`). A screen that never settles shows
-//! each step's wait ends at the limit.
+//! each step's wait ends at the limit, and one whose screenshots each take
+//! longer than `interval` (e.g. 300 ms against 100 ms) that it ends within
+//! the limit plus one screenshot.
 //!
 //! # The mismatch hook (#196 fills it in)
 //!
