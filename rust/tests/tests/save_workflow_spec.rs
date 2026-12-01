@@ -448,9 +448,82 @@ async fn secrets_are_written_nowhere_and_logged_by_their_length() {
         json!([{"characters": secret.chars().count()}]),
         "the log keeps only each secret's length"
     );
-    assert_eq!(arguments["fixed"], json!(["ada"]));
+    assert_eq!(
+        arguments["fixed"],
+        json!([{"characters": 3}]),
+        "the log keeps only each fixed text's length too"
+    );
     assert_eq!(arguments["name"], json!("w"));
     assert!(!arguments.to_string().contains(secret));
+}
+
+/// The action log holds no typed text or URL in plain text, fixed ones
+/// included: like `type`, only their lengths, whether the save succeeds or
+/// is refused.
+#[tokio::test]
+async fn fixed_texts_and_urls_are_logged_by_their_length_only() {
+    let s = Session::new();
+    let url = "https://example.com/hcFixedUrlQ7";
+    let typed = "hcFixedTextW3";
+    let secret = "hcSecretK9v";
+    s.ok("open_url", json!({ "url": url })).await;
+    s.ok("type", json!({ "text": typed })).await;
+    s.ok("type", json!({ "text": secret })).await;
+    let in_plain = |arguments: &Value| {
+        let flat = arguments.to_string();
+        [url, typed, secret, "hcUnmatchedR4"]
+            .into_iter()
+            .filter(|t| flat.contains(t))
+            .collect::<Vec<_>>()
+    };
+
+    s.save(json!({
+        "name": "w",
+        "description": "Fixed.",
+        "fixed": [url, typed],
+        "secret": [secret],
+    }))
+    .await;
+    let logged = s.last_logged("save_workflow");
+    assert_eq!(logged.result, Outcome::Ok);
+    let arguments = Value::Object(logged.arguments.expect("its arguments"));
+    assert_eq!(
+        arguments["fixed"],
+        json!([
+            {"characters": url.chars().count()},
+            {"characters": typed.chars().count()},
+        ]),
+        "{arguments}"
+    );
+    assert_eq!(
+        arguments["secret"],
+        json!([{"characters": secret.chars().count()}])
+    );
+    assert_eq!(arguments["name"], json!("w"));
+    assert_eq!(arguments["description"], json!("Fixed."));
+    assert_eq!(in_plain(&arguments), Vec::<&str>::new(), "{arguments}");
+
+    // As `type` logs its text: the same shape for the same string.
+    let typed_log = s
+        .logged()
+        .into_iter()
+        .find(|l| l.tool == "type")
+        .expect("type is logged");
+    let typed_arguments = Value::Object(typed_log.arguments.expect("its arguments"));
+    assert_eq!(arguments["fixed"][1], typed_arguments["text"]);
+
+    // A refused save keeps them out of the log too.
+    for refused in [
+        json!({"name": "w", "description": "d", "fixed": [url, "hcUnmatchedR4"]}),
+        json!({"name": "w", "description": "d", "fixed": [typed], "secret": [typed]}),
+        json!({"name": "w", "description": "d", "fixed": "hcUnmatchedR4"}),
+    ] {
+        s.invalid(refused).await;
+        let logged = s.last_logged("save_workflow");
+        assert_eq!(logged.result, Outcome::Invalid);
+        let arguments = Value::Object(logged.arguments.expect("its arguments"));
+        assert_eq!(in_plain(&arguments), Vec::<&str>::new(), "{arguments}");
+    }
 }
 
 #[tokio::test]

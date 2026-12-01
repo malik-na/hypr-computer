@@ -195,7 +195,9 @@
 //!     in any file, not in the action log (only their lengths), not in the
 //!     answer.
 //!   - *fixed*, if it equals an item of `fixed`: kept as it is, a plain
-//!     string in `arguments`, the only way a slot's string is written.
+//!     string in `arguments`, the only way a slot's string is written. It
+//!     is still kept out of the action log (only its length), as `type`
+//!     logs its text.
 //!   - otherwise an input of kind `"text"` (a `type`) or `"url"` (an
 //!     `open_url`).
 //!
@@ -221,8 +223,11 @@
 //!
 //! It saves the session's recorded steps whose `number` ≥ `from_step`, all
 //! of them, in order, replacing any workflow of that name. Its effect is
-//! `Unchecked`. Its call is logged with each item of `secret` as its length
-//! (`args::characters`), every other argument as given; it is never a
+//! `Unchecked`. Its call is logged with each item of `fixed` and of `secret`
+//! as its length (`args::characters`, as `type` logs its text; a `fixed` or
+//! `secret` that isn't an array, as its own length), every other argument as
+//! given, whether the call succeeds or is refused: the log never holds a
+//! typed text or URL in plain text. It is never a
 //! recorded step. The result (not an error) is [`saved_text`]: e.g.
 //!
 //! ```text
