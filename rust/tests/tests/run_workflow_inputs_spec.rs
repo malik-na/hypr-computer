@@ -16,7 +16,9 @@ mod spec206;
 use ports::Action;
 use serde_json::{Value, json};
 use spec195::fake::{Did, Event, Session};
-use spec195::{LISTING_HEADER, document, done, files, listing, missing_inputs, unknown_inputs, unreadable};
+use spec195::{
+    LISTING_HEADER, document, done, files, listing, missing_inputs, unknown_inputs, unreadable,
+};
 use spec206::{Shown, bad_stored_description, describe_inputs};
 use tools::{CallError, Content, Outcome, Registry, ToolOutput};
 

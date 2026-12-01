@@ -169,7 +169,10 @@ async fn a_201_character_description_is_left_out_and_refused() {
 async fn a_200_character_description_is_listed() {
     let s = Session::new();
     planted(&s, |doc| doc["description"] = json!("d".repeat(200)));
-    assert!(s.description().contains(&format!("- w: \"{}\"", "d".repeat(200))));
+    assert!(
+        s.description()
+            .contains(&format!("- w: \"{}\"", "d".repeat(200)))
+    );
 }
 
 #[tokio::test]
@@ -349,7 +352,9 @@ fn listing_reads_only_the_first_hundred_workflows() {
         store.put(name, with_images(name, 1));
     }
     let description = store.description();
-    assert!(description.ends_with("\n- and 1 more, not listed: run_workflow takes any saved name."));
+    assert!(
+        description.ends_with("\n- and 1 more, not listed: run_workflow takes any saved name.")
+    );
     let read: Vec<String> = store.reads().into_iter().map(|(n, _)| n).collect();
     assert!(!read.is_empty());
     assert!(!read.contains(&names[MAX_LISTED]), "the 101st wasn't read");
