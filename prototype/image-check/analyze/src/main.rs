@@ -196,13 +196,7 @@ fn methods() -> Vec<Method> {
             // replay compares the candidate against a hash stored with the step
             time: Box::new(move |p| {
                 let refs: Vec<Vec<u64>> = p.iter().map(|q| dhash(&q.a, n)).collect();
-                let mut i = 0;
-                let ns = timeit(p, &|_, q| {
-                    let r = &refs[(q.id.len() + i) % refs.len()];
-                    i += 1;
-                    hamming(r, &dhash(&q.b, n))
-                });
-                ns
+                timeit(p, &|i, q| hamming(&refs[i], &dhash(&q.b, n)))
             }),
         });
     }
