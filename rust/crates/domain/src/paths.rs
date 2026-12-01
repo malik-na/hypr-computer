@@ -102,6 +102,13 @@ pub fn profiles_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Opti
     Some(xdg_dir(xdg_data_home, home, ".local/share")?.join("profiles"))
 }
 
+/// The folder that holds the saved workflows:
+/// `$XDG_DATA_HOME/hypr-computer/workflows`, or
+/// `~/.local/share/hypr-computer/workflows`.
+pub fn workflows_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    Some(xdg_dir(xdg_data_home, home, ".local/share")?.join("workflows"))
+}
+
 /// The user's desktop's Wayland socket, given the values of
 /// `$WAYLAND_DISPLAY` and `$XDG_RUNTIME_DIR`, as Wayland apps find it:
 /// `$WAYLAND_DISPLAY` if it is absolute, otherwise inside the runtime dir.

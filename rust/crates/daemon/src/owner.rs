@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adapters::profiles::{ProfileLock, ProfileStore};
+use adapters::workflows::WorkflowStore;
 use domain::control::Reply;
 use domain::lifecycle::{Effect, Event, SessionState};
 use domain::limits::{Action, Refusal as LimitRefusal};
@@ -22,6 +23,7 @@ use domain::view::{self, Views};
 use domain::{EndReason, SessionId, Sessions};
 use ports::{
     BoxFuture, Clock, Desktop, Heard, Notifications, Screen, ScreenProcess, Screens, UserInput,
+    Workflows,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -147,6 +149,8 @@ pub struct Owner {
     tx: mpsc::UnboundedSender<Msg>,
     /// The user's limits, which every session's calls go by.
     limits: Arc<LimitsFile>,
+    /// The saved workflows, which every session's calls share.
+    workflows: Option<Arc<WorkflowStore>>,
 }
 
 impl Owner {
@@ -159,6 +163,7 @@ impl Owner {
         notifications: Arc<dyn Notifications>,
         limits: Arc<LimitsFile>,
         store: Option<ProfileStore>,
+        workflows: Option<Arc<WorkflowStore>>,
     ) -> (Owner, JoinHandle<()>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let hearing = tokio::spawn(hear(notifications.clone(), tx.clone()));
@@ -185,7 +190,14 @@ impl Owner {
             // "Done" for the sessions that just ended, before the daemon exits.
             let _ = tokio::time::timeout(FLUSH_GRACE, notifications.flush()).await;
         });
-        (Owner { tx, limits }, owner)
+        (
+            Owner {
+                tx,
+                limits,
+                workflows,
+            },
+            owner,
+        )
     }
 
     /// Opens a session for a new connection, which `connection` closes;
@@ -199,6 +211,7 @@ impl Owner {
             reason: EndReason::Disconnected,
             tx: self.tx.clone(),
             limits: self.limits.clone(),
+            workflows: self.workflows.clone(),
         })
     }
 
@@ -261,6 +274,7 @@ pub struct Ticket {
     reason: EndReason,
     tx: mpsc::UnboundedSender<Msg>,
     limits: Arc<LimitsFile>,
+    workflows: Option<Arc<WorkflowStore>>,
 }
 
 impl Ticket {
@@ -273,6 +287,7 @@ impl Ticket {
             limits: self.limits.clone(),
             log: log.session(self.id),
             recording: Recording::new(),
+            workflows: self.workflows.clone(),
         }
     }
 
@@ -299,6 +314,8 @@ pub struct Gate {
     log: SessionLog,
     /// The session's steps, in memory only: they go with the gate.
     recording: Recording,
+    /// The daemon's saved workflows.
+    workflows: Option<Arc<WorkflowStore>>,
 }
 
 impl Gate {
@@ -337,6 +354,12 @@ impl Admit for Gate {
 
     fn recording(&self) -> Option<&Recording> {
         Some(&self.recording)
+    }
+
+    fn workflows(&self) -> Option<&dyn Workflows> {
+        self.workflows
+            .as_deref()
+            .map(|store| store as &dyn Workflows)
     }
 }
 

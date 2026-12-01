@@ -85,7 +85,7 @@ impl ServerHandler for SessionServer {
         Ok(ListToolsResult {
             tools: self
                 .registry
-                .list()
+                .list_for(self.session.as_ref())
                 .into_iter()
                 .map(|spec| {
                     let only_reads = self.registry.only_reads(spec.name);
