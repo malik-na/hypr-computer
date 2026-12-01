@@ -29,7 +29,8 @@ impl Tool for LaunchApp {
             name: "launch_app",
             description: "Start an installed app on your screen. Returns once its window is \
                           there: it fills the screen, in front of any other. The app, and \
-                          everything it starts, ends with your session.",
+                          everything it starts, ends with your session."
+                .into(),
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }

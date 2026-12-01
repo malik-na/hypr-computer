@@ -56,7 +56,8 @@ impl Tool for Batch {
                           a key, or going through a menu. One batch takes one turn instead of one \
                           per step. Stops at the first step that fails and says which. It ends \
                           with a screenshot of your screen after the last step, so one call does \
-                          the steps and shows you the result (`screenshot: false` leaves it out).",
+                          the steps and shows you the result (`screenshot: false` leaves it out)."
+                .into(),
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
     }

@@ -1,5 +1,6 @@
 //! The registry of tools and the guard every tool call goes through.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,12 +9,15 @@ use std::time::SystemTime;
 use domain::limits::{
     Action, BROWSER, Refusal as LimitRefusal, is_browser, is_password_manager, normalize_site,
 };
-use ports::{BoxFuture, Png, Screen};
+use ports::{BoxFuture, Png, Screen, Workflows};
 use serde_json::{Map, Value};
 
 use crate::args;
 use crate::recording::{self, Recording};
-use crate::{batch, click, drag, key, launch_app, r#move, open_url, screenshot, scroll, r#type};
+use crate::{
+    batch, click, drag, key, launch_app, r#move, open_url, save_workflow, screenshot, scroll,
+    r#type,
+};
 
 /// Every tool, one line each: `&screenshot::Screenshot,`. A tool's file is
 /// `src/<name>.rs` and its `mod` line is in `lib.rs`.
@@ -28,11 +32,19 @@ const TOOLS: &[&dyn Tool] = &[
     &drag::Drag,
     &open_url::OpenUrl,
     &batch::Batch,
+    &save_workflow::SaveWorkflow,
 ];
 
 /// One MCP tool. Private to this crate: callers go through [`Registry::call`].
 pub(crate) trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
+    /// What `tools/list` says about the tool to `session`. A tool whose
+    /// description depends on the session's state overrides this; the
+    /// default is [`Tool::spec`].
+    fn spec_for(&self, session: &dyn Admit) -> ToolSpec {
+        let _ = session;
+        self.spec()
+    }
     /// What the tool does, as the user's limits see it. Unless it says
     /// otherwise, a tool gives input to the app in front.
     fn effect(&self) -> Effect {
@@ -94,13 +106,18 @@ pub(crate) enum Effect {
     Launch,
     /// It opens the page in its `url` argument in the browser.
     Open,
+    /// The user's limits don't check the call itself (no `Action` is asked,
+    /// and read-only mode lets it through): it gives no input of its own,
+    /// or each call it makes is checked on its own. The session's admission
+    /// (stop, take-over) still applies.
+    Unchecked,
 }
 
 /// What `tools/list` says about a tool.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolSpec {
     pub name: &'static str,
-    pub description: &'static str,
+    pub description: Cow<'static, str>,
     /// A JSON Schema object for the tool's arguments.
     pub input_schema: Map<String, Value>,
 }
@@ -133,6 +150,10 @@ pub trait Admit: Send + Sync {
     }
     /// Where this session's steps are recorded; `None`: nowhere.
     fn recording(&self) -> Option<&Recording> {
+        None
+    }
+    /// Where saved workflows are kept; `None`: nowhere.
+    fn workflows(&self) -> Option<&dyn Workflows> {
         None
     }
 }
@@ -251,9 +272,14 @@ impl Registry {
         Self { tools }
     }
 
-    /// The tools, in registry order, for `tools/list`.
+    /// The tools, in registry order, as they are with no session.
     pub fn list(&self) -> Vec<ToolSpec> {
         self.tools.iter().map(|t| t.spec()).collect()
+    }
+
+    /// The tools, in registry order, for `session`'s `tools/list`.
+    pub fn list_for(&self, session: &dyn Admit) -> Vec<ToolSpec> {
+        self.tools.iter().map(|t| t.spec_for(session)).collect()
     }
 
     /// Whether tool `name` only reads the screen, which read-only mode
@@ -374,7 +400,7 @@ pub(crate) struct Guard<'a> {
     stopped: AtomicBool,
 }
 
-impl Guard<'_> {
+impl<'a> Guard<'a> {
     /// Calls tool `name` with `args` through the guard.
     pub(crate) fn call<'b>(
         &'b self,
@@ -393,6 +419,11 @@ impl Guard<'_> {
     /// The tool called `name`.
     pub(crate) fn tool(&self, name: &str) -> Option<&'static dyn Tool> {
         self.registry.tool(name)
+    }
+
+    /// The session the calls are made for.
+    pub(crate) fn session(&self) -> &'a dyn Admit {
+        self.session
     }
 }
 
@@ -426,6 +457,7 @@ async fn allowed(
             let host = normalize_site(text("url")).unwrap_or_default();
             session.allows(Action::Open { host: &host })
         }
+        Effect::Unchecked => Ok(()),
     }
 }
 
@@ -571,7 +603,7 @@ mod tests {
         fn spec(&self) -> ToolSpec {
             ToolSpec {
                 name: "echo",
-                description: "Says its `text` argument back.",
+                description: "Says its `text` argument back.".into(),
                 input_schema: Map::new(),
             }
         }
