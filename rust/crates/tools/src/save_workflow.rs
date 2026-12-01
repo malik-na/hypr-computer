@@ -343,7 +343,7 @@ fn namings(
                 "item {i} of `inputs` is in `fixed`, so it is not an input"
             )));
         }
-        let typed = slots.iter().any(|tool| *tool == "type");
+        let typed = slots.contains(&"type");
         let opened = slots.iter().any(|tool| *tool != "type");
         if typed && opened && !secret.iter().any(|s| s == text) {
             return Err(invalid(format!(
