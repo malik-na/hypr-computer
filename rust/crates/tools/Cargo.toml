@@ -12,6 +12,7 @@ domain.workspace = true
 png = "0.17.16"
 ports.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 tokio = { workspace = true }

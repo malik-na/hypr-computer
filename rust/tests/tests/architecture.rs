@@ -44,6 +44,8 @@ const TOOLS_NOT_A_TOOL: &[&str] = &[
     "args.rs",
     "recording.rs",
     "workflow.rs",
+    "settle.rs",
+    "mismatch.rs",
 ];
 
 fn workspace() -> PathBuf {
