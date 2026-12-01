@@ -29,18 +29,18 @@ impl Settle {
 /// own: not calls, so not logged, recorded or shown.
 pub(crate) async fn wait(screen: &dyn Screen, settle: Settle) {
     let end = Instant::now() + settle.limit;
-    let mut at = Instant::now();
     let Some(mut before) = look(screen).await else {
         return;
     };
     loop {
-        at += settle.interval;
-        if at > end {
+        // Real time, not the sum of the intervals: a slow look counts.
+        let next = Instant::now() + settle.interval;
+        if next >= end {
             // It hasn't settled: the wait ends at the limit, not before.
             sleep_until(end).await;
             return;
         }
-        sleep_until(at).await;
+        sleep_until(next).await;
         let Some(now) = look(screen).await else {
             return;
         };
