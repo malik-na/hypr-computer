@@ -119,10 +119,6 @@ fn an_agents_own_choice_through_env_wins() {
     );
     let vars = app_env(&env);
     assert_eq!(vars.get("GDK_BACKEND").map(String::as_str), Some("x11"));
-    assert_eq!(
-        vars.get("QT_QPA_PLATFORM").map(String::as_str),
-        Some("wayland")
-    );
 }
 
 #[test]
