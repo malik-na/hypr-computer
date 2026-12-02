@@ -444,6 +444,12 @@ impl Browser {
         ] {
             self.devtools.call(method, params, Some(&session)).await?;
         }
+        // So a crash of its page is reported (see `navigation`); a browser
+        // without it just doesn't report one.
+        let _ = self
+            .devtools
+            .call("Inspector.enable", json!({}), Some(&session))
+            .await;
         Ok(Tab { target, session })
     }
 
