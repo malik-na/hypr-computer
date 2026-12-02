@@ -15,7 +15,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use serde_json::{Value, json};
 use spec194::{WORKFLOW_FILE, workflows_dir};
 use spec195::document;
-use support::{Daemon, Env, Shim, hypr_computer};
+use support::{Daemon, Env, Shim, agent, hypr_computer};
 
 /// The whole `tools/list` answer of this session.
 fn list(shim: &mut Shim) -> Value {
@@ -126,7 +126,7 @@ fn a_forgotten_workflow_is_gone_from_the_very_next_tools_list_in_every_session()
     let env = Env::new();
     let _daemon = Daemon::start(&env);
     let mut one = started(&env);
-    let mut other = started(&env);
+    let mut other = agent(&env);
     let before = list(&mut one);
     save(&env, "sign-in");
     let saved = list(&mut one);
@@ -143,7 +143,7 @@ fn a_forgotten_workflow_is_gone_from_the_very_next_tools_list_in_every_session()
 fn run_workflow_follows_every_save_and_forget_and_returns_to_the_start() {
     let env = Env::new();
     let _daemon = Daemon::start(&env);
-    let mut shim = started(&env);
+    let mut shim = agent(&env);
     let start = list(&mut shim);
     for round in 0..3 {
         save(&env, "a");
