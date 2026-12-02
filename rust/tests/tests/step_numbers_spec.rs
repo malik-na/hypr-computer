@@ -398,3 +398,95 @@ fn save_workflow_says_where_the_step_numbers_are() {
         "from_step must say the number is in each action's answer: {from_step:?}"
     );
 }
+
+#[tokio::test]
+async fn past_the_recording_cap_numbers_keep_climbing_and_from_step_still_matches() {
+    let s = Session::new();
+    // 21 batches of 50 moves: 1050 steps, more than the 1000 the recording holds.
+    let mut last = 0;
+    for b in 0..21u64 {
+        let steps: Vec<Value> = (0..50)
+            .map(|i| json!({"action": "move", "x": i, "y": b}))
+            .collect();
+        let out = ok(&s, "batch", json!({"steps": steps, "screenshot": false})).await;
+        let text = texts(&out).join("\n");
+        for line in text.lines() {
+            let n = step_number(line).unwrap_or_else(|| panic!("no number: {line:?}"));
+            assert_eq!(n, last + 1, "numbers climb by one, never reused: {line:?}");
+            last = n;
+        }
+    }
+    assert_eq!(last, 1050);
+    let held = recorded(&s);
+    assert_eq!(held.len(), 1000, "the oldest are dropped");
+    assert_eq!(held.first().map(|(n, _)| *n), Some(51));
+    assert_eq!(held.last().map(|(n, _)| *n), Some(1050));
+
+    let a = ok(&s, "type", json!({"text": "capA"})).await;
+    let b = ok(&s, "key", json!({"keys": "Return"})).await;
+    assert_eq!(first_text(&a), "Typed 4 characters. (step 1051)");
+    assert_eq!(first_text(&b), "Pressed Return. (step 1052)");
+
+    let saved = ok(
+        &s,
+        "save_workflow",
+        json!({"name": "late", "description": "Past the cap.", "from_step": 1051}),
+    )
+    .await;
+    let text = texts(&saved).join("\n");
+    assert!(
+        text.contains("2 steps (session steps 1051 to 1052)"),
+        "{text}"
+    );
+    let name = WorkflowName::parse("late").unwrap();
+    let bytes = s
+        .store()
+        .read(&name, spec194::WORKFLOW_FILE)
+        .unwrap()
+        .expect("workflow late is saved");
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    let steps: Vec<(&str, &Value)> = doc["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|st| (st["tool"].as_str().unwrap(), &st["arguments"]))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("type", &json!({"text": {"input": "text_1"}})),
+            ("key", &json!({"keys": "Return"})),
+        ],
+        "exactly the steps from 1051"
+    );
+}
+
+#[tokio::test]
+async fn a_batch_step_held_by_a_take_over_still_says_its_number() {
+    let s = Session::new();
+    ok(&s, "click", json!({"x": 1, "y": 1})).await;
+    // Admission 1 was the click; hold the batch's second step (admission 3).
+    s.hold_at(3);
+    let call = ok(
+        &s,
+        "batch",
+        json!({
+            "steps": [
+                {"action": "type", "text": "ab"},
+                {"action": "key", "keys": "Return"},
+            ],
+            "screenshot": false,
+        }),
+    );
+    let hand_back = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        s.release();
+    };
+    let (out, ()) = tokio::join!(call, hand_back);
+    assert_eq!(
+        texts(&out),
+        ["Step 1 (type): Typed 2 characters. (step 2)\n\
+          Step 2 (key): Pressed Return. (step 3)"],
+        "each line keeps its number after the hold"
+    );
+}
