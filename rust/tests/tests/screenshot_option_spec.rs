@@ -62,6 +62,22 @@ fn text_blocks(raw: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The text blocks with the first one's step number (` (step N)`, which
+/// every recorded action that worked ends with) taken off, and that number.
+fn unnumbered(raw: &Value) -> (Vec<String>, Option<u64>) {
+    let mut blocks = text_blocks(raw);
+    let mut number = None;
+    if let Some(first) = blocks.first_mut()
+        && let Some(rest) = first.strip_suffix(')')
+        && let Some(at) = rest.rfind(" (step ")
+        && let Ok(n) = rest[at + " (step ".len()..].parse()
+    {
+        number = Some(n);
+        first.truncate(at);
+    }
+    (blocks, number)
+}
+
 fn tools(a: &mut Agent) -> Vec<Value> {
     let list = a.shim.request("tools/list", json!({}));
     list["result"]["tools"]
@@ -142,10 +158,16 @@ fn true_adds_one_png_of_the_screen_after_the_action() {
         let kinds = kinds(&raw);
         assert_eq!(kinds.first().map(String::as_str), Some("text"), "{tool}");
         assert_eq!(kinds.last().map(String::as_str), Some("image"), "{tool}");
+        let (text, number) = unnumbered(&raw);
+        let (plain_text, plain_number) = unnumbered(&plain);
         assert_eq!(
-            text_blocks(&raw),
-            text_blocks(&plain),
+            text, plain_text,
             "{tool}: the text is what the action says alone"
+        );
+        assert_eq!(
+            (plain_number, number),
+            (Some(1), Some(2)),
+            "{tool}: each call says its own step number"
         );
         let block = raw["result"]["content"]
             .as_array()
@@ -177,11 +199,17 @@ fn false_null_or_absent_gives_the_result_as_before() {
     a.probe.wait_keyboard_focus();
     let args = json!({"x": 50, "y": 60});
     let base = call(&mut a, "click", args.clone());
-    for shot in [json!(false), Value::Null] {
+    let (base_text, base_number) = unnumbered(&base);
+    assert_eq!(base_number, Some(1), "{base}");
+    for (shot, step) in [(json!(false), 2), (Value::Null, 3)] {
         let raw = call(&mut a, "click", with_shot(args.clone(), shot.clone()));
         assert!(!is_error(&raw), "screenshot {shot}: {raw}");
         assert_eq!(images(&raw), 0, "screenshot {shot}: {raw}");
-        assert_eq!(text_blocks(&raw), text_blocks(&base), "screenshot {shot}");
+        assert_eq!(
+            unnumbered(&raw),
+            (base_text.clone(), Some(step)),
+            "screenshot {shot}"
+        );
         assert_eq!(kinds(&raw), kinds(&base), "screenshot {shot}");
     }
 }

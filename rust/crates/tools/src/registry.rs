@@ -569,20 +569,37 @@ async fn run(
     if let Some(why) = screen.end_call().await {
         return (Ok(ToolOutput::error(why)), Outcome::Stopped);
     }
-    let output = output.map(|mut output| {
-        output.content.extend(screen.note().map(Content::Text));
-        output
-    });
     let result = match &output {
         Ok(_) if guard.stopped.load(Ordering::SeqCst) => Outcome::Stopped,
         Ok(output) if output.is_error => Outcome::Error,
         Ok(_) => Outcome::Ok,
         Err(_) => Outcome::Invalid,
     };
-    if let Some((recording, args, reference)) = step.filter(|_| result == Outcome::Ok) {
-        recording.add(name, args, reference);
-    }
+    let output = output.map(|mut output| {
+        // A recorded step's answer ends its own text with its number, the
+        // one `save_workflow`'s `from_step` takes.
+        if let Some((recording, args, reference)) = step.filter(|_| result == Outcome::Ok) {
+            let number = recording.add(name, args, reference);
+            numbered(&mut output, number);
+        }
+        output.content.extend(screen.note().map(Content::Text));
+        output
+    });
     (output, result)
+}
+
+/// Ends the first text of `output` with ` (step {number})`.
+fn numbered(output: &mut ToolOutput, number: u64) {
+    let first = output.content.iter_mut().find_map(|c| match c {
+        Content::Text(text) => Some(text),
+        Content::Image(_) => None,
+    });
+    match first {
+        Some(text) => text.push_str(&format!(" (step {number})")),
+        None => output
+            .content
+            .insert(0, Content::Text(format!("(step {number})"))),
+    }
 }
 
 #[cfg(test)]
