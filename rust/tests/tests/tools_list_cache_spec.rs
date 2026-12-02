@@ -197,3 +197,48 @@ fn every_tool_in_the_list_has_a_description_and_an_object_schema() {
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
     }
 }
+
+#[test]
+fn the_tools_keep_their_names_and_order() {
+    let env = Env::new();
+    let _daemon = Daemon::start(&env);
+    let mut shim = started(&env);
+    assert_eq!(
+        shim.tool_names(),
+        [
+            "screenshot",
+            "launch_app",
+            "click",
+            "move",
+            "type",
+            "key",
+            "scroll",
+            "drag",
+            "open_url",
+            "save_workflow",
+            "run_workflow",
+            "forget_workflow",
+            "batch"
+        ]
+    );
+}
+
+#[test]
+fn a_session_that_disconnects_with_requests_queued_leaves_the_others_working() {
+    let env = Env::new();
+    let _daemon = Daemon::start(&env);
+    let mut other = agent(&env);
+    let expected = list(&mut other);
+
+    let mut leaving = started(&env);
+    for id in 1..=1000 {
+        leaving
+            .send(&json!({"jsonrpc": "2.0", "id": id + 100, "method": "tools/list", "params": {}}));
+    }
+    leaving.kill();
+
+    assert_eq!(list(&mut other), expected, "the session still open");
+    other.screenshot();
+    let mut later = agent(&env);
+    assert_eq!(list(&mut later), expected, "a session opened afterwards");
+}
