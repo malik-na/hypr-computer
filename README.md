@@ -46,6 +46,7 @@ The agent works on [a screen of its own](docs/reference.md#the-agents-screen), s
 | `hypr-computer watch` | Show the agents' screens on workspace 10 |
 | `hypr-computer stop` | Stop every agent at once |
 | `hypr-computer resume` | Let them go on |
+| `hypr-computer status` | See which agents are working, stopped or taken over |
 | `hypr-computer allow foot,browser --for 30m` | Keep agents to these apps for 30 minutes |
 | `hypr-computer log <agent>` | See what an agent did |
 | `hypr-computer check` | Check that everything works |
@@ -77,7 +78,7 @@ Press Super+0 or run `hypr-computer watch`. If nothing shows, run `hypr-computer
 Your agent or its model can't read images. See [what your agent needs](docs/clients.md#requirements).
 
 **Every action fails with "Stopped by the user".**
-Run `hypr-computer resume`.
+Run `hypr-computer status` to see which agents are stopped, then `hypr-computer resume`, or `hypr-computer resume <agent>` for one.
 
 **Opening a web page says there is no browser.**
 Install Chromium, or choose a browser with [`HYPR_COMPUTER_BROWSER`](docs/reference.md#settings).

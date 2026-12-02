@@ -185,6 +185,7 @@ Each result also says what happened in words, such as `Clicked at (640, 400).`. 
 | `hypr-computer resume` | Let every agent go on |
 | `hypr-computer stop <agent>` | Stop the agents of that name, or that session number |
 | `hypr-computer resume <agent>` | Let them go on |
+| `hypr-computer status` | List each agent, as its live view names it, as `working`, `stopped` or `taken over` (an agent both stopped and taken over shows `stopped`), and say when agents that start are stopped too. It changes nothing |
 | `hypr-computer take <agent>` | Take over that agent's screen |
 | `hypr-computer give` | Hand back the screen you took over |
 | `hypr-computer log <agent>` | Show what the agents of that name, or that session number, did. See [The action log](#the-action-log) |

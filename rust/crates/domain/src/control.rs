@@ -12,6 +12,8 @@ pub enum Command {
     Stop,
     /// Let every agent go on.
     Resume,
+    /// Say which agents are working, stopped or taken over.
+    Status,
     /// Stop the agents with this name, or this session number.
     StopOne(String),
     /// Let the agents with this name, or this session number, go on.
@@ -34,6 +36,7 @@ impl Command {
             Command::Watch => "watch\n".to_owned(),
             Command::Stop => "stop\n".to_owned(),
             Command::Resume => "resume\n".to_owned(),
+            Command::Status => "status\n".to_owned(),
             Command::Give => "give\n".to_owned(),
             Command::Take(agent) => one("take", agent),
             Command::StopOne(agent) => one("stop", agent),
@@ -50,6 +53,7 @@ impl Command {
             ("watch", "") => Some(Command::Watch),
             ("stop", "") => Some(Command::Stop),
             ("resume", "") => Some(Command::Resume),
+            ("status", "") => Some(Command::Status),
             ("give", "") => Some(Command::Give),
             ("take", agent) if !agent.is_empty() => Some(Command::Take(agent.to_owned())),
             ("stop", agent) => Some(Command::StopOne(agent.to_owned())),
