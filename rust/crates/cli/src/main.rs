@@ -36,6 +36,7 @@ const COMMANDS: &str = "usage: hypr-computer <command>
   watch            show the agents' screens (workspace 10)
   stop             stop every agent, and every one that starts, until resume
   resume           let every agent go on
+  status           show which agents are working, stopped or taken over
   stop <agent>     stop the agents of that name, or that session number
   resume <agent>   let them go on
   take <agent>     take over that agent's screen: your pointer and keys go to it

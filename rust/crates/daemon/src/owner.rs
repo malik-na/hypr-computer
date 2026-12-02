@@ -38,6 +38,7 @@ use crate::log::{ActionLog, SessionLog};
 mod notices;
 mod pass;
 mod profiles;
+mod status;
 mod stop_one;
 mod stops;
 mod take;
@@ -76,6 +77,8 @@ enum Msg {
     StopAll(oneshot::Sender<Reply>),
     /// `hypr-computer resume`.
     ResumeAll(oneshot::Sender<Reply>),
+    /// `hypr-computer status`.
+    Status(oneshot::Sender<Reply>),
     /// `hypr-computer stop <agent>`.
     StopOne(String, oneshot::Sender<Reply>),
     /// `hypr-computer resume <agent>`.
@@ -230,6 +233,12 @@ impl Owner {
     /// `hypr-computer resume`. `None` only if the owner has stopped.
     pub async fn resume_all(&self) -> Option<Reply> {
         self.ask(Msg::ResumeAll).await
+    }
+
+    /// `hypr-computer status`: which agents are working, stopped or taken
+    /// over. `None` only if the owner has stopped.
+    pub async fn status(&self) -> Option<Reply> {
+        self.ask(Msg::Status).await
     }
 
     /// `hypr-computer stop <agent>`: answers once that agent is stopped.
@@ -426,6 +435,9 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Msg>, mut state: State) {
             Msg::Watch(reply) => state.watch(reply),
             Msg::StopAll(reply) => state.stop_all(reply),
             Msg::ResumeAll(reply) => state.resume_all(reply),
+            Msg::Status(reply) => {
+                let _ = reply.send(state.status());
+            }
             Msg::StopOne(agent, reply) => state.stop_one(&agent, reply),
             Msg::ResumeOne(agent, reply) => state.resume_one(&agent, reply),
             Msg::User(id, input) => state.user_input(id, input),

@@ -183,6 +183,7 @@ Each result also says what happened in words, such as `Clicked at (640, 400).`. 
 | `hypr-computer watch` | Show workspace 10, where the live views are |
 | `hypr-computer stop` | Stop every agent, and every one that connects, until `resume` |
 | `hypr-computer resume` | Let every agent go on |
+| `hypr-computer status` | List each agent, as its live view names it, as `working`, `stopped` or `taken over` (an agent both stopped and taken over shows `stopped`), and say when agents that start are stopped too. It changes nothing |
 | `hypr-computer stop <agent>` | Stop the agents of that name, or that session number |
 | `hypr-computer resume <agent>` | Let them go on |
 | `hypr-computer take <agent>` | Take over that agent's screen |
@@ -199,7 +200,7 @@ Each result also says what happened in words, such as `Clicked at (640, 400).`. 
 
 `<agent>` is the name or session number in a live view's title, such as `claude-code` or `2`. A name matches every agent called that. The command takes the rest of the line as the name, so it can have several words.
 
-**How they work.** `watch`, `stop`, `resume`, `take`, `give` and `log` ask the daemon on a socket in `$XDG_RUNTIME_DIR/hypr-computer`. With no daemon running, they fail with "No agent is working", and change nothing. `allow` and `profile` need no daemon. `stop` answers once every input in progress has been released, and a stopped agent's screen stays.
+**How they work.** `watch`, `stop`, `resume`, `status`, `take`, `give` and `log` ask the daemon on a socket in `$XDG_RUNTIME_DIR/hypr-computer`. With no daemon running, they fail with "No agent is working", and change nothing. `allow` and `profile` need no daemon. `stop` answers once every input in progress has been released, and a stopped agent's screen stays.
 
 **Exit codes.** 0 when the command did what it was asked. 1 when it couldn't, with the reason on standard error: the daemon refused, isn't running or didn't answer, a file couldn't be written, or `check` had a FAIL line. 2 for a command line it can't parse, which prints the usage. `update` returns the installer's exit code.
 
