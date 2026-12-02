@@ -140,6 +140,8 @@ These are the tools your agent gets. All work on its own screen. Coordinates are
 
 Only `screenshot` is marked `readOnlyHint` in `tools/list`. `click` returns once the app has drawn its response, so the next screenshot shows it.
 
+When the browser is in front and an input (`click`, `type`, `key`, `scroll`, `drag` or `move`, alone, as a `batch` step or as a replayed `run_workflow` step) sends its page to a new one, such as a link, a form sent with Return, or the page's own script, the input returns once the new page has loaded, or after `open_url`'s 20 second limit, without an error. So its screenshot, and the next `batch` step, see the new page. A move within the page, like a `#` link, and input that loads nothing aren't waited for.
+
 **`launch_app`** returns a failed result when the program exits at once before opening a window, with what it printed. If it opens no window within 10 seconds, it says so and the agent can take a screenshot to see whether one has since. A program that ran and exited is reported as that. It refuses web browsers, which `open_url` starts so that they go through the proxy, and password managers. See [Limits](#limits).
 
 **`open_url`.** The browser starts on the first call, with a fresh profile of the session's own.

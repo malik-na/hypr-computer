@@ -4,6 +4,8 @@
 //! drop the app. A drag goes in parts too. After the input, the wait goes on until the screen shows the
 //! app's response, so the agent's next screenshot has it: the app has read
 //! the input, and then kept still for a moment, or drew nothing in response.
+//! A browser that is still loading the page the input sent it to keeps still
+//! too: `navigation` waits for that load.
 
 use std::time::{Duration, Instant};
 
