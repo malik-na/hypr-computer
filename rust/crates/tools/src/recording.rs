@@ -77,13 +77,14 @@ impl Recording {
         self.lock().kept.iter().cloned().collect()
     }
 
-    /// Adds a step of `tool` with `arguments`, dropping the oldest if full.
+    /// Adds a step of `tool` with `arguments`, dropping the oldest if full;
+    /// the step's number.
     pub(crate) fn add(
         &self,
         tool: &str,
         arguments: Map<String, Value>,
         reference: Option<Reference>,
-    ) {
+    ) -> u64 {
         let mut steps = self.lock();
         steps.added += 1;
         let number = steps.added;
@@ -96,6 +97,7 @@ impl Recording {
             arguments,
             reference,
         });
+        number
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Steps> {

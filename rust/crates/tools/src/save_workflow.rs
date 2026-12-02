@@ -47,7 +47,8 @@ impl Tool for SaveWorkflow {
                     "type": "integer",
                     "minimum": 1,
                     "description": "The first of your session's recorded steps to save: each \
-                                    action that worked is a step, numbered from 1. Default 1.",
+                                    action that worked is a step, numbered from 1; its answer \
+                                    ends with its number, as in (step 7). Default 1.",
                 },
                 "fixed": {
                     "type": "array",
@@ -102,9 +103,10 @@ impl Tool for SaveWorkflow {
                           `run_workflow` can do them again later without deciding each step. \
                           Typed texts and URLs become the workflow's inputs, unless listed in \
                           `fixed`; those in `secret` are never written, and every run must give \
-                          them. Use `from_step` to leave out the steps before the task began. \
-                          Name each input with `inputs`, and say what it holds, so that another \
-                          agent can match a task to it."
+                          them. Use `from_step` to leave out the steps before the task began: \
+                          each action's answer ends with its step number, as in (step 7). Name \
+                          each input with `inputs`, and say what it holds, so that another agent \
+                          can match a task to it."
                 .into(),
             input_schema: schema.as_object().cloned().unwrap_or_default(),
         }
