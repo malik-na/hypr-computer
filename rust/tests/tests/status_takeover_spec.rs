@@ -93,3 +93,33 @@ fn an_agent_taken_over_by_a_click_in_its_view_shows_taken_over() {
     w.user_gives();
     assert_states(&status(&w), &[(&alpha, "working"), (&beta, "working")]);
 }
+
+/// Stopped wins over taken over: an agent the user has taken over and then
+/// stopped shows `stopped`, and shows `taken over` again once resumed.
+#[test]
+fn an_agent_both_stopped_and_taken_over_shows_stopped() {
+    let mut w = World::new();
+    let alpha = w.agent("alpha");
+    let beta = w.agent("beta");
+
+    for args in [["take", "beta"], ["stop", "beta"]] {
+        let out = w.hypr_computer(&args);
+        assert!(
+            out.status.success(),
+            "`hypr-computer {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    w.wait_taken_over(&beta, 640.0, 400.0);
+
+    assert_states(&status(&w), &[(&alpha, "working"), (&beta, "stopped")]);
+
+    let out = w.hypr_computer(&["resume", "beta"]);
+    assert!(
+        out.status.success(),
+        "`hypr-computer resume beta` failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_states(&status(&w), &[(&alpha, "working"), (&beta, "taken over")]);
+}
