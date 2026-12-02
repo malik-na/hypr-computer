@@ -602,11 +602,18 @@ fn a_stop_while_waiting_for_a_load_ends_the_call_at_once() {
     open_orange(&mut a, "/start");
     let cli = cli();
 
-    let (reply, stopped) = thread::scope(|s| {
+    let started = Instant::now();
+    let (reply, ended, asked) = thread::scope(|s| {
         let shim = &mut a.shim;
-        let clicked = s.spawn(move || shim.call("click", json!({"x": MID.0, "y": MID.1})));
+        let clicked = s.spawn(move || {
+            let reply = shim.call("click", json!({"x": MID.0, "y": MID.1}));
+            (reply, Instant::now())
+        });
         // Well into the wait for the load: the screen settled long ago.
         thread::sleep(Duration::from_millis(2000));
+        // `hypr-computer stop` returns only once the call has let go, so
+        // the time is taken from before it starts.
+        let asked = Instant::now();
         let ran = a
             .env
             .command(&cli)
@@ -615,9 +622,12 @@ fn a_stop_while_waiting_for_a_load_ends_the_call_at_once() {
             .output()
             .unwrap();
         assert!(ran.status.success(), "`hypr-computer stop` failed: {ran:?}");
-        let stopped = Instant::now();
-        (clicked.join().unwrap(), stopped.elapsed())
+        let (reply, ended) = clicked.join().unwrap();
+        (reply, ended, asked)
     });
+    let took = ended - started;
+    let after_stop = ended.saturating_duration_since(asked);
+    eprintln!("TIMING click took {took:?}, ended {after_stop:?} after the stop was asked for");
     let text = reply.text();
     assert!(
         reply.is_error() && text.contains("Stopped by the user"),
@@ -626,9 +636,10 @@ fn a_stop_while_waiting_for_a_load_ends_the_call_at_once() {
         reply.raw
     );
     assert!(
-        stopped < Duration::from_secs(1),
-        "the click ended {stopped:?} after `hypr-computer stop` returned: a stop ends \
-         the wait for a load at once"
+        after_stop < Duration::from_secs(1) && took < SLOW - Duration::from_secs(2),
+        "the click ended {after_stop:?} after `hypr-computer stop` was run, {took:?} \
+         after it began: a stop ends the wait for a load (of a page served after \
+         {SLOW:?}) within a second"
     );
 }
 
