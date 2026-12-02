@@ -3,7 +3,8 @@
 //! of the user's session: no other display, no session bus, and a runtime dir
 //! of the screen's own in place of the user's, whose sockets (the bus,
 //! Hyprland's, the portals') lead to the user's desktop. It is told to use
-//! the daemon's filtering proxy (`http_proxy` and the like).
+//! Wayland, as the screen has no X server, and the daemon's filtering proxy
+//! (`http_proxy` and the like).
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -53,6 +54,18 @@ const USERS_SESSION: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "HYPRLAND_INSTANCE_SIGNATURE",
 ];
+/// The screen is Wayland only, with no X server: these tell toolkits that
+/// pick their backend from the session (Electron, GTK, Qt, SDL) to use it,
+/// whatever the daemon's own session says.
+const WAYLAND_VARS: &[(&str, &str)] = &[
+    ("XDG_SESSION_TYPE", "wayland"),
+    ("GDK_BACKEND", "wayland"),
+    ("QT_QPA_PLATFORM", "wayland"),
+    ("SDL_VIDEODRIVER", "wayland"),
+    ("CLUTTER_BACKEND", "wayland"),
+    ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
+    ("MOZ_ENABLE_WAYLAND", "1"),
+];
 
 impl ScreenChild {
     pub(crate) async fn start_app(&self, app: AppCommand) -> Result<Launched, ScreenError> {
@@ -85,6 +98,9 @@ impl ScreenChild {
             .process_group(self.group.as_raw_nonzero().get());
         for name in USERS_SESSION.iter().chain(NO_PROXY_VARS) {
             command.env_remove(name);
+        }
+        for (name, value) in WAYLAND_VARS {
+            command.env(name, value);
         }
         // Programs that honour these go through the user's site limits;
         // programs that ignore them aren't limited.

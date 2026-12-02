@@ -144,6 +144,8 @@ When the browser is in front and an input (`click`, `type`, `key`, `scroll`, `dr
 
 **`launch_app`** returns a failed result when the program exits at once before opening a window, with what it printed. If it opens no window within 10 seconds, it says so and the agent can take a screenshot to see whether one has since. A program that ran and exited is reported as that. It refuses web browsers, which `open_url` starts so that they go through the proxy, and password managers. See [Limits](#limits).
 
+Apps are told to use Wayland: `XDG_SESSION_TYPE`, `GDK_BACKEND`, `QT_QPA_PLATFORM`, `SDL_VIDEODRIVER`, `CLUTTER_BACKEND` and `ELECTRON_OZONE_PLATFORM_HINT` are `wayland` and `MOZ_ENABLE_WAYLAND` is `1`, whatever the daemon's session says. The screen has no X server, so an app that only runs on X11 won't start. To give an app another value, launch it through `env`, with the arguments `NAME=value` and the app.
+
 **`open_url`.** The browser starts on the first call, with a fresh profile of the session's own.
 - `private` opens the page in a private window, which has none of the session's cookies. Default `false`.
 - `profile` names a [saved profile](#saved-profiles) you made. It applies only to the session's first page: a session keeps one profile, saved or fresh, until it ends. Any other call that names a different one is refused, and says why.
