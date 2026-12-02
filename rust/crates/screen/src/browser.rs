@@ -21,6 +21,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use command_fds::{CommandFdExt, FdMapping};
@@ -33,7 +34,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use domain::limits::{BROWSER, CHROMIUM_PROGRAMS as NAMES};
 
 use crate::devtools::{CLOSED, DevTools, Event};
-use crate::process::ScreenChild;
+use crate::process::{Open, ScreenChild};
 
 /// Where the user's own files and settings are, which the browser's home
 /// stands in for.
@@ -43,8 +44,9 @@ const USERS_DIRS: &[&str] = &[
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
 ];
-/// How long a page may take to load before `open_url` stops waiting.
-const LOAD_TIME: Duration = Duration::from_secs(20);
+/// How long a page may take to load before `open_url` stops waiting, and
+/// before input that started its load does.
+pub(crate) const LOAD_TIME: Duration = Duration::from_secs(20);
 /// How long a browser that is slow to start may take to show its first
 /// window, on top of the wait for any app's.
 const FIRST_WINDOW_TIME: Duration = Duration::from_secs(30);
@@ -52,13 +54,13 @@ const FIRST_WINDOW_TIME: Duration = Duration::from_secs(30);
 /// writing its cookies, before it is killed.
 const CLOSE_TIME: Duration = Duration::from_secs(5);
 /// How long a loaded page may take to paint two frames.
-const PAINT_TIME: Duration = Duration::from_secs(2);
+pub(crate) const PAINT_TIME: Duration = Duration::from_secs(2);
 /// The page the browser starts on. Not `about:blank`: on that, Chromium puts
 /// the keyboard in the address bar, and it stays there through `open_url`,
 /// so the agent's typing would go there and not to the page.
 const START_PAGE: &str = "data:,";
 /// Resolves once the page has painted, and then painted again.
-const TWO_FRAMES: &str =
+pub(crate) const TWO_FRAMES: &str =
     "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))";
 
 /// The fd the browser inherits its saved profile's lock as.
@@ -69,7 +71,7 @@ type Saved<'a> = (&'a ProfileName, &'a OwnedFd);
 
 /// A running browser, and the tabs the agent's pages open in.
 pub(crate) struct Browser {
-    devtools: DevTools,
+    devtools: Arc<DevTools>,
     /// The tab normal pages open in.
     tab: Option<Tab>,
     /// The tab private pages open in, in a window of its own.
@@ -84,11 +86,12 @@ pub(crate) struct Browser {
     saved: bool,
 }
 
-/// A page target, and the DevTools session attached to it.
+/// A page target, and the DevTools session attached to it. The target's id
+/// is also its main frame's.
 #[derive(Clone)]
-struct Tab {
-    target: String,
-    session: String,
+pub(crate) struct Tab {
+    pub(crate) target: String,
+    pub(crate) session: String,
 }
 
 /// A page target, as `Target.getTargets` lists it.
@@ -145,7 +148,7 @@ impl ScreenChild {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
-        self.settled().await?;
+        self.settled(&Open).await?;
         Ok(opened)
     }
 
@@ -255,7 +258,7 @@ impl ScreenChild {
         let before = self.status().await?.windows;
         match self.run_app(command, BROWSER).await {
             Ok(launched @ (Launched::Window { .. } | Launched::NoWindow { .. })) => Ok(Browser {
-                devtools,
+                devtools: Arc::new(devtools),
                 tab: None,
                 private_tab: None,
                 private: None,
@@ -332,6 +335,13 @@ impl ScreenChild {
 }
 
 impl Browser {
+    /// Its DevTools pipe and the agent's tabs in it, normal and private, if
+    /// it is still running and has any.
+    pub(crate) fn tabs(&self) -> Option<(Arc<DevTools>, Vec<Tab>)> {
+        let tabs: Vec<Tab> = self.tab.iter().chain(&self.private_tab).cloned().collect();
+        (!self.devtools.closed() && !tabs.is_empty()).then(|| (self.devtools.clone(), tabs))
+    }
+
     /// The tab `private` or normal pages open in: the last one, if it is
     /// still there, or else another of the browser's normal pages, or else a
     /// new window. And whether it shows the start page.
@@ -434,6 +444,12 @@ impl Browser {
         ] {
             self.devtools.call(method, params, Some(&session)).await?;
         }
+        // So a crash of its page is reported (see `navigation`); a browser
+        // without it just doesn't report one.
+        let _ = self
+            .devtools
+            .call("Inspector.enable", json!({}), Some(&session))
+            .await;
         Ok(Tab { target, session })
     }
 

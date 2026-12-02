@@ -30,6 +30,8 @@ pub struct Page {
     pub headers: Vec<String>,
     /// How long to wait before answering.
     pub delay: Duration,
+    /// The status line's code and reason, like `200 OK`.
+    pub status: &'static str,
 }
 
 impl Page {
@@ -39,6 +41,7 @@ impl Page {
             body: body.into(),
             headers: Vec::new(),
             delay: Duration::ZERO,
+            status: "200 OK",
         }
     }
 
@@ -59,6 +62,12 @@ impl Page {
 
     pub fn delayed(mut self, d: Duration) -> Self {
         self.delay = d;
+        self
+    }
+
+    /// Answers with `status` (like `302 Found`) instead of `200 OK`.
+    pub fn status(mut self, status: &'static str) -> Self {
+        self.status = status;
         self
     }
 }
@@ -170,7 +179,7 @@ fn serve(conn: TcpStream, state: &Mutex<State>) {
     }
     let page = state.lock().unwrap().pages.get(&path).cloned();
     let (status, page) = match page {
-        Some(page) => ("200 OK", page),
+        Some(page) => (page.status, page),
         None => ("404 Not Found", Page::html("not found")),
     };
     thread::sleep(page.delay);

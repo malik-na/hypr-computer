@@ -280,11 +280,27 @@ impl ScreenChild {
         }
     }
 
+    /// Does `action` and waits for the app's response, as [`Self::act_then_settle`];
+    /// then, if the browser was in front and the input sent one of its tabs
+    /// to a new page, waits until that page has loaded (see `navigation`).
+    async fn act_and_settle(
+        &self,
+        action: Action,
+        gate: &dyn InputGate,
+    ) -> Result<(), ScreenError> {
+        let watch = self.watch_navigation().await;
+        self.act_then_settle(action, gate).await?;
+        match watch {
+            Some(watch) => self.follow_navigation(watch, gate).await,
+            None => Ok(()),
+        }
+    }
+
     /// Does `action`, asking `gate` before each of its inputs but a release,
     /// then holds the pipe until the screen has settled, so no other call
     /// sees the screen before the app has drawn its response. Refused, it
     /// releases the button it holds, if any, and fails.
-    async fn act_and_settle(
+    async fn act_then_settle(
         &self,
         action: Action,
         gate: &dyn InputGate,
@@ -322,11 +338,11 @@ impl ScreenChild {
     }
 
     /// Waits until what the apps are drawing now is on the screen, so the
-    /// next screenshot shows it.
-    pub(crate) async fn settled(&self) -> Result<(), ScreenError> {
+    /// next screenshot shows it, or `gate`'s call is stopped.
+    pub(crate) async fn settled(&self, gate: &dyn InputGate) -> Result<(), ScreenError> {
         let mut pipe = self.pipe.lock().await;
         let since = self.status_on(&mut pipe).await?.commits;
-        self.settle(&mut pipe, since, &Open).await
+        self.settle(&mut pipe, since, gate).await
     }
 
     async fn ask_on(
@@ -533,7 +549,7 @@ impl ScreenProcess for ScreenChild {
 }
 
 /// A gate that lets every input through.
-struct Open;
+pub(crate) struct Open;
 
 impl InputGate for Open {
     fn ask(&self, _holds: bool) -> BoxFuture<'_, bool> {
