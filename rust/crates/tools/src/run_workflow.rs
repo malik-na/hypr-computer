@@ -56,6 +56,10 @@ impl Tool for RunWorkflow {
         spec_with(listing(&listed, names.len().saturating_sub(MAX_LISTED)))
     }
 
+    fn varies(&self) -> bool {
+        true
+    }
+
     fn effect(&self) -> Effect {
         Effect::Unchecked
     }

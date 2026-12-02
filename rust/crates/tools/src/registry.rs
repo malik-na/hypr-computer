@@ -42,11 +42,15 @@ const TOOLS: &[&dyn Tool] = &[
 pub(crate) trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     /// What `tools/list` says about the tool to `session`. A tool whose
-    /// description depends on the session's state overrides this; the
-    /// default is [`Tool::spec`].
+    /// description depends on the session's state overrides this and
+    /// [`Tool::varies`]; the default is [`Tool::spec`].
     fn spec_for(&self, session: &dyn Admit) -> ToolSpec {
         let _ = session;
         self.spec()
+    }
+    /// Whether [`Tool::spec_for`] can differ from [`Tool::spec`].
+    fn varies(&self) -> bool {
+        false
     }
     /// What the tool does, as the user's limits see it. Unless it says
     /// otherwise, a tool gives input to the app in front.
@@ -288,6 +292,18 @@ impl Registry {
     /// The tools, in registry order, for `session`'s `tools/list`.
     pub fn list_for(&self, session: &dyn Admit) -> Vec<ToolSpec> {
         self.tools.iter().map(|t| t.spec_for(session)).collect()
+    }
+
+    /// The tools whose [`Registry::list_for`] entry can differ from their
+    /// [`Registry::list`] one, by their place in registry order, as they
+    /// are for `session`.
+    pub fn varying_for(&self, session: &dyn Admit) -> Vec<(usize, ToolSpec)> {
+        self.tools
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.varies())
+            .map(|(i, t)| (i, t.spec_for(session)))
+            .collect()
     }
 
     /// Whether tool `name` only reads the screen, which read-only mode

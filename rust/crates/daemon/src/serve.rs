@@ -25,7 +25,7 @@ use crate::control;
 use crate::limits::LimitsFile;
 use crate::listen::Listening;
 use crate::log::ActionLog;
-use crate::mcp::SessionServer;
+use crate::mcp::{Catalog, SessionServer};
 use crate::owner::{NOTICES_GRACE, Owner};
 
 /// How long sessions get to wind down once the daemon is told to stop.
@@ -91,7 +91,7 @@ pub async fn run(
         profiles,
         workflows,
     );
-    let registry = Arc::new(Registry::builtin());
+    let catalog = Arc::new(Catalog::new(Registry::builtin()));
     let sessions = TaskTracker::new();
     let commands = tokio::spawn(control::serve(control, owner.clone(), log.clone()));
 
@@ -102,7 +102,7 @@ pub async fn run(
                 Ok((stream, _)) => {
                     let sweeping = log.clone();
                     tokio::task::spawn_blocking(move || sweeping.sweep());
-                    sessions.spawn(session(stream, owner.clone(), registry.clone(), log.clone(), stop.child_token()));
+                    sessions.spawn(session(stream, owner.clone(), catalog.clone(), log.clone(), stop.child_token()));
                 }
                 Err(e) => {
                     // Usually out of file descriptors; don't spin.
@@ -183,7 +183,7 @@ pub fn watch_signals() -> Result<CancellationToken, String> {
 async fn session(
     stream: UnixStream,
     owner: Owner,
-    registry: Arc<Registry>,
+    catalog: Arc<Catalog>,
     log: Arc<ActionLog>,
     stop: CancellationToken,
 ) {
@@ -191,7 +191,8 @@ async fn session(
     let Some(ticket) = owner.open(connection.clone()).await else {
         return;
     };
-    let server = SessionServer::new(Arc::new(ticket.gate(&log)), registry);
+    let ended = CancellationToken::new();
+    let server = SessionServer::new(Arc::new(ticket.gate(&log)), catalog, ended.clone());
     let hung_up = CancellationToken::new();
     let stream = Hangup {
         stream,
@@ -226,6 +227,8 @@ async fn session(
         // now, not once rmcp has waited for the calls still running.
         () = hung_up.cancelled() => EndReason::Disconnected,
     };
+    // Its requests still queued or running stop with it.
+    ended.cancel();
     ticket.end(reason);
 }
 
