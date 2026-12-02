@@ -99,7 +99,9 @@ for arch in x86_64 aarch64; do
   mkdir -p "$stage"
   for b in "${BINARIES[@]}"; do cp "$assets/artifacts/hypr-computer-linux-$arch/$b" "$stage/$b"; chmod 0755 "$stage/$b"; done
   git show "$sha:install.sh" >"$stage/install.sh"
-  tar -C "$stage" -czf "$assets/hypr-computer-linux-$arch.tar.gz" "${BINARIES[@]}" install.sh
+  # No extended attributes: macOS tar would add its own (com.apple.provenance), which GNU tar warns about
+  # on every install.
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$stage" -czf "$assets/hypr-computer-linux-$arch.tar.gz" "${BINARIES[@]}" install.sh
   files+=("$assets/hypr-computer-linux-$arch.tar.gz")
 done
 
