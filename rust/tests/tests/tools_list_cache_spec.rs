@@ -165,7 +165,7 @@ fn a_read_only_session_gets_the_same_tools_marked_the_same_way() {
     let normal = list(&mut before);
 
     let ran = hypr_computer(&env, &["allow", "--read-only"]);
-    assert!(ran.success(), "{ran:?}");
+    assert!(ran.success, "allow failed: {}", ran.stderr);
 
     // The session that was already running, and one that starts now.
     let mut after = started(&env);
