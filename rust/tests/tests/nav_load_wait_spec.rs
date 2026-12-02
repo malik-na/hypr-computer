@@ -20,11 +20,15 @@
 #[path = "../spec26/mod.rs"]
 mod spec26;
 
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use spec26::web::Page;
-use spec26::{Agent, BLUE, CYAN, GREEN, HEIGHT, Image, MAGENTA, ORANGE, WIDTH, YELLOW, css};
+use spec26::{Agent, BLUE, CYAN, GREEN, HEIGHT, Image, MAGENTA, ORANGE, RED, WIDTH, YELLOW, css};
 
 /// How long the second page's server takes to answer: well past every
 /// wait for a still screen there is (the screen's own after input, about a
@@ -487,4 +491,332 @@ fn input_to_an_app_that_is_not_the_browser_returns_without_a_wait() {
 fn foot_installed() -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join("foot").is_file()))
+}
+
+// ---- The fixes asked for in review (#216) ----
+
+/// How much longer than `QUICK` input may take that starts a navigation
+/// which ends at once without a document (a 204): the navigation's own
+/// round trip, and the two frames to paint.
+const ENDS_AT_ONCE: Duration = Duration::from_millis(1500);
+
+/// A 204 to a link click: the navigation ends without a new document, so
+/// the click returns about as fast as one that starts nothing, the page
+/// unchanged. (A guard: passes on the first version of the code too.)
+#[test]
+fn a_link_answered_with_no_content_returns_at_once_on_the_same_page() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+    a.web.page("/start", link_page("/nothing"));
+    a.web
+        .page("/nothing", Page::html("").status("204 No Content"));
+    open_orange(&mut a, "/start");
+
+    let (reply, took) = timed(
+        &mut a,
+        "click",
+        json!({"x": MID.0, "y": MID.1, "screenshot": true}),
+    );
+    assert!(
+        !a.web.requests_for("/nothing").is_empty(),
+        "the link wasn't followed; the browser asked for {:?}",
+        a.web.paths()
+    );
+    let shot = image(&reply);
+    assert!(
+        took < ENDS_AT_ONCE,
+        "a click on a link answered 204 No Content took {took:?}: its navigation \
+         ended at once"
+    );
+    assert!(
+        shot.shows(ORANGE),
+        "after a 204 the page stays as it was (orange): {shot:?}"
+    );
+}
+
+/// A link to a page that redirects (302) to the slow page: the redirect is
+/// the same navigation, and the click waits for the page it ends on. (A
+/// guard: passes on the first version of the code too.)
+#[test]
+fn a_link_that_redirects_waits_for_the_page_it_ends_on() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+    a.web.page("/start", link_page("/moved"));
+    a.web.page(
+        "/moved",
+        Page::html("")
+            .status("302 Found")
+            .header("Location: /arrived"),
+    );
+    a.web.page("/arrived", slow_page());
+    open_orange(&mut a, "/start");
+
+    let (reply, took) = timed(
+        &mut a,
+        "click",
+        json!({"x": MID.0, "y": MID.1, "screenshot": true}),
+    );
+    assert_arrived(&a, "click on a redirecting link", &image(&reply), took);
+    assert!(
+        !a.web.requests_for("/moved").is_empty(),
+        "the browser never asked for the redirecting page: {:?}",
+        a.web.paths()
+    );
+}
+
+/// The address bar: ctrl+l, the URL of the slow page typed in, then Return,
+/// which returns with that page on the screen. (A guard: passes on the
+/// first version of the code too.)
+#[test]
+fn return_in_the_address_bar_returns_with_the_page_on_screen() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+    a.web.page("/start", link_page("/elsewhere"));
+    a.web.page("/arrived", slow_page());
+    open_orange(&mut a, "/start");
+
+    a.shim.ok("key", json!({"keys": "ctrl+l"}));
+    a.shim.ok("type", json!({"text": a.web.url("/arrived")}));
+    let (reply, took) = timed(&mut a, "key", json!({"keys": "Return", "screenshot": true}));
+    assert_arrived(&a, "key Return in the address bar", &image(&reply), took);
+}
+
+/// A stop while a click waits for the slow page it started ends the click
+/// within a second, "Stopped by the user", not when the page loads. (A
+/// guard on the wait for `load`, which already looks for a stop; the fix
+/// adds the round trips and the paint wait, which this can't time.)
+#[test]
+fn a_stop_while_waiting_for_a_load_ends_the_call_at_once() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+    a.web.page("/start", link_page("/arrived"));
+    a.web.page("/arrived", slow_page());
+    open_orange(&mut a, "/start");
+    let cli = cli();
+
+    let (reply, stopped) = thread::scope(|s| {
+        let shim = &mut a.shim;
+        let clicked = s.spawn(move || shim.call("click", json!({"x": MID.0, "y": MID.1})));
+        // Well into the wait for the load: the screen settled long ago.
+        thread::sleep(Duration::from_millis(2000));
+        let ran = a
+            .env
+            .command(&cli)
+            .arg("stop")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "`hypr-computer stop` failed: {ran:?}");
+        let stopped = Instant::now();
+        (clicked.join().unwrap(), stopped.elapsed())
+    });
+    let text = reply.text();
+    assert!(
+        reply.is_error() && text.contains("Stopped by the user"),
+        "a click stopped while it waited for a load must answer \"Stopped by the \
+         user\"; it got {}",
+        reply.raw
+    );
+    assert!(
+        stopped < Duration::from_secs(1),
+        "the click ended {stopped:?} after `hypr-computer stop` returned: a stop ends \
+         the wait for a load at once"
+    );
+}
+
+/// The page the agent keeps open in a private window, so the browser has a
+/// window left when its normal tab goes; all `colour`, with `script`.
+fn keep_private(a: &mut Agent, path: &str, colour: spec26::Rgb, script: &str) {
+    a.web.page(path, Page::solid("Private", colour, script));
+    a.shim.ok(
+        "open_url",
+        json!({"url": a.web.url(path), "private": true, "screenshot": false}),
+    );
+}
+
+/// The tab a click is waiting on crashes (the test kills the browser's
+/// renderers) 1 s in, while the slow page it asked for is still on its
+/// way: the click returns well before that page would have loaded.
+/// (Fails on the first version of the code, though not by waiting out the
+/// load: the crash already ends the wait for it there, but the click then
+/// spends the whole two-frame paint wait (2 s) on the crashed tab and
+/// returns after about 3.2 s. A tab that has gone needs no paint wait.)
+#[test]
+fn a_tab_that_crashes_while_loading_ends_the_wait() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+    keep_private(&mut a, "/private", MAGENTA, "");
+    a.web.page("/start", link_page("/arrived"));
+    a.web.page("/arrived", slow_page());
+    open_orange(&mut a, "/start");
+
+    let (reply, took, killed) = thread::scope(|s| {
+        let shim = &mut a.shim;
+        let clicked = s.spawn(move || {
+            let started = Instant::now();
+            let reply = shim.call("click", json!({"x": MID.0, "y": MID.1}));
+            (reply, started.elapsed())
+        });
+        thread::sleep(Duration::from_millis(1000));
+        let renderers: Vec<u32> =
+            spec26::procs::browser_procs(a.browser.mark(), &a.browser.launches())
+                .into_iter()
+                .map(|p| p.pid)
+                .filter(|pid| spec26::procs::cmdline(*pid).contains("--type=renderer"))
+                .collect();
+        for pid in &renderers {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        let (reply, took) = clicked.join().unwrap();
+        (reply, took, renderers)
+    });
+    assert!(
+        !killed.is_empty(),
+        "found no renderer process to crash among {}",
+        spec26::procs::describe(&a.browser_procs())
+    );
+    assert!(
+        !reply.is_error(),
+        "a click whose tab crashed should still work: {}",
+        reply.raw
+    );
+    assert!(
+        took < Duration::from_secs(3),
+        "the click took {took:?}: its tab crashed 1 s in, which ends the wait for \
+         its page (served after {SLOW:?})"
+    );
+}
+
+/// The page the click is on starts loading the slow page, then closes its
+/// own tab 1.5 s later, well into the wait for that load: the click returns
+/// at once, with the agent's other (private) window on the screen. (A
+/// guard: the first version of the code returns at once too, after about
+/// 1.7 s.)
+#[test]
+fn a_tab_that_closes_while_loading_ends_the_wait() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+    keep_private(&mut a, "/private", MAGENTA, "");
+    a.web.page(
+        "/start",
+        Page::html(format!(
+            "<!doctype html><html><head><title>Start</title></head>\
+             <body style=\"margin:0\">\
+             <div id=\"go\" style=\"width:100vw;height:100vh;background:{orange}\"></div>\
+             <script>document.getElementById('go').onclick = () => {{\
+               location.href = '/arrived';\
+               setTimeout(() => window.close(), 1500);\
+             }};</script></body></html>",
+            orange = css(ORANGE),
+        )),
+    );
+    a.web.page("/arrived", slow_page());
+    open_orange(&mut a, "/start");
+
+    let (reply, took) = timed(
+        &mut a,
+        "click",
+        json!({"x": MID.0, "y": MID.1, "screenshot": true}),
+    );
+    let shot = image(&reply);
+    assert!(
+        shot.shows(MAGENTA) && !shot.shows(ORANGE),
+        "the page's tab should have closed, leaving the private window (magenta) \
+         on the screen: {shot:?}"
+    );
+    assert!(
+        took < Duration::from_secs(3),
+        "the click took {took:?}: its tab closed 1.5 s in, which ends the wait for \
+         its page (served after {SLOW:?})"
+    );
+}
+
+/// While a click waits for the slow page it started in the agent's normal
+/// tab, the agent's private tab goes to a page of its own that loads at
+/// once. The click still waits for its own page. (Fails on the first
+/// version of the code, which follows one navigation only, so the private
+/// tab's replaces the click's and the click returns on the old page.)
+#[test]
+fn a_navigation_in_another_tab_does_not_end_the_wait() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+    // The private page goes to /quick once /signal says "go".
+    a.web.page("/signal", Page::html("wait"));
+    a.web.page("/quick", Page::solid("Quick", RED, ""));
+    keep_private(
+        &mut a,
+        "/private",
+        MAGENTA,
+        "setInterval(async () => {\
+           const r = await fetch('/signal');\
+           if ((await r.text()) === 'go') location.href = '/quick';\
+         }, 100);",
+    );
+    a.web.page("/start", link_page("/arrived"));
+    a.web.page("/arrived", slow_page());
+    open_orange(&mut a, "/start");
+
+    let (reply, took) = thread::scope(|s| {
+        let shim = &mut a.shim;
+        let clicked = s.spawn(move || {
+            let started = Instant::now();
+            let reply = shim.ok("click", json!({"x": MID.0, "y": MID.1, "screenshot": true}));
+            (reply, started.elapsed())
+        });
+        thread::sleep(Duration::from_millis(1500));
+        a.web.page("/signal", Page::html("go"));
+        clicked.join().unwrap()
+    });
+    assert!(
+        !a.web.requests_for("/quick").is_empty(),
+        "the private tab never went to its own page; the browser asked for {:?}",
+        a.web.paths()
+    );
+    assert_arrived(
+        &a,
+        "click (with a navigation in the other tab)",
+        &image(&reply),
+        took,
+    );
+}
+
+/// The `hypr-computer` command, built once per test run next to the
+/// daemon.
+fn cli() -> PathBuf {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let daemon = spec26::bin("hypr-computer-daemon");
+            let dir = daemon.parent().unwrap().to_path_buf();
+            let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap();
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "--quiet", "--bins", "-p", "cli"])
+                .arg("--manifest-path")
+                .arg(workspace.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(dir.parent().unwrap())
+                .status()
+                .unwrap();
+            assert!(status.success(), "building hypr-computer failed");
+            dir.join("hypr-computer")
+        })
+        .clone()
 }
