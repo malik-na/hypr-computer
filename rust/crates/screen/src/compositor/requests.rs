@@ -25,11 +25,23 @@ pub fn read(input: impl BufRead, to_loop: &Sender<Incoming>) {
 
 fn act(state: &mut State, action: Action) -> Result<(), String> {
     match action {
-        Action::Move(to) => state.move_pointer(to),
-        Action::Click { at, button, count } => state.click(at, button, count),
+        Action::Move(to) => {
+            state.move_pointer(to)?;
+            state.note_agent_move(to);
+            Ok(())
+        }
+        Action::Click { at, button, count } => {
+            state.click(at, button, count)?;
+            state.note_agent_click(at, button, count);
+            Ok(())
+        }
         Action::Type(text) => state.type_text(&text),
         Action::Key(combo) => state.press_keys(&combo),
-        Action::Scroll { at, down, right } => state.scroll(at, down, right),
+        Action::Scroll { at, down, right } => {
+            state.scroll(at, down, right)?;
+            state.note_agent_scroll(at);
+            Ok(())
+        }
         Action::Drag { .. } => Err("a drag comes as a press, moves and a release".to_owned()),
     }
 }
@@ -78,8 +90,16 @@ pub fn answer(state: &mut State, request: Incoming, out: &mut impl Write) -> io:
             out.write_all(Reply::Status(status).line().as_bytes())?;
         }
         Ok(Request::Act(action)) => give(state, out, |state| act(state, action))?,
-        Ok(Request::Press(at)) => give(state, out, |state| state.press(at))?,
-        Ok(Request::Release(at)) => give(state, out, |state| state.release(at))?,
+        Ok(Request::Press(at)) => give(state, out, |state| {
+            state.press(at)?;
+            state.note_agent_press(at);
+            Ok(())
+        })?,
+        Ok(Request::Release(at)) => give(state, out, |state| {
+            state.release(at)?;
+            state.note_agent_release(at);
+            Ok(())
+        })?,
         Ok(Request::Windows) => {
             let json = state.window_list();
             out.write_all(Reply::Json(json.len()).line().as_bytes())?;

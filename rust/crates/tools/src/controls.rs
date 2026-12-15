@@ -3,11 +3,18 @@
 use ports::{BoxFuture, Control, Screen};
 use serde_json::{Map, Value, json};
 
+use crate::args;
 use crate::registry::{CallError, Effect, Tool, ToolOutput, ToolSpec};
 
 pub struct Controls;
 
+const DEFAULT_LIMIT: u32 = 150;
+
 impl Tool for Controls {
+    fn name(&self) -> &'static str {
+        "controls"
+    }
+
     fn spec(&self) -> ToolSpec {
         let schema = json!({
             "type": "object",
@@ -19,19 +26,24 @@ impl Tool for Controls {
                 "role": {
                     "type": "string",
                     "description": "Only list controls whose role contains this word (e.g. button, text, link, menu item)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500,
+                    "default": DEFAULT_LIMIT,
+                    "description": "Maximum controls to return (default 150)."
                 }
             }
         });
-        ToolSpec {
-            name: "controls",
-            description: "List interactive controls (buttons, fields, links, tabs, menu items) \
-                          of the app in front via its accessibility tree, with numbered ids and \
-                          center coordinates. Use `press_control` with an id or name to press or \
-                          fill a control without guessing pixels. If the app publishes no \
-                          accessibility tree, use `screenshot` instead."
-                .into(),
-            input_schema: schema.as_object().cloned().unwrap_or_default(),
-        }
+        ToolSpec::new(
+            "controls",
+            "List interactive controls (buttons, fields, links, tabs, menu items) of the \
+             app or web page in front, with numbered ids and center coordinates. Use \
+             `press_control` with an id or name to press or fill without guessing pixels. \
+             If the app publishes no accessibility tree, use `screenshot` instead.",
+            schema,
+        )
     }
 
     fn effect(&self) -> Effect {
@@ -44,14 +56,23 @@ impl Tool for Controls {
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
         Box::pin(async move {
-            let find = optional_string(&args, "find")?;
-            let role = optional_string(&args, "role")?;
+            let find = args::optional_string(&args, "find")?;
+            let role = args::optional_string(&args, "role")?;
+            let limit = args::count(&args, "limit", DEFAULT_LIMIT, (1, 500))? as usize;
             Ok(match screen.controls(find, role).await {
                 Ok(Some(list)) if list.is_empty() => {
                     ToolOutput::text("No matching accessibility controls found.")
                 }
                 Ok(Some(list)) => {
-                    let lines: Vec<String> = list.iter().map(format_control).collect();
+                    let total = list.len();
+                    let mut lines: Vec<String> =
+                        list.iter().take(limit).map(format_control).collect();
+                    if total > limit {
+                        lines.push(format!(
+                            "… ({} more controls; filter with `find` or `role`)",
+                            total - limit
+                        ));
+                    }
                     ToolOutput::text(lines.join("\n"))
                 }
                 Ok(None) => ToolOutput::text(
@@ -60,16 +81,6 @@ impl Tool for Controls {
                 Err(e) => ToolOutput::error(format!("Couldn't list controls: {e}")),
             })
         })
-    }
-}
-
-fn optional_string(args: &Map<String, Value>, name: &str) -> Result<Option<String>, CallError> {
-    match args.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok((!s.trim().is_empty()).then(|| s.clone())),
-        Some(other) => Err(CallError::InvalidArguments(format!(
-            "`{name}` must be a string, not {other}"
-        ))),
     }
 }
 

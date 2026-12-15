@@ -1,20 +1,26 @@
-//! AT-SPI2 accessibility client over the screen's private accessibility bus.
-//!
-//! Lets agents inspect controls (`controls`), read visible window text
-//! (`read_screen`), and press or fill controls by id or name (`press_control`)
-//! for apps on the isolated screen that publish an AT-SPI tree (Qt, GTK,
-//! Chromium, Firefox). Apps that publish no tree simply return `Ok(None)`.
+//! Accessibility client for the isolated screen:
+//! - Chromium DevTools (`Accessibility.getFullAXTree`) when the front window is
+//!   the session's browser — fast (~10–25 ms), works on every web app.
+//! - AT-SPI2 over the screen's private accessibility bus for native apps (Qt,
+//!   GTK, Electron) with cached D-Bus connection, DFS reading order, and GTK4
+//!   window-relative coordinate fallback.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
-use ports::{Action, Button, Control, ControlTarget, Point, PressedControl, ScreenError};
+use domain::limits::BROWSER;
+use ports::{
+    Action, Button, Control, ControlTarget, InputGate, Point, PressedControl, ScreenError,
+};
+use serde_json::{Value, json};
 use tokio::time::timeout;
-use zbus::proxy::{Builder as ProxyBuilder, CacheProperties};
-use zbus::{Connection, OwnedObjectPath, Proxy};
+use zbus::{Connection, OwnedObjectPath};
 
 use crate::SIZE;
-use crate::process::{Open, ScreenChild};
+use crate::browser::Tab;
+use crate::devtools::DevTools;
+use crate::process::ScreenChild;
 
 const REGISTRY_DEST: &str = "org.a11y.atspi.Registry";
 const ROOT_PATH: &str = "/org/a11y/atspi/accessible/root";
@@ -24,12 +30,12 @@ const ACTION_IFACE: &str = "org.a11y.atspi.Action";
 const TEXT_IFACE: &str = "org.a11y.atspi.Text";
 const EDITABLE_TEXT_IFACE: &str = "org.a11y.atspi.EditableText";
 
-/// Upper bounds for walking a single window's accessibility tree.
 const WALK_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_NODES: usize = 500;
-const MAX_DEPTH: usize = 24;
+const MAX_DEPTH: usize = 32;
 const MAX_VALUE_CHARS: usize = 160;
 const MAX_READ_BYTES: usize = 16 * 1024;
+const MAX_CDP_BOUNDS: usize = 80;
 
 // Standard AT-SPI2 state bit positions (atspi-constants.h).
 const STATE_CHECKED: u32 = 4;
@@ -43,6 +49,14 @@ const STATE_SELECTED: u32 = 23;
 const STATE_SENSITIVE: u32 = 24;
 const STATE_SHOWING: u32 = 25;
 const STATE_VISIBLE: u32 = 30;
+
+const STATE_LABELS: &[(u32, &str)] = &[
+    (STATE_FOCUSED, "focused"),
+    (STATE_CHECKED, "checked"),
+    (STATE_SELECTED, "selected"),
+    (STATE_EXPANDED, "expanded"),
+    (STATE_PRESSED, "pressed"),
+];
 
 // Standard AT-SPI2 role codes (atspi-constants.h).
 const ROLE_CHECK_BOX: u32 = 7;
@@ -81,11 +95,65 @@ pub(crate) struct A11yCache {
 #[derive(Clone)]
 struct CachedControl {
     control: Control,
-    bus: String,
-    path: OwnedObjectPath,
     enabled: bool,
-    has_action: bool,
-    has_editable: bool,
+    backend: ControlBackend,
+}
+
+#[derive(Clone)]
+enum ControlBackend {
+    AtSpi {
+        bus: String,
+        path: OwnedObjectPath,
+        has_action: bool,
+        has_editable: bool,
+    },
+    Cdp {
+        session: String,
+        backend_node_id: i64,
+        chrome_offset: (f64, f64),
+    },
+}
+
+struct RoleMeta {
+    name: &'static str,
+    interactive: bool,
+    value: bool,
+    text: bool,
+    non_interactive_text: bool,
+}
+
+fn role_meta(role: u32) -> RoleMeta {
+    let m = |name, interactive, value, text, non_interactive_text| RoleMeta {
+        name,
+        interactive,
+        value,
+        text,
+        non_interactive_text,
+    };
+    match role {
+        ROLE_PUSH_BUTTON => m("push button", true, false, true, false),
+        ROLE_TOGGLE_BUTTON => m("toggle button", true, false, false, false),
+        ROLE_CHECK_BOX => m("check box", true, false, false, false),
+        ROLE_RADIO_BUTTON => m("radio button", true, false, false, false),
+        ROLE_COMBO_BOX => m("combo box", true, true, false, false),
+        ROLE_ENTRY | ROLE_TEXT => m("text", true, true, false, false),
+        ROLE_PASSWORD_TEXT => m("password text", true, false, false, false),
+        ROLE_LINK => m("link", true, false, true, false),
+        ROLE_MENU => m("menu", true, false, false, false),
+        ROLE_MENU_ITEM => m("menu item", true, false, true, false),
+        ROLE_CHECK_MENU_ITEM => m("check menu item", true, false, false, false),
+        ROLE_RADIO_MENU_ITEM => m("radio menu item", true, false, false, false),
+        ROLE_PAGE_TAB => m("page tab", true, false, true, false),
+        ROLE_LIST_ITEM => m("list item", true, false, true, false),
+        ROLE_TREE_ITEM => m("tree item", true, false, true, false),
+        ROLE_SLIDER => m("slider", true, false, false, false),
+        ROLE_SPIN_BUTTON => m("spin button", true, true, false, false),
+        ROLE_LABEL => m("label", false, false, true, true),
+        ROLE_HEADING => m("heading", false, false, true, true),
+        ROLE_PARAGRAPH => m("paragraph", false, false, true, true),
+        ROLE_STATIC => m("static", false, false, true, true),
+        _ => m("control", false, false, false, false),
+    }
 }
 
 impl ScreenChild {
@@ -97,52 +165,43 @@ impl ScreenChild {
         let Some(entries) = self.scan_controls().await? else {
             return Ok(None);
         };
-        if let Ok(mut cache) = self.a11y.lock() {
-            cache.entries = entries.clone();
-        }
         let find_lc = find.as_deref().map(str::to_lowercase);
         let role_lc = role.as_deref().map(str::to_lowercase);
-        let filtered = entries
-            .into_iter()
-            .map(|e| e.control)
+        let filtered: Vec<Control> = entries
+            .iter()
+            .map(|e| &e.control)
             .filter(|c| {
-                let matches_role = role_lc
+                role_lc
                     .as_deref()
-                    .is_none_or(|r| c.role.to_lowercase().contains(r));
-                let matches_find = find_lc.as_deref().is_none_or(|q| {
-                    c.name.to_lowercase().contains(q)
-                        || c.value
-                            .as_deref()
-                            .is_some_and(|v| v.to_lowercase().contains(q))
-                });
-                matches_role && matches_find
+                    .is_none_or(|r| c.role.to_lowercase().contains(r))
+                    && find_lc.as_deref().is_none_or(|q| {
+                        c.name.to_lowercase().contains(q)
+                            || c.value
+                                .as_deref()
+                                .is_some_and(|v| v.to_lowercase().contains(q))
+                    })
             })
+            .cloned()
             .collect();
+        if let Ok(mut cache) = self.a11y.lock() {
+            cache.entries = entries;
+        }
         Ok(Some(filtered))
     }
 
     pub(crate) async fn read_screen_text(&self) -> Result<Option<String>, ScreenError> {
+        if let Some((devtools, tab)) = self.front_browser_tab().await
+            && let Some(lines) = cdp_read_text(&devtools, &tab).await
+        {
+            return Ok(format_lines(lines));
+        }
         let Some((conn, app_bus, app_path)) = self.front_accessible().await? else {
             return Ok(None);
         };
-        let lines = timeout(WALK_TIMEOUT, collect_text(&conn, app_bus, app_path))
+        let lines = timeout(WALK_TIMEOUT, collect_text(conn, app_bus, app_path))
             .await
             .unwrap_or_default();
-        if lines.is_empty() {
-            return Ok(None);
-        }
-        let mut out = String::new();
-        for line in lines {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            if out.len() + line.len() > MAX_READ_BYTES {
-                out.push_str("… (truncated)");
-                break;
-            }
-            out.push_str(&line);
-        }
-        Ok(Some(out))
+        Ok(format_lines(lines))
     }
 
     pub(crate) async fn press_a11y_control(
@@ -150,23 +209,19 @@ impl ScreenChild {
         target: ControlTarget,
         text: Option<String>,
         enter: bool,
+        gate: &dyn InputGate,
     ) -> Result<PressedControl, ScreenError> {
         let chosen = match target {
-            ControlTarget::Id(id) => {
-                let cached = self
-                    .a11y
-                    .lock()
-                    .ok()
-                    .and_then(|c| c.entries.iter().find(|e| e.control.id == id).cloned());
-                match cached {
-                    Some(entry) => entry,
-                    None => {
-                        return Err(ScreenError(format!(
-                            "no control #{id} in the last `controls` listing; call `controls` first"
-                        )));
-                    }
-                }
-            }
+            ControlTarget::Id(id) => self
+                .a11y
+                .lock()
+                .ok()
+                .and_then(|c| c.entries.iter().find(|e| e.control.id == id).cloned())
+                .ok_or_else(|| {
+                    ScreenError(format!(
+                        "no control #{id} in the last `controls` listing; call `controls` first"
+                    ))
+                })?,
             ControlTarget::Name(query) => {
                 let Some(entries) = self.scan_controls().await? else {
                     return Err(ScreenError(
@@ -174,10 +229,11 @@ impl ScreenChild {
                             .to_owned(),
                     ));
                 };
+                let matched = match_by_name(&entries, &query)?;
                 if let Ok(mut cache) = self.a11y.lock() {
-                    cache.entries = entries.clone();
+                    cache.entries = entries;
                 }
-                match_by_name(&entries, &query)?
+                matched
             }
         };
 
@@ -200,46 +256,210 @@ impl ScreenChild {
             )));
         }
 
+        match chosen.backend {
+            ControlBackend::Cdp {
+                session,
+                backend_node_id,
+                chrome_offset,
+            } => {
+                self.press_cdp_control(
+                    &chosen.control,
+                    &session,
+                    backend_node_id,
+                    chrome_offset,
+                    text,
+                    enter,
+                    gate,
+                )
+                .await
+            }
+            ControlBackend::AtSpi {
+                bus,
+                path,
+                has_action,
+                has_editable,
+            } => {
+                self.press_atspi_control(
+                    &chosen.control,
+                    &bus,
+                    &path,
+                    has_action,
+                    has_editable,
+                    text,
+                    enter,
+                    gate,
+                )
+                .await
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn press_cdp_control(
+        &self,
+        control: &Control,
+        session: &str,
+        backend_node_id: i64,
+        chrome_offset: (f64, f64),
+        text: Option<String>,
+        enter: bool,
+        gate: &dyn InputGate,
+    ) -> Result<PressedControl, ScreenError> {
+        let devtools = self
+            .browser
+            .lock()
+            .await
+            .as_ref()
+            .and_then(crate::browser::Browser::active_tab)
+            .map(|(d, _)| d)
+            .ok_or_else(|| ScreenError("the browser is no longer running".to_owned()))?;
+
+        // Fail-closed password check on the live DOM element before filling.
+        if text.is_some() && cdp_is_password_node(&devtools, session, backend_node_id).await {
+            return Err(ScreenError(format!(
+                "refusing to fill password/secret field #{} ({:?}); ask the user to enter it",
+                control.id, control.name
+            )));
+        }
+
+        let _ = devtools
+            .call(
+                "DOM.scrollIntoViewIfNeeded",
+                json!({"backendNodeId": backend_node_id}),
+                Some(session),
+            )
+            .await;
+
+        let center = cdp_node_center(&devtools, session, backend_node_id, chrome_offset)
+            .await
+            .or(control.center);
+
+        if let Some(new_text) = text {
+            let mut actions = Vec::with_capacity(5);
+            if let Some(at) = center {
+                actions.push(Action::Click {
+                    at,
+                    button: Button::Left,
+                    count: 1,
+                });
+            } else {
+                let _ = devtools
+                    .call(
+                        "DOM.focus",
+                        json!({"backendNodeId": backend_node_id}),
+                        Some(session),
+                    )
+                    .await;
+            }
+            actions.push(Action::Key("ctrl+a".to_owned()));
+            actions.push(Action::Key("BackSpace".to_owned()));
+            if !new_text.is_empty() {
+                actions.push(Action::Type(new_text.clone()));
+            }
+            if enter {
+                actions.push(Action::Key("Return".to_owned()));
+            }
+            self.act_batch_and_settle(actions, gate).await?;
+            let suffix = if enter { " and pressed Return" } else { "" };
+            return Ok(PressedControl {
+                summary: format!(
+                    "Filled {} {:?} (#{}, {} chars){suffix}.",
+                    control.role,
+                    control.name,
+                    control.id,
+                    new_text.chars().count()
+                ),
+            });
+        }
+
+        if let Some(at) = center {
+            self.act_and_settle(
+                Action::Click {
+                    at,
+                    button: Button::Left,
+                    count: 1,
+                },
+                gate,
+            )
+            .await?;
+            return Ok(PressedControl {
+                summary: format!(
+                    "Clicked {} {:?} (#{}) at ({}, {}).",
+                    control.role, control.name, control.id, at.x, at.y
+                ),
+            });
+        }
+
+        let before = self.status().await?.commits;
+        let clicked = cdp_dom_click(&devtools, session, backend_node_id).await;
+        if !clicked {
+            return Err(ScreenError(format!(
+                "control #{} ({} {:?}) has no visible bounds and couldn't be activated",
+                control.id, control.role, control.name
+            )));
+        }
+        let _ = self.settled_since(before, gate).await;
+        Ok(PressedControl {
+            summary: format!(
+                "Pressed {} {:?} (#{}) via browser.",
+                control.role, control.name, control.id
+            ),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn press_atspi_control(
+        &self,
+        control: &Control,
+        bus: &str,
+        path: &OwnedObjectPath,
+        has_action: bool,
+        has_editable: bool,
+        text: Option<String>,
+        enter: bool,
+        gate: &dyn InputGate,
+    ) -> Result<PressedControl, ScreenError> {
         let conn = self.connect_a11y().await?;
 
         if let Some(new_text) = text {
+            let before = self.status().await?.commits;
             let mut set_via_a11y = false;
-            if chosen.has_editable
-                && let Some(conn) = &conn
-                && set_editable_text(conn, &chosen.bus, &chosen.path, &new_text).await
+            if has_editable
+                && let Some(conn) = conn
+                && set_editable_text(conn, bus, path, &new_text).await
             {
                 set_via_a11y = true;
             }
-            if !set_via_a11y {
-                let Some(at) = chosen.control.center else {
+            if set_via_a11y {
+                if enter {
+                    self.act_and_settle(Action::Key("Return".to_owned()), gate)
+                        .await?;
+                } else {
+                    let _ = self.settled_since(before, gate).await;
+                }
+            } else {
+                let Some(at) = control.center else {
                     return Err(ScreenError(format!(
                         "couldn't fill control #{} ({:?}): it isn't editable over AT-SPI and has no screen bounds",
-                        chosen.control.id, chosen.control.name
+                        control.id, control.name
                     )));
                 };
-                self.act_and_settle(
+                let mut actions = vec![
                     Action::Click {
                         at,
                         button: Button::Left,
                         count: 1,
                     },
-                    &Open,
-                )
-                .await?;
-                self.act_and_settle(Action::Key("ctrl+a".to_owned()), &Open)
-                    .await?;
-                self.act_and_settle(Action::Key("BackSpace".to_owned()), &Open)
-                    .await?;
+                    Action::Key("ctrl+a".to_owned()),
+                    Action::Key("BackSpace".to_owned()),
+                ];
                 if !new_text.is_empty() {
-                    self.act_and_settle(Action::Type(new_text.clone()), &Open)
-                        .await?;
+                    actions.push(Action::Type(new_text.clone()));
                 }
-            }
-            if enter {
-                self.act_and_settle(Action::Key("Return".to_owned()), &Open)
-                    .await?;
-            } else {
-                let _ = self.settled(&Open).await;
+                if enter {
+                    actions.push(Action::Key("Return".to_owned()));
+                }
+                self.act_batch_and_settle(actions, gate).await?;
             }
             let via = if set_via_a11y {
                 "via AT-SPI"
@@ -250,95 +470,107 @@ impl ScreenChild {
             return Ok(PressedControl {
                 summary: format!(
                     "Filled {} {:?} (#{}, {} chars) {via}{suffix}.",
-                    chosen.control.role,
-                    chosen.control.name,
-                    chosen.control.id,
+                    control.role,
+                    control.name,
+                    control.id,
                     new_text.chars().count()
                 ),
             });
         }
 
-        // Press action (no text fill).
-        let mut pressed_via_a11y = false;
-        if chosen.has_action
-            && let Some(conn) = &conn
-            && do_action_zero(conn, &chosen.bus, &chosen.path).await
+        let before = self.status().await?.commits;
+        if has_action
+            && let Some(conn) = conn
+            && do_action_zero(conn, bus, path).await
         {
-            pressed_via_a11y = true;
-        }
-        if !pressed_via_a11y {
-            let Some(at) = chosen.control.center else {
-                return Err(ScreenError(format!(
-                    "control #{} ({} {:?}) has no AT-SPI action and no screen bounds to click",
-                    chosen.control.id, chosen.control.role, chosen.control.name
-                )));
-            };
-            self.act_and_settle(
-                Action::Click {
-                    at,
-                    button: Button::Left,
-                    count: 1,
-                },
-                &Open,
-            )
-            .await?;
+            let _ = self.settled_since(before, gate).await;
             return Ok(PressedControl {
                 summary: format!(
-                    "Clicked {} {:?} (#{}) at ({}, {}).",
-                    chosen.control.role, chosen.control.name, chosen.control.id, at.x, at.y
+                    "Pressed {} {:?} (#{}) via AT-SPI.",
+                    control.role, control.name, control.id
                 ),
             });
         }
-        let _ = self.settled(&Open).await;
+        let Some(at) = control.center else {
+            return Err(ScreenError(format!(
+                "control #{} ({} {:?}) has no AT-SPI action and no screen bounds to click",
+                control.id, control.role, control.name
+            )));
+        };
+        self.act_and_settle(
+            Action::Click {
+                at,
+                button: Button::Left,
+                count: 1,
+            },
+            gate,
+        )
+        .await?;
         Ok(PressedControl {
             summary: format!(
-                "Pressed {} {:?} (#{}) via AT-SPI.",
-                chosen.control.role, chosen.control.name, chosen.control.id
+                "Clicked {} {:?} (#{}) at ({}, {}).",
+                control.role, control.name, control.id, at.x, at.y
             ),
         })
     }
 
-    async fn connect_a11y(&self) -> Result<Option<Connection>, ScreenError> {
+    /// Returns the DevTools handle and active tab when the front window is our browser.
+    async fn front_browser_tab(&self) -> Option<(Arc<DevTools>, Tab)> {
+        let front = self.status().await.ok()?.front?;
+        if self.apps.of(front).as_deref() != Some(BROWSER) {
+            return None;
+        }
+        self.browser
+            .lock()
+            .await
+            .as_ref()
+            .and_then(crate::browser::Browser::active_tab)
+    }
+
+    async fn connect_a11y(&self) -> Result<Option<&Connection>, ScreenError> {
         let bus = self.ensure_bus().await;
         let Some(addr) = bus.a11y_address.as_deref() else {
             return Ok(None);
         };
-        match zbus::connection::Builder::address(addr).build().await {
-            Ok(conn) => Ok(Some(conn)),
-            Err(_) => Ok(None),
-        }
+        let conn = bus
+            .a11y_conn
+            .get_or_init(
+                || async move { zbus::connection::Builder::address(addr).build().await.ok() },
+            )
+            .await;
+        Ok(conn.as_ref())
     }
 
     /// Finds the AT-SPI application node matching the front window's PID.
     async fn front_accessible(
         &self,
-    ) -> Result<Option<(Connection, String, OwnedObjectPath)>, ScreenError> {
+    ) -> Result<Option<(&Connection, String, OwnedObjectPath)>, ScreenError> {
         let front_pid = self.status().await?.front;
         let Some(conn) = self.connect_a11y().await? else {
             return Ok(None);
         };
-        let Ok(children) = get_children(&conn, REGISTRY_DEST, ROOT_PATH).await else {
+        let Ok(children) = get_children(conn, REGISTRY_DEST, ROOT_PATH).await else {
             return Ok(None);
         };
         if children.is_empty() {
             return Ok(None);
         }
         if let Some(target_pid) = front_pid {
+            let mut fallback = None;
             for (bus_name, path) in &children {
-                if connection_pid(&conn, bus_name).await == Some(target_pid) {
-                    return Ok(Some((conn, bus_name.clone(), path.clone())));
+                if let Some(pid) = connection_pid(conn, bus_name).await {
+                    if pid == target_pid {
+                        return Ok(Some((conn, bus_name.clone(), path.clone())));
+                    }
+                    if fallback.is_none() && parent_pid(pid) == Some(target_pid) {
+                        fallback = Some((bus_name.clone(), path.clone()));
+                    }
                 }
             }
-            // Fallback: a child process (e.g. renderer or portal) whose parent is `target_pid`.
-            for (bus_name, path) in &children {
-                if let Some(pid) = connection_pid(&conn, bus_name).await
-                    && parent_pid(pid) == Some(target_pid)
-                {
-                    return Ok(Some((conn, bus_name.clone(), path.clone())));
-                }
+            if let Some((bus_name, path)) = fallback {
+                return Ok(Some((conn, bus_name, path)));
             }
         }
-        // If only one accessible app is registered on this isolated screen, use it.
         if children.len() == 1
             && let Some((bus_name, path)) = children.into_iter().next()
         {
@@ -348,13 +580,460 @@ impl ScreenChild {
     }
 
     async fn scan_controls(&self) -> Result<Option<Vec<CachedControl>>, ScreenError> {
+        if let Some((devtools, tab)) = self.front_browser_tab().await
+            && let Some(entries) = cdp_scan_controls(&devtools, &tab).await
+        {
+            return Ok(Some(entries));
+        }
         let Some((conn, app_bus, app_path)) = self.front_accessible().await? else {
             return Ok(None);
         };
-        let found = timeout(WALK_TIMEOUT, collect_controls(&conn, app_bus, app_path))
+        let found = timeout(WALK_TIMEOUT, collect_controls(conn, app_bus, app_path))
             .await
             .unwrap_or_default();
         Ok(Some(found))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chromium DevTools (CDP) Accessibility Bridge
+// ---------------------------------------------------------------------------
+
+async fn cdp_fetch_tree(devtools: &DevTools, session: &str) -> Option<Vec<Value>> {
+    let reply = timeout(
+        WALK_TIMEOUT,
+        devtools.call("Accessibility.getFullAXTree", json!({}), Some(session)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    reply["nodes"].as_array().cloned()
+}
+
+/// Returns `(chrome_x, chrome_y)` and a set of lowercase labels/names for any
+/// `<input type="password">` on the page.
+async fn cdp_page_meta(devtools: &DevTools, session: &str) -> ((f64, f64), HashSet<String>) {
+    let expr = r#"(() => {
+        const pw = [];
+        for (const el of document.querySelectorAll('input[type="password"]')) {
+            const label = el.getAttribute('aria-label')
+                || (el.labels && el.labels[0] && el.labels[0].textContent)
+                || el.placeholder || el.name || el.id || '';
+            if (label.trim()) pw.push(label.trim().toLowerCase());
+        }
+        return {
+            cx: Math.max(0, window.outerWidth - window.innerWidth),
+            cy: Math.max(0, window.outerHeight - window.innerHeight),
+            pw
+        };
+    })()"#;
+    let Ok(Ok(res)) = timeout(
+        Duration::from_secs(1),
+        devtools.call(
+            "Runtime.evaluate",
+            json!({"expression": expr, "returnByValue": true}),
+            Some(session),
+        ),
+    )
+    .await
+    else {
+        return ((0.0, 0.0), HashSet::new());
+    };
+    let val = &res["result"]["value"];
+    let cx = val["cx"].as_f64().unwrap_or(0.0);
+    let cy = val["cy"].as_f64().unwrap_or(0.0);
+    let pw = val["pw"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    ((cx, cy), pw)
+}
+
+async fn cdp_is_password_node(devtools: &DevTools, session: &str, backend_node_id: i64) -> bool {
+    let Ok(resolved) = devtools
+        .call(
+            "DOM.resolveNode",
+            json!({"backendNodeId": backend_node_id}),
+            Some(session),
+        )
+        .await
+    else {
+        return false;
+    };
+    let Some(object_id) = resolved["object"]["objectId"].as_str() else {
+        return false;
+    };
+    let Ok(res) = devtools
+        .call(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": object_id,
+                "functionDeclaration": "function() { return (this.type || '').toLowerCase() === 'password' || (this.getAttribute && (this.getAttribute('type') || '').toLowerCase() === 'password'); }",
+                "returnByValue": true
+            }),
+            Some(session),
+        )
+        .await
+    else {
+        return false;
+    };
+    res["result"]["value"].as_bool().unwrap_or(false)
+}
+
+async fn cdp_node_center(
+    devtools: &DevTools,
+    session: &str,
+    backend_node_id: i64,
+    (cx_off, cy_off): (f64, f64),
+) -> Option<Point> {
+    let res = timeout(
+        Duration::from_millis(300),
+        devtools.call(
+            "DOM.getContentQuads",
+            json!({"backendNodeId": backend_node_id}),
+            Some(session),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let quad = res["quads"].as_array()?.first()?.as_array()?;
+    if quad.len() < 8 {
+        return None;
+    }
+    let xs: [f64; 4] = [
+        quad[0].as_f64()?,
+        quad[2].as_f64()?,
+        quad[4].as_f64()?,
+        quad[6].as_f64()?,
+    ];
+    let ys: [f64; 4] = [
+        quad[1].as_f64()?,
+        quad[3].as_f64()?,
+        quad[5].as_f64()?,
+        quad[7].as_f64()?,
+    ];
+    let (min_x, max_x) = (
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    );
+    let (min_y, max_y) = (
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    );
+    if max_x <= min_x || max_y <= min_y {
+        return None;
+    }
+    let x = ((min_x + max_x) * 0.5 + cx_off).round() as i32;
+    let y = ((min_y + max_y) * 0.5 + cy_off).round() as i32;
+    point_on_screen(x, y)
+}
+
+async fn cdp_dom_click(devtools: &DevTools, session: &str, backend_node_id: i64) -> bool {
+    let Ok(resolved) = devtools
+        .call(
+            "DOM.resolveNode",
+            json!({"backendNodeId": backend_node_id}),
+            Some(session),
+        )
+        .await
+    else {
+        return false;
+    };
+    let Some(object_id) = resolved["object"]["objectId"].as_str() else {
+        return false;
+    };
+    devtools
+        .call(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": object_id,
+                "functionDeclaration": "function() { if (typeof this.click === 'function') { this.click(); return true; } return false; }",
+                "returnByValue": true
+            }),
+            Some(session),
+        )
+        .await
+        .ok()
+        .and_then(|v| v["result"]["value"].as_bool())
+        .unwrap_or(false)
+}
+
+fn cdp_dfs_order(nodes: &[Value]) -> Vec<&Value> {
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    let by_id: HashMap<&str, &Value> = nodes
+        .iter()
+        .filter_map(|n| Some((n["nodeId"].as_str()?, n)))
+        .collect();
+    let mut ordered = Vec::with_capacity(nodes.len().min(MAX_NODES * 2));
+    let mut stack = vec![&nodes[0]];
+    let mut seen = HashSet::new();
+    while let Some(node) = stack.pop() {
+        let Some(id) = node["nodeId"].as_str() else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        ordered.push(node);
+        if let Some(children) = node["childIds"].as_array() {
+            for cid in children.iter().rev() {
+                if let Some(child) = cid.as_str().and_then(|s| by_id.get(s)) {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+    ordered
+}
+
+fn cdp_role_label(role: &str) -> Option<&'static str> {
+    match role {
+        "button" => Some("push button"),
+        "link" => Some("link"),
+        "textbox" | "searchbox" => Some("text"),
+        "combobox" => Some("combo box"),
+        "checkbox" => Some("check box"),
+        "radio" => Some("radio button"),
+        "tab" => Some("page tab"),
+        "menuitem" => Some("menu item"),
+        "menuitemcheckbox" => Some("check menu item"),
+        "menuitemradio" => Some("radio menu item"),
+        "slider" => Some("slider"),
+        "spinbutton" => Some("spin button"),
+        "switch" => Some("toggle button"),
+        "option" => Some("list item"),
+        "treeitem" => Some("tree item"),
+        _ => None,
+    }
+}
+
+fn cdp_prop_bool(node: &Value, prop: &str) -> bool {
+    node["properties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["name"] == prop)
+        .is_some_and(|p| match &p["value"]["value"] {
+            Value::Bool(b) => *b,
+            Value::String(s) => s == "true" || s == "mixed",
+            _ => false,
+        })
+}
+
+async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedControl>> {
+    let (nodes, (chrome_offset, pw_labels)) = tokio::join!(
+        cdp_fetch_tree(devtools, &tab.session),
+        cdp_page_meta(devtools, &tab.session)
+    );
+    let nodes = nodes?;
+    let mut raw = Vec::new();
+    for node in cdp_dfs_order(&nodes) {
+        if raw.len() >= MAX_NODES {
+            break;
+        }
+        if node["ignored"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let role_raw = node["role"]["value"].as_str().unwrap_or_default();
+        let Some(role) = cdp_role_label(role_raw) else {
+            continue;
+        };
+        let Some(backend_node_id) = node["backendDOMNodeId"].as_i64() else {
+            continue;
+        };
+        let name = node["name"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let editable = matches!(
+            role_raw,
+            "textbox" | "searchbox" | "combobox" | "spinbutton"
+        ) || cdp_prop_bool(node, "editable");
+        let secret = is_secret_name(&name)
+            || (!name.is_empty() && pw_labels.contains(&name.to_lowercase()))
+            || node["value"]["value"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty() && v.chars().all(|c| c == '•' || c == '*'));
+        let value = if !secret && editable {
+            node["value"]["value"]
+                .as_str()
+                .map(truncate_value)
+                .filter(|v| !v.is_empty())
+        } else {
+            None
+        };
+        if name.is_empty() && value.is_none() && !editable && !secret {
+            continue;
+        }
+        let disabled = cdp_prop_bool(node, "disabled");
+        let mut states = Vec::new();
+        for (prop, label) in [
+            ("focused", "focused"),
+            ("checked", "checked"),
+            ("selected", "selected"),
+            ("expanded", "expanded"),
+            ("pressed", "pressed"),
+        ] {
+            if cdp_prop_bool(node, prop) {
+                states.push(label.to_owned());
+            }
+        }
+        if editable {
+            states.push("editable".to_owned());
+        }
+        if disabled {
+            states.push("disabled".to_owned());
+        }
+        if secret {
+            states.push("secret".to_owned());
+        }
+        let id = u32::try_from(raw.len() + 1).unwrap_or(u32::MAX);
+        raw.push(CachedControl {
+            control: Control {
+                id,
+                role: role.to_owned(),
+                name,
+                value,
+                center: None,
+                states,
+                secret,
+            },
+            enabled: !disabled,
+            backend: ControlBackend::Cdp {
+                session: tab.session.clone(),
+                backend_node_id,
+                chrome_offset,
+            },
+        });
+    }
+
+    // Resolve viewport centers for the first MAX_CDP_BOUNDS controls.
+    for entry in raw.iter_mut().take(MAX_CDP_BOUNDS) {
+        if let ControlBackend::Cdp {
+            session,
+            backend_node_id,
+            chrome_offset,
+        } = &entry.backend
+        {
+            entry.control.center =
+                cdp_node_center(devtools, session, *backend_node_id, *chrome_offset).await;
+        }
+    }
+    Some(raw)
+}
+
+async fn cdp_read_text(devtools: &DevTools, tab: &Tab) -> Option<Vec<String>> {
+    let (nodes, (_, pw_labels)) = tokio::join!(
+        cdp_fetch_tree(devtools, &tab.session),
+        cdp_page_meta(devtools, &tab.session)
+    );
+    let nodes = nodes?;
+    let mut lines: Vec<String> = Vec::new();
+    for node in cdp_dfs_order(&nodes) {
+        if node["ignored"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let role = node["role"]["value"].as_str().unwrap_or_default();
+        if !matches!(
+            role,
+            "StaticText" | "heading" | "paragraph" | "link" | "button" | "tab" | "menuitem"
+        ) {
+            continue;
+        }
+        let text = node["name"]["value"].as_str().unwrap_or_default().trim();
+        if text.is_empty()
+            || is_secret_name(text)
+            || pw_labels.contains(&text.to_lowercase())
+            || text.chars().all(|c| c == '•')
+        {
+            continue;
+        }
+        if lines.last().map(String::as_str) != Some(text) {
+            lines.push(text.to_owned());
+        }
+    }
+    Some(lines)
+}
+
+// ---------------------------------------------------------------------------
+// Native AT-SPI2 Tree Walk (DFS pre-order, direct D-Bus calls, GTK4 fallback)
+// ---------------------------------------------------------------------------
+
+struct NodeInfo {
+    role: u32,
+    states: Vec<u32>,
+    ifaces: Vec<String>,
+    name: String,
+    children: Vec<(String, OwnedObjectPath)>,
+}
+
+async fn fetch_node(conn: &Connection, bus: &str, path: &str) -> Option<NodeInfo> {
+    let (role, states, ifaces, name, children) = tokio::join!(
+        async {
+            call_dbus_reply(conn, bus, path, ACCESSIBLE_IFACE, "GetRole")
+                .await?
+                .body()
+                .deserialize::<u32>()
+        },
+        async {
+            call_dbus_reply(conn, bus, path, ACCESSIBLE_IFACE, "GetState")
+                .await?
+                .body()
+                .deserialize::<Vec<u32>>()
+        },
+        async {
+            call_dbus_reply(conn, bus, path, ACCESSIBLE_IFACE, "GetInterfaces")
+                .await?
+                .body()
+                .deserialize::<Vec<String>>()
+        },
+        get_name(conn, bus, path),
+        get_children(conn, bus, path),
+    );
+    Some(NodeInfo {
+        role: role.ok()?,
+        states: states.unwrap_or_default(),
+        ifaces: ifaces.unwrap_or_default(),
+        name: name.unwrap_or_default(),
+        children: children.unwrap_or_default(),
+    })
+}
+
+fn node_visible(role: u32, states: &[u32], depth: usize) -> bool {
+    if has_state(states, STATE_DEFUNCT) {
+        return false;
+    }
+    let is_container = matches!(
+        role,
+        ROLE_APPLICATION | ROLE_FRAME | ROLE_WINDOW | ROLE_DOCUMENT_WEB
+    );
+    depth <= 1
+        || is_container
+        || has_state(states, STATE_SHOWING)
+        || has_state(states, STATE_VISIBLE)
+}
+
+fn push_children(
+    stack: &mut Vec<(String, OwnedObjectPath, usize)>,
+    parent_bus: &str,
+    children: Vec<(String, OwnedObjectPath)>,
+    depth: usize,
+) {
+    // Push in reverse so `pop()` visits children in true DFS document order.
+    for (cbus, cpath) in children.into_iter().rev() {
+        let target_bus = if cbus.is_empty() {
+            parent_bus.to_owned()
+        } else {
+            cbus
+        };
+        stack.push((target_bus, cpath, depth + 1));
     }
 }
 
@@ -364,60 +1043,45 @@ async fn collect_controls(
     root_path: OwnedObjectPath,
 ) -> Vec<CachedControl> {
     let mut out = Vec::new();
-    let mut queue = VecDeque::new();
-    queue.push_back((root_bus, root_path, 0usize));
+    let mut stack = vec![(root_bus, root_path, 0usize)];
     let mut visited = 0usize;
 
-    while let Some((bus, path, depth)) = queue.pop_front() {
-        if visited >= MAX_NODES || depth > MAX_DEPTH {
+    while let Some((bus, path, depth)) = stack.pop() {
+        if visited >= MAX_NODES {
             break;
+        }
+        if depth > MAX_DEPTH {
+            continue;
         }
         visited += 1;
 
-        let Ok(role) = get_role(conn, &bus, path.as_str()).await else {
+        let Some(node) = fetch_node(conn, &bus, path.as_str()).await else {
             continue;
         };
-        let states = get_states(conn, &bus, path.as_str())
-            .await
-            .unwrap_or_default();
-        if has_state(&states, STATE_DEFUNCT) {
+        if !node_visible(node.role, &node.states, depth) {
             continue;
         }
+
+        let has_action = node.ifaces.iter().any(|i| i == ACTION_IFACE);
+        let has_editable = node.ifaces.iter().any(|i| i == EDITABLE_TEXT_IFACE);
+        let has_text = node.ifaces.iter().any(|i| i == TEXT_IFACE);
+        let has_component = node.ifaces.iter().any(|i| i == COMPONENT_IFACE);
         let is_container = matches!(
-            role,
+            node.role,
             ROLE_APPLICATION | ROLE_FRAME | ROLE_WINDOW | ROLE_DOCUMENT_WEB
         );
-        if depth > 1
-            && !is_container
-            && !has_state(&states, STATE_SHOWING)
-            && !has_state(&states, STATE_VISIBLE)
-        {
-            continue;
-        }
-
-        let ifaces = get_interfaces(conn, &bus, path.as_str())
-            .await
-            .unwrap_or_default();
-        let has_action = ifaces.iter().any(|i| i == ACTION_IFACE);
-        let has_editable = ifaces.iter().any(|i| i == EDITABLE_TEXT_IFACE);
-        let has_text = ifaces.iter().any(|i| i == TEXT_IFACE);
-        let has_component = ifaces.iter().any(|i| i == COMPONENT_IFACE);
-
-        let name = get_name(conn, &bus, path.as_str())
-            .await
-            .unwrap_or_default();
-        let is_non_interactive_text = matches!(
-            role,
-            ROLE_LABEL | ROLE_STATIC | ROLE_PARAGRAPH | ROLE_HEADING
-        );
-        let editable = has_editable || has_state(&states, STATE_EDITABLE);
-        let interactive = is_interactive_role(role)
+        let meta = role_meta(node.role);
+        let editable = has_editable || has_state(&node.states, STATE_EDITABLE);
+        let interactive = meta.interactive
             || editable
-            || (has_action && !is_container && !is_non_interactive_text && !name.trim().is_empty());
+            || (has_action
+                && !is_container
+                && !meta.non_interactive_text
+                && !node.name.trim().is_empty());
 
-        if interactive && (depth > 0) {
-            let secret = is_secret_control(role, &name);
-            let value = if has_text && !secret && is_value_role(role, editable) {
+        if interactive && depth > 0 {
+            let secret = node.role == ROLE_PASSWORD_TEXT || is_secret_name(&node.name);
+            let value = if has_text && !secret && (editable || meta.value) {
                 get_text(conn, &bus, path.as_str())
                     .await
                     .ok()
@@ -431,23 +1095,13 @@ async fn collect_controls(
             } else {
                 None
             };
-            let enabled = has_state(&states, STATE_ENABLED) || has_state(&states, STATE_SENSITIVE);
-            let mut state_labels = Vec::new();
-            if has_state(&states, STATE_FOCUSED) {
-                state_labels.push("focused".to_owned());
-            }
-            if has_state(&states, STATE_CHECKED) {
-                state_labels.push("checked".to_owned());
-            }
-            if has_state(&states, STATE_SELECTED) {
-                state_labels.push("selected".to_owned());
-            }
-            if has_state(&states, STATE_EXPANDED) {
-                state_labels.push("expanded".to_owned());
-            }
-            if has_state(&states, STATE_PRESSED) {
-                state_labels.push("pressed".to_owned());
-            }
+            let enabled =
+                has_state(&node.states, STATE_ENABLED) || has_state(&node.states, STATE_SENSITIVE);
+            let mut state_labels: Vec<String> = STATE_LABELS
+                .iter()
+                .filter(|(bit, _)| has_state(&node.states, *bit))
+                .map(|(_, label)| (*label).to_owned())
+                .collect();
             if editable {
                 state_labels.push("editable".to_owned());
             }
@@ -458,34 +1112,30 @@ async fn collect_controls(
                 state_labels.push("secret".to_owned());
             }
 
-            // Skip nameless, valueless, non-editable noise nodes.
-            if !name.trim().is_empty() || value.is_some() || editable || secret {
+            if !node.name.trim().is_empty() || value.is_some() || editable || secret {
                 let id = u32::try_from(out.len() + 1).unwrap_or(u32::MAX);
                 out.push(CachedControl {
                     control: Control {
                         id,
-                        role: role_name(role).to_owned(),
-                        name: name.trim().to_owned(),
+                        role: meta.name.to_owned(),
+                        name: node.name.trim().to_owned(),
                         value,
                         center,
                         states: state_labels,
                         secret,
                     },
-                    bus: bus.clone(),
-                    path: path.clone(),
                     enabled,
-                    has_action,
-                    has_editable,
+                    backend: ControlBackend::AtSpi {
+                        bus: bus.clone(),
+                        path: path.clone(),
+                        has_action,
+                        has_editable,
+                    },
                 });
             }
         }
 
-        if let Ok(children) = get_children(conn, &bus, path.as_str()).await {
-            for (cbus, cpath) in children {
-                let target_bus = if cbus.is_empty() { bus.clone() } else { cbus };
-                queue.push_back((target_bus, cpath, depth + 1));
-            }
-        }
+        push_children(&mut stack, &bus, node.children, depth);
     }
     out
 }
@@ -496,55 +1146,36 @@ async fn collect_text(
     root_path: OwnedObjectPath,
 ) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    let mut queue = VecDeque::new();
-    queue.push_back((root_bus, root_path, 0usize));
+    let mut stack = vec![(root_bus, root_path, 0usize)];
     let mut visited = 0usize;
 
-    while let Some((bus, path, depth)) = queue.pop_front() {
-        if visited >= MAX_NODES || depth > MAX_DEPTH {
+    while let Some((bus, path, depth)) = stack.pop() {
+        if visited >= MAX_NODES {
             break;
+        }
+        if depth > MAX_DEPTH {
+            continue;
         }
         visited += 1;
 
-        let Ok(role) = get_role(conn, &bus, path.as_str()).await else {
+        let Some(node) = fetch_node(conn, &bus, path.as_str()).await else {
             continue;
         };
-        let states = get_states(conn, &bus, path.as_str())
-            .await
-            .unwrap_or_default();
-        if has_state(&states, STATE_DEFUNCT) {
-            continue;
-        }
-        let is_container = matches!(
-            role,
-            ROLE_APPLICATION | ROLE_FRAME | ROLE_WINDOW | ROLE_DOCUMENT_WEB
-        );
-        if depth > 1
-            && !is_container
-            && !has_state(&states, STATE_SHOWING)
-            && !has_state(&states, STATE_VISIBLE)
+        if !node_visible(node.role, &node.states, depth)
+            || node.role == ROLE_PASSWORD_TEXT
+            || is_secret_name(&node.name)
         {
             continue;
         }
 
-        let name = get_name(conn, &bus, path.as_str())
-            .await
-            .unwrap_or_default();
-        if is_secret_control(role, &name) {
-            continue;
-        }
-
-        let ifaces = get_interfaces(conn, &bus, path.as_str())
-            .await
-            .unwrap_or_default();
-        let text = if ifaces.iter().any(|i| i == TEXT_IFACE) {
+        let text = if node.ifaces.iter().any(|i| i == TEXT_IFACE) {
             get_text(conn, &bus, path.as_str())
                 .await
                 .ok()
                 .map(|t| t.trim().to_owned())
                 .filter(|t| !t.is_empty())
-        } else if is_text_role(role) {
-            let trimmed = name.trim();
+        } else if role_meta(node.role).text {
+            let trimmed = node.name.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         } else {
             None
@@ -556,14 +1187,31 @@ async fn collect_text(
             lines.push(piece);
         }
 
-        if let Ok(children) = get_children(conn, &bus, path.as_str()).await {
-            for (cbus, cpath) in children {
-                let target_bus = if cbus.is_empty() { bus.clone() } else { cbus };
-                queue.push_back((target_bus, cpath, depth + 1));
-            }
-        }
+        push_children(&mut stack, &bus, node.children, depth);
     }
     lines
+}
+
+// ---------------------------------------------------------------------------
+// Shared Matching, Formatting & D-Bus Helpers
+// ---------------------------------------------------------------------------
+
+fn format_lines(lines: Vec<String>) -> Option<String> {
+    if lines.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for line in lines {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if out.len() + line.len() > MAX_READ_BYTES {
+            out.push_str("… (truncated)");
+            break;
+        }
+        out.push_str(&line);
+    }
+    Some(out)
 }
 
 fn match_by_name(entries: &[CachedControl], query: &str) -> Result<CachedControl, ScreenError> {
@@ -588,9 +1236,22 @@ fn match_by_name(entries: &[CachedControl], query: &str) -> Result<CachedControl
     };
     match matches.as_slice() {
         [only] => Ok((*only).clone()),
-        [] => Err(ScreenError(format!(
-            "no control matching {query:?}; call `controls` to see what is on screen"
-        ))),
+        [] => {
+            let available: Vec<String> = entries
+                .iter()
+                .filter(|e| !e.control.name.is_empty())
+                .take(6)
+                .map(|e| format!("#{} {:?}", e.control.id, e.control.name))
+                .collect();
+            let hint = if available.is_empty() {
+                "call `controls` to see what is on screen".to_owned()
+            } else {
+                format!("available controls include: {}", available.join(", "))
+            };
+            Err(ScreenError(format!(
+                "no control matching {query:?}; {hint}"
+            )))
+        }
         many => {
             let list: Vec<String> = many
                 .iter()
@@ -605,18 +1266,14 @@ fn match_by_name(entries: &[CachedControl], query: &str) -> Result<CachedControl
     }
 }
 
-async fn proxy_no_cache<'a>(
-    conn: &'a Connection,
-    dest: &'a str,
-    path: &'a str,
-    iface: &'a str,
-) -> zbus::Result<Proxy<'a>> {
-    ProxyBuilder::new(conn)
-        .destination(dest)
-        .path(path)
-        .interface(iface)
-        .cache_properties(CacheProperties::No)
-        .build()
+async fn call_dbus_reply(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    method: &str,
+) -> zbus::Result<zbus::Message> {
+    conn.call_method(Some(dest), path, Some(iface), method, &())
         .await
 }
 
@@ -625,62 +1282,92 @@ async fn get_children(
     dest: &str,
     path: &str,
 ) -> zbus::Result<Vec<(String, OwnedObjectPath)>> {
-    let proxy = proxy_no_cache(conn, dest, path, ACCESSIBLE_IFACE).await?;
-    proxy.call("GetChildren", &()).await
+    call_dbus_reply(conn, dest, path, ACCESSIBLE_IFACE, "GetChildren")
+        .await?
+        .body()
+        .deserialize()
 }
 
 async fn get_name(conn: &Connection, dest: &str, path: &str) -> zbus::Result<String> {
-    let proxy = proxy_no_cache(conn, dest, path, ACCESSIBLE_IFACE).await?;
-    proxy.get_property("Name").await
-}
-
-async fn get_role(conn: &Connection, dest: &str, path: &str) -> zbus::Result<u32> {
-    let proxy = proxy_no_cache(conn, dest, path, ACCESSIBLE_IFACE).await?;
-    proxy.call("GetRole", &()).await
-}
-
-async fn get_states(conn: &Connection, dest: &str, path: &str) -> zbus::Result<Vec<u32>> {
-    let proxy = proxy_no_cache(conn, dest, path, ACCESSIBLE_IFACE).await?;
-    proxy.call("GetState", &()).await
-}
-
-async fn get_interfaces(conn: &Connection, dest: &str, path: &str) -> zbus::Result<Vec<String>> {
-    let proxy = proxy_no_cache(conn, dest, path, ACCESSIBLE_IFACE).await?;
-    proxy.call("GetInterfaces", &()).await
+    let val: zbus::OwnedVariant = conn
+        .call_method(
+            Some(dest),
+            path,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(ACCESSIBLE_IFACE, "Name"),
+        )
+        .await?
+        .body()
+        .deserialize()?;
+    String::try_from(val)
 }
 
 async fn get_text(conn: &Connection, dest: &str, path: &str) -> zbus::Result<String> {
-    let proxy = proxy_no_cache(conn, dest, path, TEXT_IFACE).await?;
-    proxy.call("GetText", &(0i32, -1i32)).await
+    conn.call_method(
+        Some(dest),
+        path,
+        Some(TEXT_IFACE),
+        "GetText",
+        &(0i32, -1i32),
+    )
+    .await?
+    .body()
+    .deserialize()
 }
 
 async fn get_center(conn: &Connection, dest: &str, path: &str) -> Option<Point> {
-    let proxy = proxy_no_cache(conn, dest, path, COMPONENT_IFACE)
-        .await
-        .ok()?;
-    let (x, y, w, h): (i32, i32, i32, i32) = proxy.call("GetExtents", &(0u32)).await.ok()?;
-    if w <= 0 || h <= 0 {
-        return None;
+    // Try SCREEN (0) first, then WINDOW (1): GTK4 on Wayland often returns
+    // empty/invalid screen extents while window-relative extents match screen
+    // coords because the front toplevel is always mapped maximized at (0, 0).
+    for coord_type in [0u32, 1u32] {
+        let Ok(msg) = conn
+            .call_method(
+                Some(dest),
+                path,
+                Some(COMPONENT_IFACE),
+                "GetExtents",
+                &coord_type,
+            )
+            .await
+        else {
+            continue;
+        };
+        let Ok((x, y, w, h)): zbus::Result<(i32, i32, i32, i32)> = msg.body().deserialize() else {
+            continue;
+        };
+        if w > 0 && h > 0 {
+            let cx = x.saturating_add(w / 2);
+            let cy = y.saturating_add(h / 2);
+            if let Some(pt) = point_on_screen(cx, cy) {
+                return Some(pt);
+            }
+        }
     }
-    let cx = x.saturating_add(w / 2);
-    let cy = y.saturating_add(h / 2);
+    None
+}
+
+fn point_on_screen(x: i32, y: i32) -> Option<Point> {
     let (sw, sh) = SIZE;
-    if cx < 0 || cy < 0 {
-        return None;
-    }
-    let ux = u32::try_from(cx).ok()?;
-    let uy = u32::try_from(cy).ok()?;
+    let ux = u32::try_from(x).ok()?;
+    let uy = u32::try_from(y).ok()?;
     (ux < sw && uy < sh).then_some(Point { x: ux, y: uy })
 }
 
 async fn do_action_zero(conn: &Connection, dest: &str, path: &OwnedObjectPath) -> bool {
-    let Ok(proxy) = proxy_no_cache(conn, dest, path.as_str(), ACTION_IFACE).await else {
+    let Ok(msg) = conn
+        .call_method(
+            Some(dest),
+            path.as_str(),
+            Some(ACTION_IFACE),
+            "DoAction",
+            &0i32,
+        )
+        .await
+    else {
         return false;
     };
-    proxy
-        .call::<_, _, bool>("DoAction", &(0i32))
-        .await
-        .unwrap_or(false)
+    msg.body().deserialize::<bool>().unwrap_or(false)
 }
 
 async fn set_editable_text(
@@ -689,28 +1376,34 @@ async fn set_editable_text(
     path: &OwnedObjectPath,
     text: &str,
 ) -> bool {
-    let Ok(proxy) = proxy_no_cache(conn, dest, path.as_str(), EDITABLE_TEXT_IFACE).await else {
+    let Ok(msg) = conn
+        .call_method(
+            Some(dest),
+            path.as_str(),
+            Some(EDITABLE_TEXT_IFACE),
+            "SetTextContents",
+            &text,
+        )
+        .await
+    else {
         return false;
     };
-    proxy
-        .call::<_, _, bool>("SetTextContents", &(text))
-        .await
-        .unwrap_or(false)
+    msg.body().deserialize::<bool>().unwrap_or(false)
 }
 
 async fn connection_pid(conn: &Connection, bus_name: &str) -> Option<u32> {
-    let proxy = proxy_no_cache(
-        conn,
-        "org.freedesktop.DBus",
+    conn.call_method(
+        Some("org.freedesktop.DBus"),
         "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
+        Some("org.freedesktop.DBus"),
+        "GetConnectionUnixProcessID",
+        &bus_name,
     )
     .await
-    .ok()?;
-    proxy
-        .call("GetConnectionUnixProcessID", &(bus_name))
-        .await
-        .ok()
+    .ok()?
+    .body()
+    .deserialize()
+    .ok()
 }
 
 fn parent_pid(pid: u32) -> Option<u32> {
@@ -725,58 +1418,7 @@ fn has_state(bits: &[u32], state: u32) -> bool {
     bits.get(idx).is_some_and(|word| word & mask != 0)
 }
 
-fn is_interactive_role(role: u32) -> bool {
-    matches!(
-        role,
-        ROLE_CHECK_BOX
-            | ROLE_CHECK_MENU_ITEM
-            | ROLE_COMBO_BOX
-            | ROLE_ENTRY
-            | ROLE_LINK
-            | ROLE_LIST_ITEM
-            | ROLE_MENU
-            | ROLE_MENU_ITEM
-            | ROLE_PAGE_TAB
-            | ROLE_PASSWORD_TEXT
-            | ROLE_PUSH_BUTTON
-            | ROLE_RADIO_BUTTON
-            | ROLE_RADIO_MENU_ITEM
-            | ROLE_SLIDER
-            | ROLE_SPIN_BUTTON
-            | ROLE_TEXT
-            | ROLE_TOGGLE_BUTTON
-            | ROLE_TREE_ITEM
-    )
-}
-
-fn is_value_role(role: u32, editable: bool) -> bool {
-    editable
-        || matches!(
-            role,
-            ROLE_TEXT | ROLE_ENTRY | ROLE_SPIN_BUTTON | ROLE_COMBO_BOX
-        )
-}
-
-fn is_text_role(role: u32) -> bool {
-    matches!(
-        role,
-        ROLE_LABEL
-            | ROLE_HEADING
-            | ROLE_PARAGRAPH
-            | ROLE_STATIC
-            | ROLE_LINK
-            | ROLE_PUSH_BUTTON
-            | ROLE_MENU_ITEM
-            | ROLE_LIST_ITEM
-            | ROLE_TREE_ITEM
-            | ROLE_PAGE_TAB
-    )
-}
-
-fn is_secret_control(role: u32, name: &str) -> bool {
-    if role == ROLE_PASSWORD_TEXT {
-        return true;
-    }
+fn is_secret_name(name: &str) -> bool {
     let lc = name.to_lowercase();
     [
         "password",
@@ -797,40 +1439,10 @@ fn is_secret_control(role: u32, name: &str) -> bool {
 
 fn truncate_value(text: &str) -> String {
     let clean = text.replace('\r', "");
-    let count = clean.chars().count();
-    if count <= MAX_VALUE_CHARS {
-        clean
-    } else {
-        let mut s: String = clean.chars().take(MAX_VALUE_CHARS).collect();
-        s.push('…');
-        s
+    if clean.chars().count() <= MAX_VALUE_CHARS {
+        return clean;
     }
-}
-
-fn role_name(role: u32) -> &'static str {
-    match role {
-        ROLE_CHECK_BOX => "check box",
-        ROLE_CHECK_MENU_ITEM => "check menu item",
-        ROLE_COMBO_BOX => "combo box",
-        ROLE_ENTRY => "entry",
-        ROLE_HEADING => "heading",
-        ROLE_LABEL => "label",
-        ROLE_LINK => "link",
-        ROLE_LIST_ITEM => "list item",
-        ROLE_MENU => "menu",
-        ROLE_MENU_ITEM => "menu item",
-        ROLE_PAGE_TAB => "tab",
-        ROLE_PARAGRAPH => "paragraph",
-        ROLE_PASSWORD_TEXT => "password",
-        ROLE_PUSH_BUTTON => "button",
-        ROLE_RADIO_BUTTON => "radio button",
-        ROLE_RADIO_MENU_ITEM => "radio menu item",
-        ROLE_SLIDER => "slider",
-        ROLE_SPIN_BUTTON => "spin button",
-        ROLE_STATIC => "static",
-        ROLE_TEXT => "text",
-        ROLE_TOGGLE_BUTTON => "toggle button",
-        ROLE_TREE_ITEM => "tree item",
-        _ => "control",
-    }
+    let mut out: String = clean.chars().take(MAX_VALUE_CHARS).collect();
+    out.push('…');
+    out
 }

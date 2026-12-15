@@ -9,6 +9,10 @@ use crate::registry::{CallError, Tool, ToolOutput, ToolSpec};
 pub struct Key;
 
 impl Tool for Key {
+    fn name(&self) -> &'static str {
+        "key"
+    }
+
     fn spec(&self) -> ToolSpec {
         let schema = json!({
             "type": "object",
@@ -19,19 +23,25 @@ impl Tool for Key {
                                     of together: Return, Escape, Tab, BackSpace, Delete, Up, \
                                     Page_Down, F5, ctrl+l, ctrl+shift+t, alt+Left, super+Return.",
                 },
+                "repeat": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 1,
+                    "description": "How many times to press the key (1 to 50). Default 1.",
+                },
                 "screenshot": args::screenshot_schema(),
             },
             "required": ["keys"],
         });
-        ToolSpec {
-            name: "key",
-            description: "Press a key or key combination in the app on your screen. With \
-                          `screenshot: true`, the result also has a screenshot taken after it, so \
-                          you see the result without another call. For several actions in a row, \
-                          such as filling in a form, use `batch`: one call for all of them."
-                .into(),
-            input_schema: schema.as_object().cloned().unwrap_or_default(),
-        }
+        ToolSpec::new(
+            "key",
+            format!(
+                "Press a key or key combination in the app on your screen. {}",
+                args::INPUT_HINT
+            ),
+            schema,
+        )
     }
 
     fn takes_screenshot(&self) -> bool {
@@ -45,10 +55,17 @@ impl Tool for Key {
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
         Box::pin(async move {
             let keys = args::string(&args, "keys")?;
-            Ok(match screen.act(Action::Key(keys.clone())).await {
-                Ok(()) => ToolOutput::text(format!("Pressed {keys}.")),
-                Err(e) => ToolOutput::error(format!("Couldn't press {keys}: {e}")),
-            })
+            let repeat = args::count(&args, "repeat", 1, (1, 50))?;
+            for _ in 0..repeat {
+                if let Err(e) = screen.act(Action::Key(keys.clone())).await {
+                    return Ok(ToolOutput::error(format!("Couldn't press {keys}: {e}")));
+                }
+            }
+            Ok(ToolOutput::text(if repeat == 1 {
+                format!("Pressed {keys}.")
+            } else {
+                format!("Pressed {keys} {repeat} times.")
+            }))
         })
     }
 

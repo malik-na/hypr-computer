@@ -36,6 +36,7 @@ use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use crate::banner::{Banner, COLOUR};
+use crate::overlay::ViewOverlay;
 use crate::share::Share;
 use crate::state::{HEIGHT, State, WIDTH};
 use crate::user::ViewSeat;
@@ -81,6 +82,8 @@ pub struct View {
     pub fit: ((i32, i32), (i32, i32)),
     /// The desktop's pointer and keyboard, for taking over.
     pub seat: ViewSeat,
+    /// Live-view agent cursor and click ripples (above picture, below banner).
+    pub overlay: ViewOverlay,
     pub banner: Banner,
     /// The user's clipboard, for sharing it during a take-over.
     pub share: Share,
@@ -180,6 +183,8 @@ impl State {
             .get_toplevel(&qh, ());
         toplevel.set_title(title.to_owned());
         toplevel.set_app_id(APP_ID.to_owned());
+        let overlay = ViewOverlay::new(&compositor, &subcompositor, &shm, &window.surface, &qh)
+            .map_err(|e| failed(&e))?;
         let mut banner = Banner::new(
             &compositor,
             &subcompositor,
@@ -242,9 +247,11 @@ impl State {
             last: None,
             fit: fit(WIDTH, HEIGHT),
             seat: ViewSeat::new(seat),
+            overlay,
             banner,
             share,
         });
+        self.sync_view_overlay();
         self.flush_view();
         Ok(())
     }
@@ -266,22 +273,29 @@ impl State {
             return;
         };
         // Argb8888 is what the desktop calls Xrgb8888: B, G, R, then a byte
-        // it ignores.
-        let pixels = match self.pixels(Fourcc::Argb8888) {
-            Ok(pixels) => pixels,
+        // it ignores. Copy straight from the mapped framebuffer to shm.
+        let memory = match view.memory.try_clone() {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("hypr-computer-screen: the live view can't draw: {e}");
+                return;
+            }
+        };
+        let wrote = self.with_pixels(Fourcc::Argb8888, |pixels| {
+            memory.write_all_at(pixels, (free * FRAME_BYTES) as u64)
+        });
+        match wrote {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                eprintln!("hypr-computer-screen: the live view can't draw: {e}");
+                return;
+            }
             Err(why) => {
                 eprintln!("hypr-computer-screen: the live view can't draw: {why}");
                 return;
             }
-        };
-        let Some(view) = &mut self.view else { return };
-        if let Err(e) = view
-            .memory
-            .write_all_at(&pixels, (free * FRAME_BYTES) as u64)
-        {
-            eprintln!("hypr-computer-screen: the live view can't draw: {e}");
-            return;
         }
+        let Some(view) = &mut self.view else { return };
         view.busy[free] = true;
         view.wanted = false;
         view.shown = Some(frame);
@@ -418,8 +432,10 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
         let Some(view) = &mut state.view else { return };
         xdg.ack_configure(serial);
         view.lay_out();
+        let first = view.shown.is_none();
+        state.sync_view_overlay();
         // The first frame comes with the first layout.
-        if view.shown.is_none() {
+        if first {
             state.view_wanted();
         }
     }
@@ -471,12 +487,16 @@ impl Dispatch<wl_buffer::WlBuffer, usize> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // Index 2 is the black pixel and 3 the banner's, which are never redrawn.
+        // Indices 0..2 are the screen frames, 2..4 static pixels, 4..6 overlay ripples.
         if let wl_buffer::Event::Release = event
-            && let Some(busy) = state.view.as_mut().and_then(|v| v.busy.get_mut(*index))
+            && let Some(view) = &mut state.view
         {
-            *busy = false;
-            state.draw_view();
+            if let Some(busy) = view.busy.get_mut(*index) {
+                *busy = false;
+                state.draw_view();
+            } else {
+                view.overlay.release_buffer(*index);
+            }
         }
     }
 }

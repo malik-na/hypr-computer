@@ -139,7 +139,7 @@ impl ScreenChild {
             // A page that can't paint now still gets its turn.
             let _ = unless_stopped(gate, timeout(PAINT_TIME, paint)).await;
         }
-        self.settled(gate).await
+        self.settled_idle(gate).await
     }
 }
 
@@ -269,6 +269,12 @@ impl Watch {
             }
             // Done loading, with a new document or none.
             "Page.frameStoppedLoading" if in_main(&params["frameId"]) => {
+                if let Some(following) = &mut watched.following {
+                    following.done = true;
+                }
+            }
+            // A JS modal dialog blocks load events: return immediately so the agent sees it.
+            "Page.javascriptDialogOpening" => {
                 if let Some(following) = &mut watched.following {
                     following.done = true;
                 }

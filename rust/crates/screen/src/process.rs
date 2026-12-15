@@ -296,28 +296,48 @@ impl ScreenChild {
         action: Action,
         gate: &dyn InputGate,
     ) -> Result<(), ScreenError> {
-        let watch = self.watch_navigation().await;
-        self.act_then_settle(action, gate).await?;
+        let watch = if matches!(action, Action::Move(_)) {
+            None
+        } else {
+            self.watch_navigation().await
+        };
+        self.act_batch_then_settle(vec![action], gate).await?;
         match watch {
             Some(watch) => self.follow_navigation(watch, gate).await,
             None => Ok(()),
         }
     }
 
-    /// Does `action`, asking `gate` before each of its inputs but a release,
-    /// then holds the pipe until the screen has settled, so no other call
-    /// sees the screen before the app has drawn its response. Refused, it
-    /// releases the button it holds, if any, and fails.
-    async fn act_then_settle(
+    /// Runs a sequence of input `actions` through `gate` with a single settle
+    /// and navigation follow at the end (used by `press_control` text fill).
+    pub(crate) async fn act_batch_and_settle(
         &self,
-        action: Action,
+        actions: Vec<Action>,
         gate: &dyn InputGate,
     ) -> Result<(), ScreenError> {
+        let watch = self.watch_navigation().await;
+        self.act_batch_then_settle(actions, gate).await?;
+        match watch {
+            Some(watch) => self.follow_navigation(watch, gate).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Does `actions`, asking `gate` before each input part (except release),
+    /// waiting for the app to read between parts, and settling once at the end.
+    async fn act_batch_then_settle(
+        &self,
+        actions: Vec<Action>,
+        gate: &dyn InputGate,
+    ) -> Result<(), ScreenError> {
+        let mut all_parts = Vec::new();
+        for action in actions {
+            all_parts.extend(parts(action)?);
+        }
         let mut pipe = self.pipe.lock().await;
         let mut since = 0;
-        // Where the left button is held down.
         let mut held = None;
-        for (n, part) in parts(action)?.into_iter().enumerate() {
+        for (n, part) in all_parts.into_iter().enumerate() {
             if n > 0 {
                 self.wait_read(&mut pipe, gate).await?;
             }
@@ -345,11 +365,20 @@ impl ScreenChild {
         self.settle(&mut pipe, since, gate).await
     }
 
-    /// Waits until what the apps are drawing now is on the screen, so the
-    /// next screenshot shows it, or `gate`'s call is stopped.
-    pub(crate) async fn settled(&self, gate: &dyn InputGate) -> Result<(), ScreenError> {
+    /// Waits for apps to stop drawing (`idle >= STILL`) without the 200ms
+    /// `REACT` wait — for operations that already painted.
+    pub(crate) async fn settled_idle(&self, gate: &dyn InputGate) -> Result<(), ScreenError> {
         let mut pipe = self.pipe.lock().await;
-        let since = self.status_on(&mut pipe).await?.commits;
+        self.settle_idle(&mut pipe, gate).await
+    }
+
+    /// Waits for apps to draw past `since` and settle, or `REACT` if unchanged.
+    pub(crate) async fn settled_since(
+        &self,
+        since: u64,
+        gate: &dyn InputGate,
+    ) -> Result<(), ScreenError> {
+        let mut pipe = self.pipe.lock().await;
         self.settle(&mut pipe, since, gate).await
     }
 
@@ -451,7 +480,7 @@ impl Screen for ScreenChild {
         text: Option<String>,
         enter: bool,
     ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
-        Box::pin(self.press_a11y_control(target, text, enter))
+        Box::pin(self.press_a11y_control(target, text, enter, &Open))
     }
 }
 
@@ -531,6 +560,16 @@ impl ScreenProcess for ScreenChild {
             self.until_teardown(self.open_web_page(page, gate.as_ref()))
                 .await
         })
+    }
+
+    fn press_control_gated<'a>(
+        &'a self,
+        target: ControlTarget,
+        text: Option<String>,
+        enter: bool,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
+        Box::pin(self.press_a11y_control(target, text, enter, gate))
     }
 
     fn user_input(&self) -> BoxFuture<'_, Option<UserInput>> {

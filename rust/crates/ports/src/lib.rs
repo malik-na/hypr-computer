@@ -19,8 +19,8 @@ use domain::workflows::WorkflowName;
 /// A boxed future, so async methods can sit behind `dyn` traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Tells the time. Session lengths and, later, timeouts read the time only
-/// through this, so tests can control it.
+/// Tells the time. Session lengths and timeouts read the time only through
+/// this, so tests can control it.
 pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
 }
@@ -29,17 +29,26 @@ pub trait Clock: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Png(pub Vec<u8>);
 
-/// Why a screen couldn't do what was asked, in words for a log or an agent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScreenError(pub String);
+macro_rules! string_error {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct $name(pub String);
 
-impl fmt::Display for ScreenError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl std::error::Error for $name {}
+    };
 }
 
-impl std::error::Error for ScreenError {}
+string_error!(
+    /// Why a screen couldn't do what was asked, in words for a log or an agent.
+    ScreenError
+);
 
 /// A program to start on a screen, and its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,23 +343,28 @@ pub trait ScreenProcess: Screen {
         page: WebPage,
         gate: Arc<dyn InputGate>,
     ) -> BoxFuture<'_, Result<OpenedPage, ScreenError>>;
+    /// `Screen::press_control`, asking `gate` before any injected input so a
+    /// stop interrupts mid-flight fills or clicks.
+    fn press_control_gated<'a>(
+        &'a self,
+        target: ControlTarget,
+        text: Option<String>,
+        enter: bool,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
+        let _ = gate;
+        self.press_control(target, text, enter)
+    }
     /// `Effect::Teardown`: kills the screen and everything it started, waits
     /// until they are gone, and removes the files they leave. Needs nothing
     /// from the screen itself.
     fn teardown(&self) -> BoxFuture<'_, ()>;
 }
 
-/// Why the user's desktop couldn't do what was asked, in words for the user.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DesktopError(pub String);
-
-impl fmt::Display for DesktopError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for DesktopError {}
+string_error!(
+    /// Why the user's desktop couldn't do what was asked, in words for the user.
+    DesktopError
+);
 
 /// The user's desktop, as the live views need it: the one place that knows
 /// which desktop it is. Hyprland first; other desktops implement this later.
@@ -418,17 +432,10 @@ pub trait Notifications: Send + Sync {
     fn heard(&self) -> BoxFuture<'_, Heard>;
 }
 
-/// Why the workflow store failed, in words for the agent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkflowStoreError(pub String);
-
-impl fmt::Display for WorkflowStoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for WorkflowStoreError {}
+string_error!(
+    /// Why the workflow store failed, in words for the agent.
+    WorkflowStoreError
+);
 
 /// The saved workflows: each a folder of files, by name.
 pub trait Workflows: Send + Sync {

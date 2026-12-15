@@ -18,11 +18,28 @@ use crate::state::{HEIGHT, State, WIDTH};
 const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 
 impl State {
-    /// The screen as it is now, as a PNG.
+    /// The screen as it is now, as a PNG. Reuses the cached PNG when the
+    /// rendered frame hasn't changed, and avoids intermediate 4 MB copies.
     pub fn screenshot(&mut self) -> Result<Vec<u8>, String> {
         self.render()?;
-        // Abgr8888 is R, G, B, A in memory.
-        encode_png(&self.pixels(Fourcc::Abgr8888)?)
+        if let Some((frame, png)) = &self.last_png
+            && *frame == self.frame
+        {
+            return Ok(png.clone());
+        }
+        // Pixman's target is natively Argb8888 (B, G, R, A in memory), so
+        // reading Argb8888 skips a full 4 MB swizzle blit; GLES reads RGBA
+        // (Abgr8888) natively.
+        let (format, is_bgra) = match self.backend {
+            Backend::Pixman { .. } => (Fourcc::Argb8888, true),
+            Backend::Gles { .. } => (Fourcc::Abgr8888, false),
+        };
+        let mut rgb = std::mem::take(&mut self.rgb_scratch);
+        let encoded = self.with_pixels(format, |raw| encode_png(raw, is_bgra, &mut rgb))?;
+        self.rgb_scratch = rgb;
+        let png = encoded?;
+        self.last_png = Some((self.frame, png.clone()));
+        Ok(png)
     }
 
     /// Draws what changed on the screen since the last render, and counts
@@ -53,16 +70,21 @@ impl State {
         Ok(())
     }
 
-    /// The last render's pixels, top row first, in `format`.
-    pub fn pixels(&mut self, format: Fourcc) -> Result<Vec<u8>, String> {
+    /// Passes the last render's pixels (top row first, in `format`) directly
+    /// to `f` without copying into a temporary `Vec<u8>`.
+    pub fn with_pixels<R>(
+        &mut self,
+        format: Fourcc,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, String> {
         match &mut self.backend {
-            Backend::Pixman { renderer, target } => read_back(renderer, target, format),
+            Backend::Pixman { renderer, target } => read_back(renderer, target, format, f),
             Backend::Gles { gpus, node, target } => {
                 let mut multi = gpus
                     .single_renderer(node)
                     .map_err(|e| format!("can't read the screen: {e}"))?;
                 let renderer: &mut GlesRenderer = multi.as_mut();
-                read_back(renderer, target, format)
+                read_back(renderer, target, format, f)
             }
         }
     }
@@ -102,7 +124,12 @@ where
 /// `target`'s pixels in `format`, top row first. GLES marks every read-back
 /// flipped, but an offscreen target's rows come back top first, as pixman's
 /// do (the tests check both).
-fn read_back<R, T>(renderer: &mut R, target: &mut T, format: Fourcc) -> Result<Vec<u8>, String>
+fn read_back<R, T, Out>(
+    renderer: &mut R,
+    target: &mut T,
+    format: Fourcc,
+    f: impl FnOnce(&[u8]) -> Out,
+) -> Result<Out, String>
 where
     R: ExportMem + Bind<T>,
 {
@@ -118,39 +145,41 @@ where
         .map_err(|e| format!("can't read the screen: {e}"))?;
     renderer
         .map_texture(&mapping)
-        .map(<[u8]>::to_vec)
+        .map(f)
         .map_err(|e| format!("can't read the screen: {e}"))
 }
 
-/// Encodes a whole screen of RGBA pixels as an RGB PNG: the screen is opaque,
+/// Encodes a whole screen of 4-byte pixels as an RGB PNG: the screen is opaque,
 /// so alpha would only add bytes.
-fn encode_png(rgba: &[u8]) -> Result<Vec<u8>, String> {
+fn encode_png(raw: &[u8], is_bgra: bool, rgb: &mut Vec<u8>) -> Result<Vec<u8>, String> {
     let (width, height) = screen::SIZE;
     let pixels = (width * height) as usize;
-    let rgb: Vec<u8> = rgba
+    let slice = raw
         .get(..pixels * 4)
-        .ok_or_else(|| {
-            format!(
-                "read {} bytes of the screen, not {}",
-                rgba.len(),
-                pixels * 4
-            )
-        })?
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|[r, g, b, _]| [*r, *g, *b])
-        .collect();
-    let mut png = Vec::new();
+        .ok_or_else(|| format!("read {} bytes of the screen, not {}", raw.len(), pixels * 4))?;
+    rgb.clear();
+    rgb.reserve(pixels * 3);
+    if is_bgra {
+        for &[b, g, r, _] in slice.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[r, g, b]);
+        }
+    } else {
+        for &[r, g, b, _] in slice.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&[r, g, b]);
+        }
+    }
+    let mut png = Vec::with_capacity(256 * 1024);
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::FilterType::Sub);
+    encoder.set_adaptive_filter(png::AdaptiveFilterType::NonAdaptive);
     let mut writer = encoder
         .write_header()
         .map_err(|e| format!("can't encode the screenshot: {e}"))?;
     writer
-        .write_image_data(&rgb)
+        .write_image_data(rgb)
         .map_err(|e| format!("can't encode the screenshot: {e}"))?;
     writer
         .finish()

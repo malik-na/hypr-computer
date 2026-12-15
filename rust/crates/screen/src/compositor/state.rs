@@ -26,6 +26,7 @@ use smithay::wayland::xdg_activation::XdgActivationState;
 
 use crate::backend::Backend;
 use crate::keymap::Keymap;
+use crate::overlay::AgentOverlay;
 use crate::reading::Reading;
 use crate::seat::new_seat;
 use crate::user::User;
@@ -48,6 +49,12 @@ pub struct State {
     pub views_opened: u64,
     /// The user taking the screen over from the view.
     pub user: User,
+    /// Live-view agent cursor and click ripple state.
+    pub overlay: AgentOverlay,
+    /// Cached encoded PNG for the latest rendered `self.frame`, plus reusable
+    /// scratch buffers so screenshots avoid repeated multi-MB allocations.
+    pub last_png: Option<(u64, Vec<u8>)>,
+    pub rgb_scratch: Vec<u8>,
 
     pub space: Space<Window>,
     pub output: Output,
@@ -150,6 +157,9 @@ impl State {
             view: None,
             views_opened: 0,
             user: User::default(),
+            overlay: AgentOverlay::default(),
+            last_png: None,
+            rgb_scratch: Vec::new(),
             space,
             output,
             windows: Vec::new(),
@@ -182,8 +192,12 @@ impl State {
         self.started.elapsed().as_millis() as u32
     }
 
-    /// Lets the shown app draw its next frame, if it drew since the last one.
+    /// Lets the shown app draw its next frame, if it drew since the last one,
+    /// and advances any live-view ripple animation independently of app commits.
     pub fn frame_tick(&mut self) {
+        if self.overlay.is_animating() {
+            self.tick_view_overlay();
+        }
         if !self.dirty {
             return;
         }

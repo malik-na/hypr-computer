@@ -196,9 +196,14 @@ fn unescape(line: &str) -> Option<String> {
     Some(text)
 }
 
-/// Exactly `N` words.
+/// Exactly `N` words, without heap allocation.
 fn words<const N: usize>(text: &str) -> Option<[&str; N]> {
-    text.split(' ').collect::<Vec<_>>().try_into().ok()
+    let mut parts = text.split(' ');
+    let mut out = [""; N];
+    for slot in &mut out {
+        *slot = parts.next()?;
+    }
+    parts.next().is_none().then_some(out)
 }
 
 fn point(x: &str, y: &str) -> Option<Point> {
