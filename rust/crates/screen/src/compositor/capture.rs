@@ -42,6 +42,59 @@ impl State {
         Ok(png)
     }
 
+    /// Reads a `side`×`side` 8-bit RGBA patch directly from the framebuffer at
+    /// `(left, top)` without encoding a full PNG. Pixels past the screen edge
+    /// are zeroed; opaque screen pixels get alpha 255 to match PNG decoding.
+    pub fn crop_rgba(&mut self, left: u32, top: u32, side: u32) -> Result<Vec<u8>, String> {
+        let (w, h) = screen::SIZE;
+        if side == 0 || side > w.max(h) {
+            return Err(format!("invalid crop side {side}"));
+        }
+        self.render()?;
+        let (format, is_bgra) = match self.backend {
+            Backend::Pixman { .. } => (Fourcc::Argb8888, true),
+            Backend::Gles { .. } => (Fourcc::Abgr8888, false),
+        };
+        let cw = side.min(w.saturating_sub(left));
+        let ch = side.min(h.saturating_sub(top));
+        let mut out = vec![0u8; (side * side * 4) as usize];
+        if cw == 0 || ch == 0 {
+            return Ok(out);
+        }
+        let region = Rectangle::new(
+            (left as i32, top as i32).into(),
+            (cw as i32, ch as i32).into(),
+        );
+        self.with_region_pixels(region, format, |raw| {
+            let row_bytes = (cw * 4) as usize;
+            let stride = (side * 4) as usize;
+            for row in 0..ch as usize {
+                let src = &raw[row * row_bytes..(row + 1) * row_bytes];
+                let dst = &mut out[row * stride..row * stride + row_bytes];
+                if is_bgra {
+                    for (s, d) in src
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        *d = [s[2], s[1], s[0], 255];
+                    }
+                } else {
+                    for (s, d) in src
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        *d = [s[0], s[1], s[2], 255];
+                    }
+                }
+            }
+        })?;
+        Ok(out)
+    }
+
     /// Draws what changed on the screen since the last render, and counts
     /// the renders that changed something in `self.frame`.
     pub fn render(&mut self) -> Result<(), String> {
@@ -77,14 +130,25 @@ impl State {
         format: Fourcc,
         f: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, String> {
+        let region = Rectangle::from_size((WIDTH, HEIGHT).into());
+        self.with_region_pixels(region, format, f)
+    }
+
+    /// Passes a rectangular slice of the last render's pixels to `f`.
+    pub fn with_region_pixels<R>(
+        &mut self,
+        region: Rectangle<i32, smithay::utils::Buffer>,
+        format: Fourcc,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R, String> {
         match &mut self.backend {
-            Backend::Pixman { renderer, target } => read_back(renderer, target, format, f),
+            Backend::Pixman { renderer, target } => read_back(renderer, target, region, format, f),
             Backend::Gles { gpus, node, target } => {
                 let mut multi = gpus
                     .single_renderer(node)
                     .map_err(|e| format!("can't read the screen: {e}"))?;
                 let renderer: &mut GlesRenderer = multi.as_mut();
-                read_back(renderer, target, format, f)
+                read_back(renderer, target, region, format, f)
             }
         }
     }
@@ -127,6 +191,7 @@ where
 fn read_back<R, T, Out>(
     renderer: &mut R,
     target: &mut T,
+    region: Rectangle<i32, smithay::utils::Buffer>,
     format: Fourcc,
     f: impl FnOnce(&[u8]) -> Out,
 ) -> Result<Out, String>
@@ -137,11 +202,7 @@ where
         .bind(target)
         .map_err(|e| format!("can't read the screen: {e}"))?;
     let mapping = renderer
-        .copy_framebuffer(
-            &framebuffer,
-            Rectangle::from_size((WIDTH, HEIGHT).into()),
-            format,
-        )
+        .copy_framebuffer(&framebuffer, region, format)
         .map_err(|e| format!("can't read the screen: {e}"))?;
     renderer
         .map_texture(&mapping)

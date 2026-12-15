@@ -95,11 +95,25 @@ pub fn answer(state: &mut State, request: Incoming, out: &mut impl Write) -> io:
             state.note_agent_press(at);
             Ok(())
         })?,
+        Ok(Request::Moves(points)) => give(state, out, |state| {
+            for to in points {
+                state.move_pointer(to)?;
+                state.note_agent_move(to);
+            }
+            Ok(())
+        })?,
         Ok(Request::Release(at)) => give(state, out, |state| {
             state.release(at)?;
             state.note_agent_release(at);
             Ok(())
         })?,
+        Ok(Request::Crop { left, top, side }) => match state.crop_rgba(left, top, side) {
+            Ok(rgba) => {
+                out.write_all(Reply::Raw(rgba.len()).line().as_bytes())?;
+                out.write_all(&rgba)?;
+            }
+            Err(why) => out.write_all(Reply::Error(why).line().as_bytes())?,
+        },
         Ok(Request::Windows) => {
             let json = state.window_list();
             out.write_all(Reply::Json(json.len()).line().as_bytes())?;

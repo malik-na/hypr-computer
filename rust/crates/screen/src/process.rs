@@ -7,13 +7,15 @@ use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use domain::SessionId;
 use ports::{
-    Action, AppCommand, BoxFuture, Control, ControlTarget, InputGate, Launched, OpenedPage, Png,
-    PressedControl, Screen, ScreenError, ScreenProcess, Screens, UserInput, ViewNotice, WebPage,
+    Action, AppCommand, BoxFuture, Control, ControlTarget, CropPatch, InputGate, Launched,
+    OpenedPage, Png, PressedControl, Screen, ScreenError, ScreenProcess, Screens, UserInput,
+    ViewNotice, WebPage,
 };
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -39,6 +41,8 @@ const ANSWER_TIME: Duration = Duration::from_secs(10);
 const MAX_REPLY: usize = 64 << 20;
 /// The Wayland socket's file name, in the screen's own directory.
 const SOCKET: &str = "wayland";
+/// Sentinel for [`ScreenChild::unsettled_since`] meaning no unsettled `act_fast` is pending.
+const NO_SINCE: u64 = u64::MAX;
 
 /// Starts screens as `hypr-computer-screen` processes, each with its files in
 /// a directory of its own, `<dir>/screen-<session number>/`, and its live
@@ -131,6 +135,7 @@ impl Screens for ScreenProcesses {
             proxy: self.proxy,
             bus: OnceCell::new(),
             a11y: std::sync::Mutex::new(A11yCache::default()),
+            unsettled_since: AtomicU64::new(NO_SINCE),
         }))
     }
 }
@@ -175,6 +180,8 @@ pub(crate) struct ScreenChild {
     pub(crate) bus: OnceCell<ScreenBus>,
     /// Latest accessibility controls scan, for `press_control(id=...)`.
     pub(crate) a11y: std::sync::Mutex<A11yCache>,
+    /// Earliest commit count before an unsettled `act_fast`, or [`NO_SINCE`].
+    unsettled_since: AtomicU64,
 }
 
 pub(crate) struct Pipe {
@@ -185,6 +192,7 @@ pub(crate) struct Pipe {
 /// What the screen answered.
 enum Answer {
     Png(Vec<u8>),
+    Raw(Vec<u8>),
     Status(Status),
     Done(u64),
 }
@@ -224,9 +232,21 @@ impl Pipe {
                     .map_err(|e| ScreenError(format!("can't read from the screen: {e}")))?;
                 Ok(Ok(Answer::Png(bytes)))
             }
+            (Request::Crop { .. }, Some(Reply::Raw(len))) if len <= MAX_REPLY => {
+                let mut bytes = vec![0; len];
+                self.stdout
+                    .read_exact(&mut bytes)
+                    .await
+                    .map_err(|e| ScreenError(format!("can't read from the screen: {e}")))?;
+                Ok(Ok(Answer::Raw(bytes)))
+            }
             (Request::Status, Some(Reply::Status(status))) => Ok(Ok(Answer::Status(status))),
             (
-                Request::Act(_) | Request::Press(_) | Request::Release(_) | Request::View(_),
+                Request::Act(_)
+                | Request::Press(_)
+                | Request::Moves(_)
+                | Request::Release(_)
+                | Request::View(_),
                 Some(Reply::Done(commits)),
             ) => Ok(Ok(Answer::Done(commits))),
             (_, Some(Reply::Error(why))) => Ok(Err(why)),
@@ -288,7 +308,23 @@ impl ScreenChild {
         }
     }
 
-    /// Does `action` and waits for the app's response, as [`Self::act_then_settle`];
+    async fn crop_patch(&self, x: u32, y: u32, side: u32) -> Result<CropPatch, ScreenError> {
+        let (width, height) = SIZE;
+        let start = |at: u32, size: u32| at.saturating_sub(side / 2).min(size.saturating_sub(side));
+        let (left, top) = (start(x, width), start(y, height));
+        match self
+            .ask_on(
+                &mut *self.pipe.lock().await,
+                &Request::Crop { left, top, side },
+            )
+            .await?
+        {
+            Answer::Raw(rgba) => Ok(CropPatch { left, top, rgba }),
+            _ => Err(mismatch()),
+        }
+    }
+
+    /// Does `action` and waits for the app's response, as [`Self::act_batch_then_settle`];
     /// then, if the browser was in front and the input sent one of its tabs
     /// to a new page, waits until that page has loaded (see `navigation`).
     pub(crate) async fn act_and_settle(
@@ -296,12 +332,44 @@ impl ScreenChild {
         action: Action,
         gate: &dyn InputGate,
     ) -> Result<(), ScreenError> {
-        let watch = if matches!(action, Action::Move(_)) {
+        let watch = if matches!(action, Action::Move(_) | Action::Drag(_)) {
             None
         } else {
             self.watch_navigation().await
         };
         self.act_batch_then_settle(vec![action], gate).await?;
+        match watch {
+            Some(watch) => self.follow_navigation(watch, gate).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Does `action` through `gate` and waits only for the app to read it
+    /// (skipping `settle`), recording the pre-action commit count so the final
+    /// settled step of a `batch` waits on all preceding strokes at once.
+    pub(crate) async fn act_fast(
+        &self,
+        action: Action,
+        gate: &dyn InputGate,
+    ) -> Result<(), ScreenError> {
+        let watch = if matches!(action, Action::Move(_) | Action::Drag(_)) {
+            None
+        } else {
+            self.watch_navigation().await
+        };
+        {
+            let mut pipe = self.pipe.lock().await;
+            let first = self.send_parts(&mut pipe, vec![action], gate).await?;
+            self.wait_read(&mut pipe, gate).await?;
+            if let Some(commits) = first {
+                let _ = self.unsettled_since.compare_exchange(
+                    NO_SINCE,
+                    commits,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+        }
         match watch {
             Some(watch) => self.follow_navigation(watch, gate).await,
             None => Ok(()),
@@ -330,31 +398,54 @@ impl ScreenChild {
         actions: Vec<Action>,
         gate: &dyn InputGate,
     ) -> Result<(), ScreenError> {
+        let mut pipe = self.pipe.lock().await;
+        let first = self.send_parts(&mut pipe, actions, gate).await?;
+        let pending = self.unsettled_since.swap(NO_SINCE, Ordering::AcqRel);
+        let since = if pending != NO_SINCE {
+            Some(pending)
+        } else {
+            first
+        };
+        if let Some(since) = since {
+            self.settle(&mut pipe, since, gate).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends every part of `actions` through `gate` on `pipe`, returning the
+    /// commit count before the first part was processed by the app.
+    async fn send_parts(
+        &self,
+        pipe: &mut Option<Pipe>,
+        actions: Vec<Action>,
+        gate: &dyn InputGate,
+    ) -> Result<Option<u64>, ScreenError> {
         let mut all_parts = Vec::new();
         for action in actions {
             all_parts.extend(parts(action)?);
         }
-        let mut pipe = self.pipe.lock().await;
-        let mut since = 0;
+        let mut first = None;
         let mut held = None;
         for (n, part) in all_parts.into_iter().enumerate() {
             if n > 0 {
-                self.wait_read(&mut pipe, gate).await?;
+                self.wait_read(pipe, gate).await?;
             }
             let release = matches!(part, Request::Release(_));
             if !release && !gate.ask(matches!(part, Request::Press(_))).await {
                 if let Some(at) = held {
-                    self.ask_on(&mut pipe, &Request::Release(at)).await?;
+                    self.ask_on(pipe, &Request::Release(at)).await?;
                 }
                 return Err(ScreenError("the input was stopped".to_owned()));
             }
-            since = match self.ask_on(&mut pipe, &part).await? {
+            let commits = match self.ask_on(pipe, &part).await? {
                 Answer::Done(commits) => commits,
                 _ => return Err(mismatch()),
             };
-            held = match part {
-                Request::Press(at) => Some(at),
-                Request::Act(Action::Move(at)) if held.is_some() => Some(at),
+            first.get_or_insert(commits);
+            held = match &part {
+                Request::Press(at) => Some(*at),
+                Request::Act(Action::Move(at)) if held.is_some() => Some(*at),
+                Request::Moves(pts) if held.is_some() => pts.last().copied().or(held),
                 Request::Release(_) => None,
                 _ => held,
             };
@@ -362,7 +453,7 @@ impl ScreenChild {
                 gate.released().await;
             }
         }
-        self.settle(&mut pipe, since, gate).await
+        Ok(first)
     }
 
     /// Waits for apps to stop drawing (`idle >= STILL`) without the 200ms
@@ -448,6 +539,19 @@ impl Screen for ScreenChild {
 
     fn act(&self, action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {
         Box::pin(self.act_and_settle(action, &Open))
+    }
+
+    fn act_fast(&self, action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {
+        Box::pin(self.act_fast(action, &Open))
+    }
+
+    fn reference_crop(
+        &self,
+        x: u32,
+        y: u32,
+        side: u32,
+    ) -> BoxFuture<'_, Result<Option<CropPatch>, ScreenError>> {
+        Box::pin(async move { self.crop_patch(x, y, side).await.map(Some) })
     }
 
     fn launch(&self, app: AppCommand) -> BoxFuture<'_, Result<Launched, ScreenError>> {
@@ -549,6 +653,14 @@ impl ScreenProcess for ScreenChild {
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<(), ScreenError>> {
         Box::pin(self.act_and_settle(action, gate))
+    }
+
+    fn act_fast_gated<'a>(
+        &'a self,
+        action: Action,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<(), ScreenError>> {
+        Box::pin(self.act_fast(action, gate))
     }
 
     fn open_page_gated(

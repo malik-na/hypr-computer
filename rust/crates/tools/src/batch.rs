@@ -90,8 +90,18 @@ impl Tool for Batch {
             }
             let total = steps.len();
             let mut lines = Vec::with_capacity(total);
-            for (n, step) in (1..).zip(steps) {
-                let output = match guard.call(step.action, step.args).await {
+            let mut iter = steps.into_iter().enumerate().peekable();
+            while let Some((idx, step)) = iter.next() {
+                let n = idx + 1;
+                let fast = step.action != "press_control"
+                    && iter
+                        .peek()
+                        .is_some_and(|(_, next)| next.action != "press_control");
+                let output = match if fast {
+                    guard.call_fast(step.action, step.args).await
+                } else {
+                    guard.call(step.action, step.args).await
+                } {
                     Ok(output) => output,
                     Err(e) => ToolOutput::error(e.to_string()),
                 };

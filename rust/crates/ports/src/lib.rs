@@ -128,8 +128,10 @@ pub enum Action {
     /// Moves the pointer to `at`, then turns the wheel `down` notches down
     /// and `right` notches right; negative is up or left.
     Scroll { at: Point, down: i32, right: i32 },
-    /// Presses the left button at `from`, moves to `to` and releases it.
-    Drag { from: Point, to: Point },
+    /// Presses the left button at the first point, moves through every
+    /// remaining point in order, and releases at the last. Always has at
+    /// least two points.
+    Drag(Vec<Point>),
 }
 
 /// A web page for the screen's browser to open.
@@ -193,6 +195,14 @@ pub struct PressedControl {
     pub summary: String,
 }
 
+/// A square 8-bit RGBA crop read directly from a screen's framebuffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CropPatch {
+    pub left: u32,
+    pub top: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// An agent's screen, as its tools see it.
 pub trait Screen: Send + Sync {
     /// The whole screen, as it is now.
@@ -201,6 +211,24 @@ pub trait Screen: Send + Sync {
     /// else drives, and returns once the app has drawn what it did in
     /// response, so the next screenshot shows it.
     fn act(&self, action: Action) -> BoxFuture<'_, Result<(), ScreenError>>;
+    /// Like [`Screen::act`], but returns once the app has read the input
+    /// without waiting for the screen to finish settling: used for
+    /// intermediate steps of a `batch` before the final settle.
+    fn act_fast(&self, action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {
+        self.act(action)
+    }
+    /// Reads a `side`×`side` 8-bit RGBA patch centred on `(x, y)` (clamped
+    /// inside the screen), returning `((left, top), rgba)`; `Ok(None)` falls
+    /// back to cropping a full [`Screen::screenshot`].
+    fn reference_crop(
+        &self,
+        x: u32,
+        y: u32,
+        side: u32,
+    ) -> BoxFuture<'_, Result<Option<CropPatch>, ScreenError>> {
+        let _ = (x, y, side);
+        Box::pin(async { Ok(None) })
+    }
     /// Starts an app on this screen and on no other, and waits a while for
     /// its window. The app ends with the screen, and so does all it starts.
     fn launch(&self, app: AppCommand) -> BoxFuture<'_, Result<Launched, ScreenError>>;
@@ -336,6 +364,14 @@ pub trait ScreenProcess: Screen {
         action: Action,
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<(), ScreenError>>;
+    /// `Screen::act_fast`, asking `gate` before each input.
+    fn act_fast_gated<'a>(
+        &'a self,
+        action: Action,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<(), ScreenError>> {
+        self.act_gated(action, gate)
+    }
     /// `Screen::open_page`, which opens nothing once `gate` says the call was
     /// stopped, even if the browser is still starting then.
     fn open_page_gated(
