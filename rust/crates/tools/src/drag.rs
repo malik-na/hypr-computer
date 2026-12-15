@@ -88,8 +88,16 @@ impl Tool for Drag {
                     "type": "array",
                     "minItems": 2,
                     "maxItems": MAX_POINTS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "x": {"type": "integer", "description": "Pixels from the left."},
+                            "y": {"type": "integer", "description": "Pixels from the top."}
+                        },
+                        "required": ["x", "y"]
+                    },
                     "description": "Waypoints for one continuous multi-point stroke without lifting \
-                                    the button, each [x, y] or {\"x\": x, \"y\": y} (2 to 200 points). \
+                                    the button, each {\"x\": x, \"y\": y} or [x, y] (2 to 200 points). \
                                     Use instead of x1/y1/x2/y2 for curves and drawing.",
                 },
                 "screenshot": args::screenshot_schema(),

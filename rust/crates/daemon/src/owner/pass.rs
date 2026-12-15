@@ -278,7 +278,8 @@ impl Screen for Pass {
         enter: bool,
     ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
         Box::pin(async move {
-            if self.is_stopped() {
+            if !self.ask(false).await {
+                self.abort().await;
                 return Err(self.refused());
             }
             let pressed = self

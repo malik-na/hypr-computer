@@ -188,10 +188,11 @@ impl Request {
             }
             ("crop", _) => {
                 let [left, top, side] = words(rest)?;
-                Some(Request::Crop {
+                let side: u32 = side.parse().ok()?;
+                (side > 0).then_some(Request::Crop {
                     left: left.parse().ok()?,
                     top: top.parse().ok()?,
-                    side: side.parse().ok()?,
+                    side,
                 })
             }
             ("drag", _) => {
@@ -246,6 +247,9 @@ fn point(x: &str, y: &str) -> Option<Point> {
     })
 }
 
+/// Maximum coordinate pairs accepted in one `moves` or `drag` protocol line.
+const MAX_PROTO_POINTS: usize = 1024;
+
 fn parse_points(rest: &str, min: usize) -> Option<Vec<Point>> {
     if rest.is_empty() {
         return None;
@@ -253,6 +257,9 @@ fn parse_points(rest: &str, min: usize) -> Option<Vec<Point>> {
     let mut parts = rest.split(' ');
     let mut pts = Vec::new();
     while let Some(x) = parts.next() {
+        if pts.len() >= MAX_PROTO_POINTS {
+            return None;
+        }
         let y = parts.next()?;
         pts.push(point(x, y)?);
     }

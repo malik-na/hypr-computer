@@ -86,15 +86,18 @@ impl AgentOverlay {
 /// Live-view Wayland surfaces for the agent cursor & ripple overlay.
 pub struct ViewOverlay {
     memory: File,
+    window_surface: wl_surface::WlSurface,
     cursor_surface: wl_surface::WlSurface,
     cursor_place: wl_subsurface::WlSubsurface,
     cursor_bufs: [wl_buffer::WlBuffer; 2],
     cursor_attached: bool,
+    cursor_pos: Option<(i32, i32)>,
     ripple_surface: wl_surface::WlSurface,
     ripple_place: wl_subsurface::WlSubsurface,
     ripple_bufs: [wl_buffer::WlBuffer; 2],
     ripple_busy: [bool; 2],
     ripple_attached: bool,
+    ripple_pos: Option<(i32, i32)>,
     scratch: Vec<u8>,
 }
 
@@ -160,15 +163,18 @@ impl ViewOverlay {
 
         Ok(Self {
             memory,
+            window_surface: window.clone(),
             cursor_surface,
             cursor_place,
             cursor_bufs,
             cursor_attached: false,
+            cursor_pos: None,
             ripple_surface,
             ripple_place,
             ripple_bufs,
             ripple_busy: [false; 2],
             ripple_attached: false,
+            ripple_pos: None,
             scratch: vec![0; RIPPLE_BYTES],
         })
     }
@@ -186,11 +192,13 @@ impl ViewOverlay {
             self.cursor_surface.attach(None, 0, 0);
             self.cursor_surface.commit();
             self.cursor_attached = false;
+            self.cursor_pos = None;
         }
         if self.ripple_attached {
             self.ripple_surface.attach(None, 0, 0);
             self.ripple_surface.commit();
             self.ripple_attached = false;
+            self.ripple_pos = None;
         }
     }
 
@@ -209,13 +217,27 @@ impl ViewOverlay {
             return;
         };
         let (vx, vy) = map_point(fit, pt);
-        self.cursor_place
-            .set_position(vx - HOTSPOT_X, vy - HOTSPOT_Y);
+        let ((ox, oy), (fw, fh)) = fit;
+        let max_x = (ox + fw - CURSOR_SIZE).max(ox);
+        let max_y = (oy + fh - CURSOR_SIZE).max(oy);
+        let pos = (
+            (vx - HOTSPOT_X).clamp(ox, max_x),
+            (vy - HOTSPOT_Y).clamp(oy, max_y),
+        );
+        let moved = self.cursor_pos != Some(pos);
+        if moved {
+            self.cursor_place.set_position(pos.0, pos.1);
+            self.cursor_pos = Some(pos);
+        }
         let buf = &self.cursor_bufs[usize::from(pressed)];
         self.cursor_surface.attach(Some(buf), 0, 0);
         self.cursor_surface
             .damage_buffer(0, 0, CURSOR_SIZE, CURSOR_SIZE);
         self.cursor_surface.commit();
+        if moved {
+            // `wl_subsurface::set_position` is double-buffered on the parent surface.
+            self.window_surface.commit();
+        }
         self.cursor_attached = true;
     }
 
@@ -229,14 +251,27 @@ impl ViewOverlay {
             return;
         }
         let (vx, vy) = map_point(fit, ripple.at);
-        self.ripple_place
-            .set_position(vx - RIPPLE_SIZE / 2, vy - RIPPLE_SIZE / 2);
+        let ((ox, oy), (fw, fh)) = fit;
+        let max_x = (ox + fw - RIPPLE_SIZE).max(ox);
+        let max_y = (oy + fh - RIPPLE_SIZE).max(oy);
+        let pos = (
+            (vx - RIPPLE_SIZE / 2).clamp(ox, max_x),
+            (vy - RIPPLE_SIZE / 2).clamp(oy, max_y),
+        );
+        let moved = self.ripple_pos != Some(pos);
+        if moved {
+            self.ripple_place.set_position(pos.0, pos.1);
+            self.ripple_pos = Some(pos);
+        }
         self.ripple_busy[slot] = true;
         self.ripple_surface
             .attach(Some(&self.ripple_bufs[slot]), 0, 0);
         self.ripple_surface
             .damage_buffer(0, 0, RIPPLE_SIZE, RIPPLE_SIZE);
         self.ripple_surface.commit();
+        if moved {
+            self.window_surface.commit();
+        }
         self.ripple_attached = true;
     }
 
@@ -245,6 +280,7 @@ impl ViewOverlay {
             self.ripple_surface.attach(None, 0, 0);
             self.ripple_surface.commit();
             self.ripple_attached = false;
+            self.ripple_pos = None;
         }
     }
 }
@@ -306,7 +342,9 @@ impl State {
     /// Syncs cursor subsurface position/visibility with the live view.
     pub fn sync_view_overlay(&mut self) {
         let hidden = self.user.has_screen;
-        if let Some(view) = &mut self.view {
+        if let Some(view) = &mut self.view
+            && view.configured
+        {
             view.overlay
                 .sync_cursor(view.fit, self.overlay.cursor, self.overlay.pressed, hidden);
         }
@@ -321,13 +359,17 @@ impl State {
         let elapsed = ripple.started.elapsed();
         if self.user.has_screen || elapsed >= RIPPLE_DURATION {
             self.overlay.ripple = None;
-            if let Some(view) = &mut self.view {
+            if let Some(view) = &mut self.view
+                && view.configured
+            {
                 view.overlay.clear_ripple();
             }
             return;
         }
         let progress = elapsed.as_secs_f32() / RIPPLE_DURATION.as_secs_f32();
-        if let Some(view) = &mut self.view {
+        if let Some(view) = &mut self.view
+            && view.configured
+        {
             view.overlay.draw_ripple(view.fit, ripple, progress);
         }
     }

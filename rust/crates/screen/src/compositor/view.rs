@@ -63,7 +63,10 @@ pub struct View {
     /// The screen, inside the window.
     picture: Scaled,
     placement: wl_subsurface::WlSubsurface,
+    xdg_surface: xdg_surface::XdgSurface,
     _toplevel: xdg_toplevel::XdgToplevel,
+    /// True once the desktop has sent the initial `xdg_surface::Configure`.
+    pub configured: bool,
     /// The window's size, as the desktop last asked; 0 for "any".
     size: (i32, i32),
     /// Two frames and a black pixel's worth of shared memory, so a frame can
@@ -178,9 +181,8 @@ impl State {
         let placement = subcompositor.get_subsurface(&picture.surface, &window.surface, &qh, ());
         // Frames go up as they are drawn, not with the window's own commits.
         placement.set_desync();
-        let toplevel = wm
-            .get_xdg_surface(&window.surface, &qh, ())
-            .get_toplevel(&qh, ());
+        let xdg_surface = wm.get_xdg_surface(&window.surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
         toplevel.set_title(title.to_owned());
         toplevel.set_app_id(APP_ID.to_owned());
         let overlay = ViewOverlay::new(&compositor, &subcompositor, &shm, &window.surface, &qh)
@@ -236,7 +238,9 @@ impl State {
             window,
             picture,
             placement,
+            xdg_surface,
             _toplevel: toplevel,
+            configured: false,
             size: (0, 0),
             memory,
             buffers,
@@ -251,7 +255,6 @@ impl State {
             banner,
             share,
         });
-        self.sync_view_overlay();
         self.flush_view();
         Ok(())
     }
@@ -395,6 +398,7 @@ impl View {
         }
         self.picture.surface.commit();
         self.placement.set_position(x, y);
+        self.xdg_surface.set_window_geometry(0, 0, width, height);
         self.window.viewport.set_destination(width, height);
         self.window.surface.attach(Some(&self.black), 0, 0);
         self.window.surface.damage_buffer(0, 0, 1, 1);
@@ -431,6 +435,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
         };
         let Some(view) = &mut state.view else { return };
         xdg.ack_configure(serial);
+        view.configured = true;
         view.lay_out();
         let first = view.shown.is_none();
         state.sync_view_overlay();

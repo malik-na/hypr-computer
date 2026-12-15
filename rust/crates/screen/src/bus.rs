@@ -35,8 +35,8 @@ const BUS_POLL: Duration = Duration::from_millis(10);
 pub(crate) struct ScreenBus {
     /// Address of the screen's private AT-SPI bus (`unix:path=...`), if up.
     pub(crate) a11y_address: Option<String>,
-    /// Cached client connection to the private AT-SPI bus.
-    pub(crate) a11y_conn: tokio::sync::OnceCell<Option<zbus::Connection>>,
+    /// Cached client connection to the private AT-SPI bus (reconnectable on error).
+    pub(crate) a11y_conn: tokio::sync::Mutex<Option<zbus::Connection>>,
     /// Keeps `org.a11y.Bus` and `org.a11y.Status` exported on the private
     /// session bus for the lifetime of the screen.
     _a11y_portal: Option<zbus::Connection>,
@@ -135,7 +135,7 @@ async fn start_buses(screen_dir: &Path, wayland_socket: &Path, group: Pid) -> Sc
 
     ScreenBus {
         a11y_address,
-        a11y_conn: tokio::sync::OnceCell::new(),
+        a11y_conn: tokio::sync::Mutex::new(None),
         _a11y_portal: a11y_portal,
     }
 }
@@ -344,7 +344,7 @@ async fn spawn_bus(
     }
     let mut child = cmd.spawn()?;
     let start = Instant::now();
-    while !socket.exists() {
+    while std::os::unix::net::UnixStream::connect(socket).is_err() {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(io::Error::other(format!(
                 "dbus-daemon exited ({status}) before creating {}",

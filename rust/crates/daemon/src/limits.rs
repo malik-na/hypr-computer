@@ -24,6 +24,8 @@ struct FileStamp {
     size: u64,
     mtime: i64,
     mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
 }
 
 impl FileStamp {
@@ -34,6 +36,8 @@ impl FileStamp {
             size: meta.size(),
             mtime: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
         }
     }
 }
@@ -101,19 +105,22 @@ impl LimitsFile {
             .is_some_and(|found| found == *canonical)
     }
 
+    fn clear_cache(&self) {
+        *self.cache.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// The limits as the file has them at `now`. No file: no limits. A file
     /// that can't be read or trusted counts as read-only with no app and no
     /// site allowed, so that a damaged file never lifts a limit the user set.
     pub fn load(&self, now: SystemTime) -> Limits {
-        let stamp = match fs::metadata(&self.path) {
+        let stat_stamp = match fs::metadata(&self.path) {
             Ok(meta) => FileStamp::of(&meta),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if let Ok(mut guard) = self.cache.write() {
-                    *guard = None;
-                }
+                self.clear_cache();
                 return Limits::none();
             }
             Err(e) => {
+                self.clear_cache();
                 warn!(
                     "can't read the limits in {} ({e}); agents are read-only until it can be read",
                     self.path.display()
@@ -126,16 +133,21 @@ impl LimitsFile {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .filter(|c| c.stamp == stamp)
+            .filter(|c| c.stamp == stat_stamp)
         {
             return cached.limits.clone();
         }
 
-        let mut text = String::new();
-        let read = File::open(&self.path)
-            .and_then(|file| file.take(MAX_RECORD + 1).read_to_string(&mut text));
+        // Open first, then fstat the opened handle so stamp and bytes match
+        // atomically (no stat-before-open TOCTOU).
+        let read = File::open(&self.path).and_then(|file| {
+            let stamp = FileStamp::of(&file.metadata()?);
+            let mut text = String::new();
+            file.take(MAX_RECORD + 1).read_to_string(&mut text)?;
+            Ok((stamp, text))
+        });
         match read {
-            Ok(_) => match Some(&text)
+            Ok((stamp, text)) => match Some(&text)
                 .filter(|text| text.len() as u64 <= MAX_RECORD)
                 .and_then(|text| Limits::from_record(text))
             {
@@ -147,6 +159,7 @@ impl LimitsFile {
                     limits
                 }
                 None => {
+                    self.clear_cache();
                     warn!(
                         "the limits in {} are damaged; agents are read-only until the user runs \
                          `hypr-computer allow` again",
@@ -155,8 +168,12 @@ impl LimitsFile {
                     nothing(now)
                 }
             },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Limits::none(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.clear_cache();
+                Limits::none()
+            }
             Err(e) => {
+                self.clear_cache();
                 warn!(
                     "can't read the limits in {} ({e}); agents are read-only until it can be read",
                     self.path.display()

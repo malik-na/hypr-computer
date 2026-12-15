@@ -7,7 +7,6 @@ use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -41,8 +40,6 @@ const ANSWER_TIME: Duration = Duration::from_secs(10);
 const MAX_REPLY: usize = 64 << 20;
 /// The Wayland socket's file name, in the screen's own directory.
 const SOCKET: &str = "wayland";
-/// Sentinel for [`ScreenChild::unsettled_since`] meaning no unsettled `act_fast` is pending.
-const NO_SINCE: u64 = u64::MAX;
 
 /// Starts screens as `hypr-computer-screen` processes, each with its files in
 /// a directory of its own, `<dir>/screen-<session number>/`, and its live
@@ -135,7 +132,6 @@ impl Screens for ScreenProcesses {
             proxy: self.proxy,
             bus: OnceCell::new(),
             a11y: std::sync::Mutex::new(A11yCache::default()),
-            unsettled_since: AtomicU64::new(NO_SINCE),
         }))
     }
 }
@@ -180,8 +176,6 @@ pub(crate) struct ScreenChild {
     pub(crate) bus: OnceCell<ScreenBus>,
     /// Latest accessibility controls scan, for `press_control(id=...)`.
     pub(crate) a11y: std::sync::Mutex<A11yCache>,
-    /// Earliest commit count before an unsettled `act_fast`, or [`NO_SINCE`].
-    unsettled_since: AtomicU64,
 }
 
 pub(crate) struct Pipe {
@@ -310,6 +304,10 @@ impl ScreenChild {
 
     async fn crop_patch(&self, x: u32, y: u32, side: u32) -> Result<CropPatch, ScreenError> {
         let (width, height) = SIZE;
+        let expected = (side as usize)
+            .checked_mul(side as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| ScreenError(format!("invalid crop side {side}")))?;
         let start = |at: u32, size: u32| at.saturating_sub(side / 2).min(size.saturating_sub(side));
         let (left, top) = (start(x, width), start(y, height));
         match self
@@ -319,7 +317,11 @@ impl ScreenChild {
             )
             .await?
         {
-            Answer::Raw(rgba) => Ok(CropPatch { left, top, rgba }),
+            Answer::Raw(rgba) if rgba.len() == expected => Ok(CropPatch { left, top, rgba }),
+            Answer::Raw(rgba) => Err(ScreenError(format!(
+                "the screen returned {} crop bytes, expected {expected}",
+                rgba.len()
+            ))),
             _ => Err(mismatch()),
         }
     }
@@ -345,8 +347,7 @@ impl ScreenChild {
     }
 
     /// Does `action` through `gate` and waits only for the app to read it
-    /// (skipping `settle`), recording the pre-action commit count so the final
-    /// settled step of a `batch` waits on all preceding strokes at once.
+    /// (skipping `settle`), used for intermediate steps of a `batch`.
     pub(crate) async fn act_fast(
         &self,
         action: Action,
@@ -359,16 +360,8 @@ impl ScreenChild {
         };
         {
             let mut pipe = self.pipe.lock().await;
-            let first = self.send_parts(&mut pipe, vec![action], gate).await?;
+            self.send_parts(&mut pipe, vec![action], gate).await?;
             self.wait_read(&mut pipe, gate).await?;
-            if let Some(commits) = first {
-                let _ = self.unsettled_since.compare_exchange(
-                    NO_SINCE,
-                    commits,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
-            }
         }
         match watch {
             Some(watch) => self.follow_navigation(watch, gate).await,
@@ -400,13 +393,7 @@ impl ScreenChild {
     ) -> Result<(), ScreenError> {
         let mut pipe = self.pipe.lock().await;
         let first = self.send_parts(&mut pipe, actions, gate).await?;
-        let pending = self.unsettled_since.swap(NO_SINCE, Ordering::AcqRel);
-        let since = if pending != NO_SINCE {
-            Some(pending)
-        } else {
-            first
-        };
-        if let Some(since) = since {
+        if let Some(since) = first {
             self.settle(&mut pipe, since, gate).await?;
         }
         Ok(())

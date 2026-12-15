@@ -239,9 +239,11 @@ fn closing(head: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Connects to `host` on `port` within a single shared `CONNECT_TIME` budget,
-/// never to the proxy itself.
+/// Connects to `host` on `port` within a shared `CONNECT_TIME` budget,
+/// bounding each individual address attempt so a blackholed IPv6 address
+/// still falls back to IPv4, and never connecting to the proxy itself.
 async fn connect(host: &str, port: u16, own: SocketAddr) -> Result<TcpStream, String> {
+    const PER_ADDR: Duration = Duration::from_secs(5);
     let deadline = tokio::time::Instant::now() + CONNECT_TIME;
     let addresses = tokio::time::timeout_at(deadline, lookup_host((host, port)))
         .await
@@ -254,10 +256,15 @@ async fn connect(host: &str, port: u16, own: SocketAddr) -> Result<TcpStream, St
         if address.port() == own.port() && (ip.is_loopback() || ip.is_unspecified()) {
             continue;
         }
-        match tokio::time::timeout_at(deadline, TcpStream::connect(address)).await {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(format!("connecting to {host} took too long"));
+        }
+        let attempt = deadline.min(now + PER_ADDR);
+        match tokio::time::timeout_at(attempt, TcpStream::connect(address)).await {
             Ok(Ok(site)) => return Ok(site),
             Ok(Err(e)) => last = format!("can't connect to {host}: {e}"),
-            Err(_) => return Err(format!("connecting to {host} took too long")),
+            Err(_) => last = format!("connecting to {host} took too long"),
         }
     }
     Err(last)

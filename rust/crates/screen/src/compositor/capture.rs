@@ -50,6 +50,11 @@ impl State {
         if side == 0 || side > w.max(h) {
             return Err(format!("invalid crop side {side}"));
         }
+        let side_usize = side as usize;
+        let out_bytes = side_usize
+            .checked_mul(side_usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| format!("crop side {side} overflows buffer size"))?;
         self.render()?;
         let (format, is_bgra) = match self.backend {
             Backend::Pixman { .. } => (Fourcc::Argb8888, true),
@@ -57,7 +62,7 @@ impl State {
         };
         let cw = side.min(w.saturating_sub(left));
         let ch = side.min(h.saturating_sub(top));
-        let mut out = vec![0u8; (side * side * 4) as usize];
+        let mut out = vec![0u8; out_bytes];
         if cw == 0 || ch == 0 {
             return Ok(out);
         }
@@ -66,11 +71,22 @@ impl State {
             (cw as i32, ch as i32).into(),
         );
         self.with_region_pixels(region, format, |raw| {
-            let row_bytes = (cw * 4) as usize;
-            let stride = (side * 4) as usize;
+            let row_bytes = (cw as usize) * 4;
+            let stride = side_usize * 4;
+            let needed = (ch as usize) * row_bytes;
+            if raw.len() < needed {
+                return Err(format!(
+                    "read {} crop bytes from the screen, not {needed}",
+                    raw.len()
+                ));
+            }
             for row in 0..ch as usize {
-                let src = &raw[row * row_bytes..(row + 1) * row_bytes];
-                let dst = &mut out[row * stride..row * stride + row_bytes];
+                let Some(src) = raw.get(row * row_bytes..(row + 1) * row_bytes) else {
+                    return Err("crop readback truncated".to_owned());
+                };
+                let Some(dst) = out.get_mut(row * stride..row * stride + row_bytes) else {
+                    return Err("crop output bounds exceeded".to_owned());
+                };
                 if is_bgra {
                     for (s, d) in src
                         .as_chunks::<4>()
@@ -91,7 +107,8 @@ impl State {
                     }
                 }
             }
-        })?;
+            Ok(())
+        })??;
         Ok(out)
     }
 

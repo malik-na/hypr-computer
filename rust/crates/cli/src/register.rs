@@ -510,14 +510,17 @@ fn save(file: &Path, text: Option<String>, done: &str) -> Result<String, String>
         .and_then(|n| n.to_str())
         .unwrap_or("config");
     let tmp = dir.join(format!(".{name}.hypr-computer.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
     let written = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(mode)
         .open(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)))
+        .and_then(|mut f| {
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })
         .and_then(|()| fs::rename(&tmp, &target));
     if let Err(e) = written {
         let _ = fs::remove_file(&tmp);

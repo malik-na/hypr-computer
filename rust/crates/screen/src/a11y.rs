@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use domain::limits::BROWSER;
+use domain::limits::is_browser;
 use ports::{
     Action, Button, Control, ControlTarget, InputGate, Point, PressedControl, ScreenError,
 };
@@ -89,7 +89,29 @@ const ROLE_STATIC: u32 = 116;
 /// Cached entries from the latest `controls` scan on this screen.
 #[derive(Default)]
 pub(crate) struct A11yCache {
+    front_pid: Option<u32>,
     entries: Vec<CachedControl>,
+}
+
+#[derive(Clone, Copy)]
+struct PageViewport {
+    dpr: f64,
+    vw: f64,
+    vh: f64,
+    cx: f64,
+    cy: f64,
+}
+
+impl Default for PageViewport {
+    fn default() -> Self {
+        Self {
+            dpr: 1.0,
+            vw: f64::from(SIZE.0),
+            vh: f64::from(SIZE.1),
+            cx: 0.0,
+            cy: 0.0,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -110,7 +132,7 @@ enum ControlBackend {
     Cdp {
         session: String,
         backend_node_id: i64,
-        chrome_offset: (f64, f64),
+        viewport: PageViewport,
     },
 }
 
@@ -162,7 +184,7 @@ impl ScreenChild {
         find: Option<String>,
         role: Option<String>,
     ) -> Result<Option<Vec<Control>>, ScreenError> {
-        let Some(entries) = self.scan_controls().await? else {
+        let Some((front_pid, entries)) = self.scan_controls().await? else {
             return Ok(None);
         };
         let find_lc = find.as_deref().map(str::to_lowercase);
@@ -184,6 +206,7 @@ impl ScreenChild {
             .cloned()
             .collect();
         if let Ok(mut cache) = self.a11y.lock() {
+            cache.front_pid = front_pid;
             cache.entries = entries;
         }
         Ok(Some(filtered))
@@ -198,7 +221,7 @@ impl ScreenChild {
         let Some((conn, app_bus, app_path)) = self.front_accessible().await? else {
             return Ok(None);
         };
-        let lines = timeout(WALK_TIMEOUT, collect_text(conn, app_bus, app_path))
+        let lines = timeout(WALK_TIMEOUT, collect_text(&conn, app_bus, app_path))
             .await
             .unwrap_or_default();
         Ok(format_lines(lines))
@@ -212,25 +235,32 @@ impl ScreenChild {
         gate: &dyn InputGate,
     ) -> Result<PressedControl, ScreenError> {
         let chosen = match target {
-            ControlTarget::Id(id) => self
-                .a11y
-                .lock()
-                .ok()
-                .and_then(|c| c.entries.iter().find(|e| e.control.id == id).cloned())
-                .ok_or_else(|| {
+            ControlTarget::Id(id) => {
+                let current_front = self.status().await?.front;
+                let cached = self.a11y.lock().ok().and_then(|c| {
+                    (c.front_pid == current_front)
+                        .then(|| c.entries.iter().find(|e| e.control.id == id).cloned())
+                        .flatten()
+                });
+                cached.ok_or_else(|| {
                     ScreenError(format!(
-                        "no control #{id} in the last `controls` listing; call `controls` first"
+                        "no control #{id} for the current front window; call `controls` first"
                     ))
-                })?,
+                })?
+            }
             ControlTarget::Name(query) => {
-                let Some(entries) = self.scan_controls().await? else {
+                let Some((front_pid, entries)) = self.scan_controls().await? else {
                     return Err(ScreenError(
                         "the front app exposes no accessibility controls; use `click` or `type`"
                             .to_owned(),
                     ));
                 };
+                if gate.stopped() {
+                    return Err(ScreenError("the input was stopped".to_owned()));
+                }
                 let matched = match_by_name(&entries, &query)?;
                 if let Ok(mut cache) = self.a11y.lock() {
+                    cache.front_pid = front_pid;
                     cache.entries = entries;
                 }
                 matched
@@ -260,13 +290,13 @@ impl ScreenChild {
             ControlBackend::Cdp {
                 session,
                 backend_node_id,
-                chrome_offset,
+                viewport,
             } => {
                 self.press_cdp_control(
                     &chosen.control,
                     &session,
                     backend_node_id,
-                    chrome_offset,
+                    viewport,
                     text,
                     enter,
                     gate,
@@ -300,28 +330,34 @@ impl ScreenChild {
         control: &Control,
         session: &str,
         backend_node_id: i64,
-        chrome_offset: (f64, f64),
+        viewport: PageViewport,
         text: Option<String>,
         enter: bool,
         gate: &dyn InputGate,
     ) -> Result<PressedControl, ScreenError> {
-        let devtools = self
-            .browser
-            .lock()
-            .await
-            .as_ref()
-            .and_then(crate::browser::Browser::active_tab)
-            .map(|(d, _)| d)
-            .ok_or_else(|| ScreenError("the browser is no longer running".to_owned()))?;
+        // Verify the browser is still in front and on the same tab session.
+        let Some((devtools, tab)) = self.front_browser_tab().await else {
+            return Err(ScreenError(
+                "the browser is no longer the front window; call `controls` again".to_owned(),
+            ));
+        };
+        if tab.session != session {
+            return Err(ScreenError(
+                "the active browser tab changed; call `controls` again".to_owned(),
+            ));
+        }
 
-        // Fail-closed password check on the live DOM element before filling.
-        if text.is_some() && cdp_is_password_node(&devtools, session, backend_node_id).await {
+        // Fail-closed live password check before filling.
+        if text.is_some() && cdp_is_password_node(&devtools, session, backend_node_id).await? {
             return Err(ScreenError(format!(
                 "refusing to fill password/secret field #{} ({:?}); ask the user to enter it",
                 control.id, control.name
             )));
         }
 
+        if !gate.ask(false).await {
+            return Err(ScreenError("the input was stopped".to_owned()));
+        }
         let _ = devtools
             .call(
                 "DOM.scrollIntoViewIfNeeded",
@@ -330,26 +366,33 @@ impl ScreenChild {
             )
             .await;
 
-        let center = cdp_node_center(&devtools, session, backend_node_id, chrome_offset)
-            .await
-            .or(control.center);
+        let live_center = cdp_node_center(&devtools, session, backend_node_id, viewport).await;
 
         if let Some(new_text) = text {
             let mut actions = Vec::with_capacity(5);
-            if let Some(at) = center {
+            if let Some(at) = live_center {
                 actions.push(Action::Click {
                     at,
                     button: Button::Left,
                     count: 1,
                 });
             } else {
-                let _ = devtools
+                if !gate.ask(false).await {
+                    return Err(ScreenError("the input was stopped".to_owned()));
+                }
+                devtools
                     .call(
                         "DOM.focus",
                         json!({"backendNodeId": backend_node_id}),
                         Some(session),
                     )
-                    .await;
+                    .await
+                    .map_err(|e| {
+                        ScreenError(format!(
+                            "couldn't focus control #{} ({:?}): {e}; call `controls` again",
+                            control.id, control.name
+                        ))
+                    })?;
             }
             actions.push(Action::Key("ctrl+a".to_owned()));
             actions.push(Action::Key("BackSpace".to_owned()));
@@ -372,6 +415,7 @@ impl ScreenChild {
             });
         }
 
+        let center = live_center.or(control.center);
         if let Some(at) = center {
             self.act_and_settle(
                 Action::Click {
@@ -390,6 +434,10 @@ impl ScreenChild {
             });
         }
 
+        if !gate.ask(false).await {
+            return Err(ScreenError("the input was stopped".to_owned()));
+        }
+        let watch = self.watch_navigation().await;
         let before = self.status().await?.commits;
         let clicked = cdp_dom_click(&devtools, session, backend_node_id).await;
         if !clicked {
@@ -399,6 +447,9 @@ impl ScreenChild {
             )));
         }
         let _ = self.settled_since(before, gate).await;
+        if let Some(watch) = watch {
+            let _ = self.follow_navigation(watch, gate).await;
+        }
         Ok(PressedControl {
             summary: format!(
                 "Pressed {} {:?} (#{}) via browser.",
@@ -422,13 +473,28 @@ impl ScreenChild {
         let conn = self.connect_a11y().await?;
 
         if let Some(new_text) = text {
+            // Re-verify live AT-SPI role is not a password field before filling.
+            if let Some(conn) = &conn {
+                let live_role: Result<u32, _> =
+                    call_dbus_reply(conn, bus, path.as_str(), ACCESSIBLE_IFACE, "GetRole")
+                        .await
+                        .and_then(|m| m.body().deserialize());
+                if live_role.ok() == Some(ROLE_PASSWORD_TEXT) {
+                    return Err(ScreenError(format!(
+                        "refusing to fill password/secret field #{} ({:?}); ask the user to enter it",
+                        control.id, control.name
+                    )));
+                }
+            }
             let before = self.status().await?.commits;
             let mut set_via_a11y = false;
-            if has_editable
-                && let Some(conn) = conn
-                && set_editable_text(conn, bus, path, &new_text).await
-            {
-                set_via_a11y = true;
+            if has_editable && let Some(conn) = &conn {
+                if !gate.ask(false).await {
+                    return Err(ScreenError("the input was stopped".to_owned()));
+                }
+                if set_editable_text(conn, bus, path, &new_text).await {
+                    set_via_a11y = true;
+                }
             }
             if set_via_a11y {
                 if enter {
@@ -479,17 +545,19 @@ impl ScreenChild {
         }
 
         let before = self.status().await?.commits;
-        if has_action
-            && let Some(conn) = conn
-            && do_action_zero(conn, bus, path).await
-        {
-            let _ = self.settled_since(before, gate).await;
-            return Ok(PressedControl {
-                summary: format!(
-                    "Pressed {} {:?} (#{}) via AT-SPI.",
-                    control.role, control.name, control.id
-                ),
-            });
+        if has_action && let Some(conn) = &conn {
+            if !gate.ask(false).await {
+                return Err(ScreenError("the input was stopped".to_owned()));
+            }
+            if do_action_zero(conn, bus, path).await {
+                let _ = self.settled_since(before, gate).await;
+                return Ok(PressedControl {
+                    summary: format!(
+                        "Pressed {} {:?} (#{}) via AT-SPI.",
+                        control.role, control.name, control.id
+                    ),
+                });
+            }
         }
         let Some(at) = control.center else {
             return Err(ScreenError(format!(
@@ -517,7 +585,7 @@ impl ScreenChild {
     /// Returns the DevTools handle and active tab when the front window is our browser.
     async fn front_browser_tab(&self) -> Option<(Arc<DevTools>, Tab)> {
         let front = self.status().await.ok()?.front?;
-        if self.apps.of(front).as_deref() != Some(BROWSER) {
+        if !self.apps.of(front).is_some_and(|app| is_browser(&app)) {
             return None;
         }
         self.browser
@@ -527,29 +595,40 @@ impl ScreenChild {
             .and_then(crate::browser::Browser::active_tab)
     }
 
-    async fn connect_a11y(&self) -> Result<Option<&Connection>, ScreenError> {
+    async fn connect_a11y(&self) -> Result<Option<Connection>, ScreenError> {
         let bus = self.ensure_bus().await;
         let Some(addr) = bus.a11y_address.as_deref() else {
             return Ok(None);
         };
-        let conn = bus
-            .a11y_conn
-            .get_or_init(
-                || async move { zbus::connection::Builder::address(addr).build().await.ok() },
-            )
-            .await;
-        Ok(conn.as_ref())
+        let mut slot = bus.a11y_conn.lock().await;
+        if let Some(conn) = slot.as_ref() {
+            return Ok(Some(conn.clone()));
+        }
+        match zbus::connection::Builder::address(addr).build().await {
+            Ok(conn) => {
+                *slot = Some(conn.clone());
+                Ok(Some(conn))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn reset_a11y_conn(&self) {
+        if let Some(bus) = self.bus.get() {
+            *bus.a11y_conn.lock().await = None;
+        }
     }
 
     /// Finds the AT-SPI application node matching the front window's PID.
     async fn front_accessible(
         &self,
-    ) -> Result<Option<(&Connection, String, OwnedObjectPath)>, ScreenError> {
+    ) -> Result<Option<(Connection, String, OwnedObjectPath)>, ScreenError> {
         let front_pid = self.status().await?.front;
         let Some(conn) = self.connect_a11y().await? else {
             return Ok(None);
         };
-        let Ok(children) = get_children(conn, REGISTRY_DEST, ROOT_PATH).await else {
+        let Ok(children) = get_children(&conn, REGISTRY_DEST, ROOT_PATH).await else {
+            self.reset_a11y_conn().await;
             return Ok(None);
         };
         if children.is_empty() {
@@ -558,11 +637,11 @@ impl ScreenChild {
         if let Some(target_pid) = front_pid {
             let mut fallback = None;
             for (bus_name, path) in &children {
-                if let Some(pid) = connection_pid(conn, bus_name).await {
+                if let Some(pid) = connection_pid(&conn, bus_name).await {
                     if pid == target_pid {
                         return Ok(Some((conn, bus_name.clone(), path.clone())));
                     }
-                    if fallback.is_none() && parent_pid(pid) == Some(target_pid) {
+                    if fallback.is_none() && has_ancestor(pid, target_pid) {
                         fallback = Some((bus_name.clone(), path.clone()));
                     }
                 }
@@ -570,6 +649,7 @@ impl ScreenChild {
             if let Some((bus_name, path)) = fallback {
                 return Ok(Some((conn, bus_name, path)));
             }
+            return Ok(None);
         }
         if children.len() == 1
             && let Some((bus_name, path)) = children.into_iter().next()
@@ -579,20 +659,40 @@ impl ScreenChild {
         Ok(None)
     }
 
-    async fn scan_controls(&self) -> Result<Option<Vec<CachedControl>>, ScreenError> {
+    async fn scan_controls(
+        &self,
+    ) -> Result<Option<(Option<u32>, Vec<CachedControl>)>, ScreenError> {
+        let front_pid = self.status().await?.front;
         if let Some((devtools, tab)) = self.front_browser_tab().await
             && let Some(entries) = cdp_scan_controls(&devtools, &tab).await
         {
-            return Ok(Some(entries));
+            return Ok(Some((front_pid, entries)));
         }
         let Some((conn, app_bus, app_path)) = self.front_accessible().await? else {
             return Ok(None);
         };
-        let found = timeout(WALK_TIMEOUT, collect_controls(conn, app_bus, app_path))
+        let found = timeout(WALK_TIMEOUT, collect_controls(&conn, app_bus, app_path))
             .await
             .unwrap_or_default();
-        Ok(Some(found))
+        Ok(Some((front_pid, found)))
     }
+}
+
+/// Whether `pid` has `target` among its ancestors (up to 4 hops, for wrapper scripts).
+fn has_ancestor(mut pid: u32, target: u32) -> bool {
+    for _ in 0..4 {
+        let Some(parent) = parent_pid(pid) else {
+            return false;
+        };
+        if parent == target {
+            return true;
+        }
+        if parent <= 1 || parent == pid {
+            return false;
+        }
+        pid = parent;
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -610,20 +710,63 @@ async fn cdp_fetch_tree(devtools: &DevTools, session: &str) -> Option<Vec<Value>
     reply["nodes"].as_array().cloned()
 }
 
-/// Returns `(chrome_x, chrome_y)` and a set of lowercase labels/names for any
-/// `<input type="password">` on the page.
-async fn cdp_page_meta(devtools: &DevTools, session: &str) -> ((f64, f64), HashSet<String>) {
+/// Returns viewport scale/chrome offset and lowercase labels of any password or
+/// masked secret inputs across light DOM, open shadow roots, and same-origin iframes.
+async fn cdp_page_meta(devtools: &DevTools, session: &str) -> (PageViewport, HashSet<String>) {
     let expr = r#"(() => {
         const pw = [];
-        for (const el of document.querySelectorAll('input[type="password"]')) {
-            const label = el.getAttribute('aria-label')
-                || (el.labels && el.labels[0] && el.labels[0].textContent)
-                || el.placeholder || el.name || el.id || '';
-            if (label.trim()) pw.push(label.trim().toLowerCase());
-        }
+        const addLabel = (root, el) => {
+            const labels = [];
+            const aria = el.getAttribute && el.getAttribute('aria-label');
+            if (aria) labels.push(aria);
+            const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
+            if (labelledBy && root.getElementById) {
+                const text = labelledBy.trim().split(/\s+/)
+                    .map(id => { const n = root.getElementById(id); return n ? n.textContent : ''; })
+                    .join(' ').trim();
+                if (text) labels.push(text);
+            }
+            if (el.labels && el.labels[0] && el.labels[0].textContent) labels.push(el.labels[0].textContent);
+            if (el.placeholder) labels.push(el.placeholder);
+            if (el.name) labels.push(el.name);
+            if (el.id) labels.push(el.id);
+            for (const l of labels) {
+                const s = String(l).trim().toLowerCase();
+                if (s) pw.push(s);
+            }
+        };
+        const isSecretEl = (el) => {
+            if (!el || !el.getAttribute) return false;
+            const t = (el.getAttribute('type') || '').toLowerCase();
+            if (t === 'password') return true;
+            const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+            if (ac === 'current-password' || ac === 'new-password' || ac === 'one-time-code') return true;
+            try {
+                const cs = window.getComputedStyle(el);
+                if (cs && cs.webkitTextSecurity && cs.webkitTextSecurity !== 'none') return true;
+            } catch (_) {}
+            return false;
+        };
+        const walk = (root) => {
+            if (!root || !root.querySelectorAll) return;
+            for (const el of root.querySelectorAll('input, textarea, [contenteditable]')) {
+                if (isSecretEl(el)) addLabel(root, el);
+            }
+            for (const el of root.querySelectorAll('*')) {
+                if (el.shadowRoot) walk(el.shadowRoot);
+                if (el.tagName === 'IFRAME') {
+                    try { if (el.contentDocument) walk(el.contentDocument); } catch (_) {}
+                }
+            }
+        };
+        walk(document);
+        const dpr = window.devicePixelRatio || 1;
         return {
-            cx: Math.max(0, window.outerWidth - window.innerWidth),
-            cy: Math.max(0, window.outerHeight - window.innerHeight),
+            dpr,
+            vw: window.innerWidth || 1280,
+            vh: window.innerHeight || 800,
+            cx: Math.max(0, window.outerWidth - window.innerWidth * dpr),
+            cy: Math.max(0, window.outerHeight - window.innerHeight * dpr),
             pw
         };
     })()"#;
@@ -637,11 +780,20 @@ async fn cdp_page_meta(devtools: &DevTools, session: &str) -> ((f64, f64), HashS
     )
     .await
     else {
-        return ((0.0, 0.0), HashSet::new());
+        return (PageViewport::default(), HashSet::new());
     };
     let val = &res["result"]["value"];
-    let cx = val["cx"].as_f64().unwrap_or(0.0);
-    let cy = val["cy"].as_f64().unwrap_or(0.0);
+    let dpr = val["dpr"]
+        .as_f64()
+        .filter(|d| d.is_finite() && *d > 0.1 && *d <= 8.0)
+        .unwrap_or(1.0);
+    let vp = PageViewport {
+        dpr,
+        vw: val["vw"].as_f64().unwrap_or(f64::from(SIZE.0)),
+        vh: val["vh"].as_f64().unwrap_or(f64::from(SIZE.1)),
+        cx: val["cx"].as_f64().unwrap_or(0.0),
+        cy: val["cy"].as_f64().unwrap_or(0.0),
+    };
     let pw = val["pw"]
         .as_array()
         .into_iter()
@@ -649,45 +801,87 @@ async fn cdp_page_meta(devtools: &DevTools, session: &str) -> ((f64, f64), HashS
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
-    ((cx, cy), pw)
+    (vp, pw)
 }
 
-async fn cdp_is_password_node(devtools: &DevTools, session: &str, backend_node_id: i64) -> bool {
-    let Ok(resolved) = devtools
-        .call(
+/// Fail-closed live password check on a DOM element: returns `Ok(true)` if the
+/// element is a password/secret input, `Ok(false)` only if positively verified
+/// non-secret, and `Err` if the element could not be resolved or checked.
+async fn cdp_is_password_node(
+    devtools: &DevTools,
+    session: &str,
+    backend_node_id: i64,
+) -> Result<bool, ScreenError> {
+    let stale = || {
+        ScreenError(
+            "couldn't verify whether the target web field is a password input; call `controls` again"
+                .to_owned(),
+        )
+    };
+    let resolved = timeout(
+        Duration::from_secs(1),
+        devtools.call(
             "DOM.resolveNode",
             json!({"backendNodeId": backend_node_id}),
             Some(session),
-        )
-        .await
-    else {
-        return false;
-    };
+        ),
+    )
+    .await
+    .map_err(|_| stale())?
+    .map_err(|_| stale())?;
     let Some(object_id) = resolved["object"]["objectId"].as_str() else {
-        return false;
+        return Err(stale());
     };
-    let Ok(res) = devtools
-        .call(
+    let check_fn = r#"function() {
+        try {
+            const getAttr = Element.prototype.getAttribute;
+            const attrType = (getAttr.call(this, 'type') || '').toLowerCase();
+            if (attrType === 'password') return true;
+            const propDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type');
+            if (propDesc && propDesc.get && this instanceof HTMLInputElement) {
+                if (String(propDesc.get.call(this) || '').toLowerCase() === 'password') return true;
+            }
+            const ac = (getAttr.call(this, 'autocomplete') || '').toLowerCase();
+            if (ac === 'current-password' || ac === 'new-password' || ac === 'one-time-code') return true;
+            const cs = window.getComputedStyle(this);
+            if (cs && cs.webkitTextSecurity && cs.webkitTextSecurity !== 'none') return true;
+            return false;
+        } catch (_) {
+            return true;
+        }
+    }"#;
+    let res = timeout(
+        Duration::from_secs(1),
+        devtools.call(
             "Runtime.callFunctionOn",
             json!({
                 "objectId": object_id,
-                "functionDeclaration": "function() { return (this.type || '').toLowerCase() === 'password' || (this.getAttribute && (this.getAttribute('type') || '').toLowerCase() === 'password'); }",
+                "functionDeclaration": check_fn,
                 "returnByValue": true
             }),
             Some(session),
+        ),
+    )
+    .await;
+    let _ = devtools
+        .call(
+            "Runtime.releaseObject",
+            json!({"objectId": object_id}),
+            Some(session),
         )
-        .await
-    else {
-        return false;
-    };
-    res["result"]["value"].as_bool().unwrap_or(false)
+        .await;
+    let res = res.map_err(|_| stale())?.map_err(|_| stale())?;
+    if !res["exceptionDetails"].is_null() {
+        return Err(stale());
+    }
+    res["result"]["value"].as_bool().ok_or_else(stale)
 }
 
 async fn cdp_node_center(
     devtools: &DevTools,
     session: &str,
     backend_node_id: i64,
-    (cx_off, cy_off): (f64, f64),
+    vp: PageViewport,
 ) -> Option<Point> {
     let res = timeout(
         Duration::from_millis(300),
@@ -727,8 +921,14 @@ async fn cdp_node_center(
     if max_x <= min_x || max_y <= min_y {
         return None;
     }
-    let x = ((min_x + max_x) * 0.5 + cx_off).round() as i32;
-    let y = ((min_y + max_y) * 0.5 + cy_off).round() as i32;
+    let vx = (min_x + max_x) * 0.5;
+    let vy = (min_y + max_y) * 0.5;
+    // Reject elements scrolled outside the page viewport so they never map onto browser chrome.
+    if !(0.0..vp.vw).contains(&vx) || !(0.0..vp.vh).contains(&vy) {
+        return None;
+    }
+    let x = (vx * vp.dpr + vp.cx).round() as i32;
+    let y = (vy * vp.dpr + vp.cy).round() as i32;
     point_on_screen(x, y)
 }
 
@@ -746,7 +946,7 @@ async fn cdp_dom_click(devtools: &DevTools, session: &str, backend_node_id: i64)
     let Some(object_id) = resolved["object"]["objectId"].as_str() else {
         return false;
     };
-    devtools
+    let clicked = devtools
         .call(
             "Runtime.callFunctionOn",
             json!({
@@ -759,7 +959,15 @@ async fn cdp_dom_click(devtools: &DevTools, session: &str, backend_node_id: i64)
         .await
         .ok()
         .and_then(|v| v["result"]["value"].as_bool())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let _ = devtools
+        .call(
+            "Runtime.releaseObject",
+            json!({"objectId": object_id}),
+            Some(session),
+        )
+        .await;
+    clicked
 }
 
 fn cdp_dfs_order(nodes: &[Value]) -> Vec<&Value> {
@@ -827,7 +1035,7 @@ fn cdp_prop_bool(node: &Value, prop: &str) -> bool {
 }
 
 async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedControl>> {
-    let (nodes, (chrome_offset, pw_labels)) = tokio::join!(
+    let (nodes, (viewport, pw_labels)) = tokio::join!(
         cdp_fetch_tree(devtools, &tab.session),
         cdp_page_meta(devtools, &tab.session)
     );
@@ -909,7 +1117,7 @@ async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedC
             backend: ControlBackend::Cdp {
                 session: tab.session.clone(),
                 backend_node_id,
-                chrome_offset,
+                viewport,
             },
         });
     }
@@ -919,11 +1127,11 @@ async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedC
         if let ControlBackend::Cdp {
             session,
             backend_node_id,
-            chrome_offset,
+            viewport,
         } = &entry.backend
         {
             entry.control.center =
-                cdp_node_center(devtools, session, *backend_node_id, *chrome_offset).await;
+                cdp_node_center(devtools, session, *backend_node_id, *viewport).await;
         }
     }
     Some(raw)

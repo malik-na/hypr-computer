@@ -482,8 +482,15 @@ impl Browser {
         let mut events = self.devtools.events();
         // Auto-accept any `beforeunload` dialog while navigating so dirty web
         // apps (editors, canvases, forms) don't stall `open_url` for 22s.
+        // RAII guard ensures the task is aborted even if `navigate` is cancelled.
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
         let mut dialog_events = self.devtools.events();
-        let dismisser = tokio::spawn({
+        let dismisser = AbortOnDrop(tokio::spawn({
             let devtools = self.devtools.clone();
             let sid = tab.session.clone();
             async move {
@@ -508,13 +515,13 @@ impl Browser {
                     }
                 }
             }
-        });
+        }));
         // Answered once the server has answered: a slow one is still loading.
         let navigated = self
             .devtools
             .call_within(LOAD_TIME, "Page.navigate", json!({"url": url}), session)
             .await;
-        dismisser.abort();
+        drop(dismisser);
         let navigated = navigated?.unwrap_or_default();
         if let Some(error) = navigated["errorText"].as_str().filter(|e| !e.is_empty()) {
             return Err(ScreenError(format!(

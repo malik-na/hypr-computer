@@ -56,8 +56,13 @@ impl Tool for Key {
         Box::pin(async move {
             let keys = args::string(&args, "keys")?;
             let repeat = args::count(&args, "repeat", 1, (1, 50))?;
-            for _ in 0..repeat {
-                if let Err(e) = screen.act(Action::Key(keys.clone())).await {
+            for i in 0..repeat {
+                let res = if i + 1 < repeat {
+                    screen.act_fast(Action::Key(keys.clone())).await
+                } else {
+                    screen.act(Action::Key(keys.clone())).await
+                };
+                if let Err(e) = res {
                     return Ok(ToolOutput::error(format!("Couldn't press {keys}: {e}")));
                 }
             }
@@ -70,18 +75,36 @@ impl Tool for Key {
     }
 
     /// A key that may type a character may be one of a password, typed a
-    /// key at a time: it is kept as one character. Shortcuts are kept whole.
+    /// key at a time: it is kept as one character. Known shortcuts are kept whole;
+    /// unexpected fields or malformed values are redacted to their length.
     fn logged(&self, args: &Map<String, Value>) -> Map<String, Value> {
-        let mut logged = args.clone();
-        if let Some(keys) = logged.get_mut("keys") {
-            match keys.as_str() {
-                Some(combo) if may_type_a_character(combo) => *keys = json!({"characters": 1}),
-                Some(_) => {}
-                None => *keys = args::characters(keys),
-            }
+        let mut logged = Map::new();
+        for (key, value) in args {
+            let safe = match key.as_str() {
+                "keys" => match value.as_str() {
+                    Some(combo) if may_type_a_character(combo) => json!({"characters": 1}),
+                    Some(combo) if is_safe_combo_token(combo) => value.clone(),
+                    _ => args::characters(value),
+                },
+                "repeat" if value.is_u64() => value.clone(),
+                "screenshot" if value.is_boolean() => value.clone(),
+                _ => args::characters(value),
+            };
+            logged.insert(key.clone(), safe);
         }
         logged
     }
+}
+
+/// Whether `combo` looks like a genuine key/shortcut token (short ASCII
+/// keysym parts without whitespace), not an arbitrary secret pasted after `ctrl+`.
+fn is_safe_combo_token(combo: &str) -> bool {
+    !combo.is_empty()
+        && combo.len() <= 40
+        && !combo.chars().any(char::is_whitespace)
+        && combo
+            .split('+')
+            .all(|part| part.is_empty() || (part.len() <= 16 && part.is_ascii()))
 }
 
 /// Whether pressing `combo` may type a character, as one key of a password
