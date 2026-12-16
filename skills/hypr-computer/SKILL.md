@@ -62,8 +62,15 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 ## High-Speed Patterns
 
 - **Forms in 2 calls:** Call `controls`, then send one `batch` of
-  `press_control` steps (fill every field with `text`, then click Submit or set
-  `enter: true` on the last field). Do not click-and-type field by field.
+  `press_control` steps (fill inputs, select `<select>` options by visible label
+  or value, edit `contenteditable` fields, or interact inside same-origin
+  `<iframe>`s, then click Submit or pass `enter: true`). Do not click-and-type
+  field by field.
+- **Rich text works natively:** `type` and `press_control(text=...)` handle `$`,
+  backticks, Unicode, and emoji directly — no clipboard workaround needed.
+- **Multi-tab auto-tracking:** `target="_blank"` links and newly opened tabs are
+  tracked automatically by `controls`, `read_screen`, and `press_control`. Use
+  `ctrl+Tab` to switch tabs and `ctrl+w` to close the current tab.
 - **Skip redundant screenshots:** Pass `screenshot: false` on `open_url` if you
   immediately call `controls` or `read_screen`, and on `batch` when chaining
   another `batch` before inspecting. Never call `screenshot` right after an
@@ -79,8 +86,9 @@ accessibility controls over pixel guessing, and replaying saved workflows.
   all before `type` to replace text, `Tab` / `shift+Tab` next/previous field,
   `Return` submit, `Escape` close popup/dialog, `alt+Left` back, `Page_Down` /
   `Page_Up` scroll pages, `ctrl+c` / `ctrl+v` copy/paste.
-- **Record reusable workflows:** Every recorded action reply ends with
-  `(step N)`. After completing a repeatable task, call `save_workflow`:
+- **Record reusable workflows:** Every recorded action reply — including
+  `press_control` and `launch_app` — ends with `(step N)` and replays with
+  parameter/secret substitution. After a repeatable task, call `save_workflow`:
   - Set `from_step` to skip earlier unrelated steps.
   - List constant typed strings/URLs in `fixed`.
   - List credentials/tokens in `secret` (never stored on disk; required on each
@@ -122,12 +130,21 @@ accessibility controls over pixel guessing, and replaying saved workflows.
   If disabled, satisfy required fields or toggles first.
 - **Canvas focus:** Click once inside a canvas before sending keyboard
   shortcuts or starting `drag` strokes.
+- **DOM scope & duplicate names:** `controls` covers page DOM only — browser
+  chrome (`ctrl+f` Find bar, address bar) is not listed; use keyboard shortcuts
+  for chrome. Prefer `id` from `controls` over `name` when duplicate labels
+  exist.
 - **JS dialogs & `beforeunload`:** Native `alert`/`confirm`/`prompt` or leave
-  prompts block page interaction. Send `key(keys: "Return")` or `Escape` (or
-  click the dialog button) to clear them.
-- **Automatic settling:** `open_url`, `click`, `key`, `press_control`, and
-  `batch` automatically wait for the app/navigation to settle before returning.
-  Do not insert dummy moves or extra screenshots just to wait.
+  prompts block page interaction. `controls` and `read_screen` return
+  immediately (~1 ms) with the exact dialog message text — no extra screenshot
+  needed to read it. Send `key(keys: "Return")` or `Escape` (or click the dialog
+  button) to clear it.
+- **Automatic settling & async AJAX:** `open_url`, `click`, `key`,
+  `press_control`, and `batch` automatically wait for the app/navigation to
+  settle before returning — no dummy sleeps needed. However, `press_control(...,
+  enter: true)` settles the keystroke/navigation only; client-side AJAX/SPA
+  search dropdowns may arrive ~1 s later, so re-call `controls(find=...)` once
+  if results haven't rendered yet.
 - **`profile` is first-call-only:** A session keeps one browser profile (named
   or fresh) until it ends. Always pass `profile` on the very first `open_url`.
 - **Web URLs only:** `open_url` accepts only `http://` and `https://` URLs with
