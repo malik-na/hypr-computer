@@ -955,3 +955,96 @@ fn modal_dialog_composites_centered_over_parent_window() {
 
     wait_pixel(&mut shim, 640, 400, RED);
 }
+
+// ============================================================================
+// #251: `run_workflow` settle defers CPU PNG decoding until bytes differ
+// ============================================================================
+
+struct HeaderOnlyPngScreen {
+    bytes: Vec<u8>,
+    looks: std::sync::atomic::AtomicUsize,
+}
+
+impl Screen for HeaderOnlyPngScreen {
+    fn screenshot(&self) -> BoxFuture<'_, Result<Png, ScreenError>> {
+        self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let bytes = self.bytes.clone();
+        Box::pin(async move { Ok(Png(bytes)) })
+    }
+    fn act(&self, _action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn launch(&self, _app: AppCommand) -> BoxFuture<'_, Result<Launched, ScreenError>> {
+        Box::pin(async { Ok(Launched::Window { pid: 1 }) })
+    }
+}
+
+struct HeaderOnlySession {
+    screen: Arc<HeaderOnlyPngScreen>,
+    store: WorkflowStore,
+    _root: tempfile::TempDir,
+}
+
+impl Admit for HeaderOnlySession {
+    fn admit(&self) -> BoxFuture<'_, Result<Arc<dyn Screen>, String>> {
+        let screen = self.screen.clone() as Arc<dyn Screen>;
+        Box::pin(async move { Ok(screen) })
+    }
+    fn workflows(&self) -> Option<&dyn Workflows> {
+        Some(&self.store)
+    }
+    fn settle(&self) -> Settle {
+        Settle {
+            interval: Duration::from_millis(10),
+            limit: Duration::from_millis(300),
+        }
+    }
+}
+
+#[tokio::test]
+async fn settle_short_circuits_on_identical_png_bytes_without_decoding_pixels() {
+    // Valid 8-byte PNG signature + 25-byte IHDR chunk + truncated IDAT body:
+    // `read_info()` succeeds, while full pixel decoding (`next_frame`) would fail.
+    let valid_png = spec195::fake::picture_png(0, false);
+    let mut header_only = valid_png[..33].to_vec();
+    header_only.extend_from_slice(&[0, 0, 0, 4, b'I', b'D', b'A', b'T', 0xff, 0xff]);
+    assert!(
+        png::Decoder::new(header_only.as_slice())
+            .read_info()
+            .is_ok()
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let store = WorkflowStore::new(root.path().join("workflows"));
+    let doc = document("w", &[], &[("key", json!({"keys": "Tab"}), None)]);
+    store
+        .save(
+            &domain::workflows::WorkflowName::parse("w").unwrap(),
+            files(&doc, vec![]),
+        )
+        .unwrap();
+
+    let session = HeaderOnlySession {
+        screen: Arc::new(HeaderOnlyPngScreen {
+            bytes: header_only,
+            looks: std::sync::atomic::AtomicUsize::new(0),
+        }),
+        store,
+        _root: root,
+    };
+
+    let out = Registry::builtin()
+        .call(&session, "run_workflow", object(json!({"name": "w"})))
+        .await
+        .expect("ToolOutput");
+    assert!(!out.is_error, "{out:?}");
+    // 2 settle looks (byte-identical fast path, zero pixel decode) + 1 final screenshot.
+    assert_eq!(
+        session
+            .screen
+            .looks
+            .load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "settle must wait for the second byte-identical look without eagerly decoding IDAT"
+    );
+}
