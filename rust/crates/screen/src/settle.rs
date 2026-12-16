@@ -46,15 +46,15 @@ const CURVE_FRAME_PACE: Duration = Duration::from_millis(20);
 /// Short settle after the first drag movement past threshold so async Wayland
 /// clients (e.g. Chromium HTML5 `dragstart` -> `wl_data_device.start_drag`)
 /// install their DnD grab before the pointer reaches the drop target.
-const DRAG_START_SETTLE: Duration = Duration::from_millis(15);
+const DRAG_START_SETTLE: Duration = Duration::from_millis(40);
 /// Brief pause between arriving at the drop target (`wl_data_device.enter`)
 /// and sending a follow-up target motion so Chromium dispatches `dragover`
 /// before calling `wl_data_offer.set_actions` / `accept`.
-const DROP_CONFIRM_PACE: Duration = Duration::from_millis(10);
+const DROP_CONFIRM_PACE: Duration = Duration::from_millis(35);
 /// Short dwell at the drag target after the follow-up target motion so async
 /// Wayland drag-and-drop clients finish `wl_data_offer.set_actions` and
 /// `accept` before `wl_pointer.button(Released)` arrives.
-const DROP_DWELL: Duration = Duration::from_millis(30);
+const DROP_DWELL: Duration = Duration::from_millis(85);
 
 /// One compositor request in an action's sequence, plus an optional minimum
 /// interval before sending the following part.
@@ -82,7 +82,7 @@ impl Part {
 /// down, then presses, sends moves (paced one waypoint per frame for
 /// multi-point curves, chunked without frame waits for 2-point straight drags),
 /// and releases. Every waypoint is checked before anything is moved or pressed.
-pub(crate) fn parts(action: Action) -> Result<Vec<Part>, ScreenError> {
+pub(crate) fn parts(action: Action, dnd_dwell: bool) -> Result<Vec<Part>, ScreenError> {
     Ok(match action {
         Action::Type(text) if text.chars().count() > TYPE_PART => text
             .chars()
@@ -141,12 +141,14 @@ pub(crate) fn parts(action: Action) -> Result<Vec<Part>, ScreenError> {
                 }
                 let last_idx = segs.len().saturating_sub(1);
                 for (i, seg) in segs.into_iter().enumerate() {
-                    let pace = if i == last_idx {
+                    let pace = if dnd_dwell && i == last_idx {
                         DROP_CONFIRM_PACE
-                    } else if i == 0 {
-                        DRAG_START_SETTLE
-                    } else {
+                    } else if dnd_dwell && i == 0 {
+                        CURVE_FRAME_PACE.max(DRAG_START_SETTLE)
+                    } else if i < last_idx {
                         CURVE_FRAME_PACE
+                    } else {
+                        Duration::ZERO
                     };
                     out.push(Part::paced(Request::Moves(seg), pace));
                 }
@@ -158,9 +160,9 @@ pub(crate) fn parts(action: Action) -> Result<Vec<Part>, ScreenError> {
                 let chunks: Vec<_> = moves.chunks(MOVE_CHUNK).collect();
                 let last_idx = chunks.len().saturating_sub(1);
                 for (i, chunk) in chunks.into_iter().enumerate() {
-                    let pace = if i == last_idx {
+                    let pace = if dnd_dwell && i == last_idx {
                         DROP_CONFIRM_PACE
-                    } else if i == 0 {
+                    } else if dnd_dwell && i == 0 {
                         DRAG_START_SETTLE
                     } else {
                         Duration::ZERO
@@ -169,10 +171,12 @@ pub(crate) fn parts(action: Action) -> Result<Vec<Part>, ScreenError> {
                 }
             }
 
-            // Send a follow-up motion at `last` once `dragenter`/`dragover` has
-            // run, then dwell so `wl_data_offer.accept`/`set_actions` arrives
-            // before `Release`.
-            out.push(Part::paced(Request::Moves(vec![last]), DROP_DWELL));
+            if dnd_dwell {
+                // Send a follow-up motion at `last` once `dragenter`/`dragover` has
+                // run, then dwell so `wl_data_offer.accept`/`set_actions` arrives
+                // before `Release`.
+                out.push(Part::paced(Request::Moves(vec![last]), DROP_DWELL));
+            }
             out.push(Part::immediate(Request::Release(last)));
             out
         }

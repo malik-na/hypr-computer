@@ -360,7 +360,8 @@ impl ScreenChild {
         };
         {
             let mut pipe = self.pipe.lock().await;
-            self.send_parts(&mut pipe, vec![action], gate).await?;
+            self.send_parts(&mut pipe, vec![action], false, gate)
+                .await?;
             self.wait_read(&mut pipe, gate).await?;
         }
         match watch {
@@ -392,7 +393,7 @@ impl ScreenChild {
         gate: &dyn InputGate,
     ) -> Result<(), ScreenError> {
         let mut pipe = self.pipe.lock().await;
-        let first = self.send_parts(&mut pipe, actions, gate).await?;
+        let first = self.send_parts(&mut pipe, actions, true, gate).await?;
         if let Some(since) = first {
             self.settle(&mut pipe, since, gate).await?;
         }
@@ -405,11 +406,12 @@ impl ScreenChild {
         &self,
         pipe: &mut Option<Pipe>,
         actions: Vec<Action>,
+        dnd_dwell: bool,
         gate: &dyn InputGate,
     ) -> Result<Option<u64>, ScreenError> {
         let mut all_parts = Vec::new();
         for action in actions {
-            all_parts.extend(parts(action)?);
+            all_parts.extend(parts(action, dnd_dwell)?);
         }
         let mut first = None;
         let mut held = None;
