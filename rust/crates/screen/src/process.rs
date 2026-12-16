@@ -8,7 +8,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use domain::SessionId;
 use ports::{
@@ -413,23 +413,31 @@ impl ScreenChild {
         }
         let mut first = None;
         let mut held = None;
+        let mut next_at: Option<Instant> = None;
         for (n, part) in all_parts.into_iter().enumerate() {
             if n > 0 {
                 self.wait_read(pipe, gate).await?;
+                if let Some(deadline) = next_at.take() {
+                    let now = Instant::now();
+                    if !gate.stopped() && deadline > now {
+                        tokio::time::sleep(deadline - now).await;
+                    }
+                }
             }
-            let release = matches!(part, Request::Release(_));
-            if !release && !gate.ask(matches!(part, Request::Press(_))).await {
+            let request = part.request;
+            let release = matches!(request, Request::Release(_));
+            if !release && !gate.ask(matches!(request, Request::Press(_))).await {
                 if let Some(at) = held {
                     self.ask_on(pipe, &Request::Release(at)).await?;
                 }
                 return Err(ScreenError("the input was stopped".to_owned()));
             }
-            let commits = match self.ask_on(pipe, &part).await? {
+            let commits = match self.ask_on(pipe, &request).await? {
                 Answer::Done(commits) => commits,
                 _ => return Err(mismatch()),
             };
             first.get_or_insert(commits);
-            held = match &part {
+            held = match &request {
                 Request::Press(at) => Some(*at),
                 Request::Act(Action::Move(at)) if held.is_some() => Some(*at),
                 Request::Moves(pts) if held.is_some() => pts.last().copied().or(held),
@@ -439,6 +447,7 @@ impl ScreenChild {
             if release {
                 gate.released().await;
             }
+            next_at = (!part.pace.is_zero()).then(|| Instant::now() + part.pace);
         }
         Ok(first)
     }

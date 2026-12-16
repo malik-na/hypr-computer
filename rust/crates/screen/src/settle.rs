@@ -39,18 +39,44 @@ const DRAG_PIXEL_STEP: u32 = 20;
 /// How many drag motion points go in one compositor request before waiting
 /// for the app to read them (small enough that mid-drag stops still halt early).
 const MOVE_CHUNK: usize = 3;
+/// Minimum spacing between waypoints of a multi-point drag (~1.5 frames at
+/// 60 Hz) so GTK4's frame clock and Chromium's vsync do not coalesce curve
+/// points into a single frame even under modest frame jitter.
+const CURVE_FRAME_PACE: Duration = Duration::from_millis(24);
+
+/// One compositor request in an action's sequence, plus an optional minimum
+/// interval before sending the following part.
+pub(crate) struct Part {
+    pub(crate) request: Request,
+    pub(crate) pace: Duration,
+}
+
+impl Part {
+    fn immediate(request: Request) -> Self {
+        Self {
+            request,
+            pace: Duration::ZERO,
+        }
+    }
+
+    fn paced(request: Request, pace: Duration) -> Self {
+        Self { request, pace }
+    }
+}
 
 /// `action` as the requests it goes to the screen in, each sent once the app
-/// has read the one before. A drag goes as a press, chunked moves and a
-/// release, so an app can start a drag while the button is down; every
-/// waypoint is checked before anything is pressed.
-pub(crate) fn parts(action: Action) -> Result<Vec<Request>, ScreenError> {
+/// has read the one before. A drag first positions the pointer at the start so
+/// a freshly opened surface processes `wl_pointer.enter` before the button goes
+/// down, then presses, sends moves (paced one waypoint per frame for
+/// multi-point curves, chunked without frame waits for 2-point straight drags),
+/// and releases. Every waypoint is checked before anything is moved or pressed.
+pub(crate) fn parts(action: Action) -> Result<Vec<Part>, ScreenError> {
     Ok(match action {
         Action::Type(text) if text.chars().count() > TYPE_PART => text
             .chars()
             .collect::<Vec<_>>()
             .chunks(TYPE_PART)
-            .map(|part| Request::Act(Action::Type(part.iter().collect())))
+            .map(|part| Part::immediate(Request::Act(Action::Type(part.iter().collect()))))
             .collect(),
         Action::Drag(points) => {
             if points.len() < 2 {
@@ -61,40 +87,69 @@ pub(crate) fn parts(action: Action) -> Result<Vec<Request>, ScreenError> {
                     return Err(ScreenError(why));
                 }
             }
+            let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+                return Err(ScreenError("a drag needs at least two points".to_owned()));
+            };
             let along = |a: u32, b: u32, step: u32, total: u32| {
                 let (a, b) = (i64::from(a), i64::from(b));
                 (a + (b - a) * i64::from(step) / i64::from(total)) as u32
             };
-            let mut moves = Vec::new();
-            for pair in points.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
+            let interpolate = |a: Point, b: Point| {
                 let dist = a.x.abs_diff(b.x).max(a.y.abs_diff(b.y));
-                if dist == 0 {
-                    continue;
+                let mut seg = Vec::new();
+                if dist > 0 {
+                    let steps = dist.div_ceil(DRAG_PIXEL_STEP).clamp(1, MAX_SEG_STEPS);
+                    for step in 1..=steps {
+                        seg.push(Point {
+                            x: along(a.x, b.x, step, steps),
+                            y: along(a.y, b.y, step, steps),
+                        });
+                    }
                 }
-                let steps = dist.div_ceil(DRAG_PIXEL_STEP).clamp(1, MAX_SEG_STEPS);
-                for step in 1..=steps {
-                    moves.push(Point {
-                        x: along(a.x, b.x, step, steps),
-                        y: along(a.y, b.y, step, steps),
-                    });
-                }
-            }
-            let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
-                return Err(ScreenError("a drag needs at least two points".to_owned()));
+                seg
             };
-            if moves.is_empty() {
-                moves.push(last);
+
+            let is_curve = points.len() > 2;
+            let mut out = Vec::new();
+            // Position the pointer at `first` and let the app read `wl_pointer.enter`
+            // before pressing, preventing apps like GTK4/Pinta from drawing from (0, 0).
+            out.push(Part::immediate(Request::Act(Action::Move(first))));
+            out.push(Part::immediate(Request::Press(first)));
+
+            if is_curve {
+                let mut segs = Vec::new();
+                for pair in points.windows(2) {
+                    let seg = interpolate(pair[0], pair[1]);
+                    if !seg.is_empty() {
+                        segs.push(seg);
+                    }
+                }
+                if segs.is_empty() {
+                    segs.push(vec![last]);
+                }
+                let last_idx = segs.len().saturating_sub(1);
+                for (i, seg) in segs.into_iter().enumerate() {
+                    let pace = if i < last_idx {
+                        CURVE_FRAME_PACE
+                    } else {
+                        Duration::ZERO
+                    };
+                    out.push(Part::paced(Request::Moves(seg), pace));
+                }
+            } else {
+                let mut moves = interpolate(first, last);
+                if moves.is_empty() {
+                    moves.push(last);
+                }
+                for chunk in moves.chunks(MOVE_CHUNK) {
+                    out.push(Part::immediate(Request::Moves(chunk.to_vec())));
+                }
             }
-            let mut out = Vec::with_capacity(2 + moves.len().div_ceil(MOVE_CHUNK));
-            out.push(Request::Press(first));
-            for chunk in moves.chunks(MOVE_CHUNK) {
-                out.push(Request::Moves(chunk.to_vec()));
-            }
-            out.push(Request::Release(last));
+
+            out.push(Part::immediate(Request::Release(last)));
             out
         }
-        action => vec![Request::Act(action)],
+        action => vec![Part::immediate(Request::Act(action))],
     })
 }
 
