@@ -43,6 +43,9 @@ const MOVE_CHUNK: usize = 3;
 /// 60 Hz) so GTK4's frame clock and Chromium's vsync do not coalesce curve
 /// points into a single frame.
 const CURVE_FRAME_PACE: Duration = Duration::from_millis(20);
+/// Brief pause after `Press(first)` on standalone drags so async browser
+/// renderers commit `mousedown` before pointer motion leaves the element.
+const PRESS_SETTLE: Duration = Duration::from_millis(10);
 /// Short settle after the first drag movement past threshold so async Wayland
 /// clients (e.g. Chromium HTML5 `dragstart` -> `wl_data_device.start_drag`)
 /// install their DnD grab before the pointer reaches the drop target.
@@ -126,7 +129,14 @@ pub(crate) fn parts(action: Action, dnd_dwell: bool) -> Result<Vec<Part>, Screen
             // Position the pointer at `first` and let the app read `wl_pointer.enter`
             // before pressing, preventing apps like GTK4/Pinta from drawing from (0, 0).
             out.push(Part::immediate(Request::Act(Action::Move(first))));
-            out.push(Part::immediate(Request::Press(first)));
+            out.push(Part::paced(
+                Request::Press(first),
+                if dnd_dwell {
+                    PRESS_SETTLE
+                } else {
+                    Duration::ZERO
+                },
+            ));
 
             if is_curve {
                 let mut segs = Vec::new();
@@ -139,12 +149,17 @@ pub(crate) fn parts(action: Action, dnd_dwell: bool) -> Result<Vec<Part>, Screen
                 if segs.is_empty() {
                     segs.push(vec![last]);
                 }
+                // For standalone curve drags, nudge one interpolated step past the
+                // drag threshold and wait `DRAG_START_SETTLE` before sweeping out of
+                // the element so HTML5 `dragstart` reliably fires on slow renderers.
+                if dnd_dwell && segs[0].len() > 1 {
+                    let nudge = segs[0].remove(0);
+                    out.push(Part::paced(Request::Moves(vec![nudge]), DRAG_START_SETTLE));
+                }
                 let last_idx = segs.len().saturating_sub(1);
                 for (i, seg) in segs.into_iter().enumerate() {
                     let pace = if dnd_dwell && i == last_idx {
                         DROP_CONFIRM_PACE
-                    } else if dnd_dwell && i == 0 {
-                        CURVE_FRAME_PACE.max(DRAG_START_SETTLE)
                     } else if i < last_idx {
                         CURVE_FRAME_PACE
                     } else {
