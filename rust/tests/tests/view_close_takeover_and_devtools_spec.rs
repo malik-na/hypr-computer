@@ -49,7 +49,7 @@ use smithay::{
 
 use spec30::probe::{Event as ProbeEvent, Probe, presses, typed};
 use spec30::{TIMEOUT, WAITS, World, buttons, keys_pressed, one_press_at, wait_until};
-use support::hyprland::{Hyprland, SIGNATURE};
+use support::hyprland::{Hyprland, PLACE_VIEWS, SHOW_VIEWS, SIGNATURE};
 use support::{Daemon, Env, Shim, daemon_bin, hypr_computer};
 use view_support::host::{BTN_LEFT, Host};
 
@@ -742,7 +742,8 @@ fn closing_live_view_via_xdg_toplevel_close_releases_held_inputs_and_hands_back(
         give.stdout, give.stderr
     );
 
-    // `hypr-computer watch` can reopen the view cleanly on the same host.
+    // `hypr-computer watch` can reopen the view cleanly on the same host
+    // (idempotent if the subsequent tool call already reopened it per #253).
     let watch = hypr_computer(&env, &["watch"]);
     assert!(
         watch.success,
@@ -751,7 +752,123 @@ fn closing_live_view_via_xdg_toplevel_close_releases_held_inputs_and_hands_back(
     );
     assert!(
         wait_until(TIMEOUT, || host.window_count() == 1),
-        "`hypr-computer watch` did not reopen the view\n{}",
+        "`hypr-computer watch` did not keep the view open\n{}",
         daemon.log()
     );
+}
+
+#[test]
+fn closing_live_view_reopens_silently_on_next_tool_call_without_watch() {
+    let env = Env::new();
+    let dir = env.path("desktop");
+    fs::create_dir(&dir).unwrap();
+    let socket = dir.join("wayland-0");
+    let host = CloseableHost::start(&socket);
+    let hypr = Hyprland::start(&dir);
+
+    let mut cmd = env.command(&daemon_bin());
+    cmd.env("WAYLAND_DISPLAY", &socket)
+        .env("HYPRLAND_INSTANCE_SIGNATURE", SIGNATURE);
+    let daemon = Daemon::spawn(&env, cmd, "daemon.log");
+
+    let mut shim = Shim::start(&env);
+    shim.initialize_as("reopen-agent");
+    shim.screenshot();
+    let probe = Probe::start(&env.screen_socket(1));
+    probe.wait_keyboard_focus();
+
+    assert!(
+        wait_until(TIMEOUT, || host.window_count() == 1),
+        "initial live view never opened\n{}",
+        daemon.log()
+    );
+    assert_eq!(hypr.view_requests(), [PLACE_VIEWS]);
+
+    // User closes the live view on Workspace 10 (e.g. Super+W / xdg_toplevel::Close).
+    host.send_close();
+    assert!(
+        wait_until(TIMEOUT, || host.window_count() == 0),
+        "live view did not close after xdg_toplevel::Close\n{}",
+        daemon.log()
+    );
+    daemon.wait_for_log("session 1: live view closed");
+
+    // While idle, the view stays closed and Hyprland gets no extra requests.
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(host.window_count(), 0);
+    assert_eq!(hypr.view_requests(), [PLACE_VIEWS]);
+
+    // Later, the agent runs another tool call on the SAME session without `watch`.
+    let mark = probe.mark();
+    let resp = shim.request(
+        "tools/call",
+        json!({"name": "click", "arguments": {"x": 320, "y": 240}}),
+    );
+    assert!(resp.get("error").is_none(), "click failed: {resp}");
+    assert!(
+        probe.wait_for(mark, |e| !presses(e).is_empty()),
+        "click did not reach probe"
+    );
+
+    // The live view must automatically reopen silently on Workspace 10 (no SHOW_VIEWS).
+    assert!(
+        wait_until(TIMEOUT, || host.window_count() == 1),
+        "subsequent tool call did not automatically reopen the closed live view\n{}",
+        daemon.log()
+    );
+    let requests = hypr.view_requests();
+    assert_eq!(
+        requests,
+        [PLACE_VIEWS, PLACE_VIEWS],
+        "expected silent place_views before reopen, never show_views: {requests:?}"
+    );
+    assert!(
+        !requests.contains(&SHOW_VIEWS.to_owned()),
+        "reopening must be silent and never steal focus: {requests:?}"
+    );
+
+    // Closing a second time and running another tool call must reopen again.
+    host.send_close();
+    assert!(
+        wait_until(TIMEOUT, || host.window_count() == 0),
+        "live view did not close on second xdg_toplevel::Close\n{}",
+        daemon.log()
+    );
+    assert!(
+        wait_until(TIMEOUT, || {
+            daemon.log().matches("session 1: live view closed").count() >= 2
+        }),
+        "daemon did not record second view close:\n{}",
+        daemon.log()
+    );
+
+    let shot = shim.screenshot();
+    assert_eq!((shot.width, shot.height), (1280, 800));
+    assert!(
+        wait_until(TIMEOUT, || host.window_count() == 1),
+        "second tool call after second close did not reopen the live view\n{}",
+        daemon.log()
+    );
+    assert_eq!(
+        hypr.view_requests(),
+        [PLACE_VIEWS, PLACE_VIEWS, PLACE_VIEWS]
+    );
+}
+
+#[test]
+fn disconnecting_live_view_reopens_silently_on_next_tool_call_without_watch() {
+    let mut w = World::new();
+    let mut agent = w.agent("reopen-disconnect-agent");
+    assert!(w.has_view(agent.session));
+
+    // Desktop disconnects the live view while the agent is idle (not taken over).
+    disconnect_and_restart_host(&mut w);
+    w.daemon.wait_for_log("session 1: live view closed");
+    assert!(!w.has_view(agent.session));
+
+    // A subsequent tool call on the same session must reopen the view without `watch`.
+    let shot = agent.screenshot();
+    assert_eq!((shot.width, shot.height), (1280, 800));
+    w.view(agent.session);
+    assert!(w.has_view(agent.session));
 }
