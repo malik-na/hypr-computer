@@ -958,3 +958,251 @@ fn issue_232_libreoffice_writer_reads_document_text_and_prioritizes_dialogs() {
     );
     let _ = a.shim.call("key", json!({"keys": "Escape"}));
 }
+
+// ---------------------------------------------------------------------------
+// Wave 2: Issues #246, #247, #249, #251
+// ---------------------------------------------------------------------------
+
+#[test]
+fn issue_247_249_controls_past_500_bounds_after_filter_nbsp_and_readonly() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+
+    // Generate 540 leading buttons before our target controls so target controls
+    // sit well past both #80 (MAX_CDP_BOUNDS) and #500 (old scan cap).
+    let mut filler = String::new();
+    for i in 1..=540 {
+        filler.push_str(&format!("<button class=\"f\">Item {i}</button>"));
+    }
+    let html = format!(
+        r##"<!doctype html>
+<html><head><title>Large Page</title>
+<style>.f {{ font-size: 8px; padding: 1px; margin: 0; }}</style>
+</head>
+<body style="font-family:sans-serif;padding:8px;background:#fff;color:#111">
+  <p id="tail-status">Tail Idle</p>
+  <p id="nbsp-status">NBSP Idle</p>
+  <input id="ro" type="text" readonly aria-label="License Code" value="ABC-999" />
+  <input id="rw" type="text" aria-label="Editable Note" value="" />
+  <a id="hn-comments" href="#comments" onclick="document.getElementById('nbsp-status').textContent='NBSP Clicked';return false;">174&nbsp;comments</a>
+  <div>{filler}</div>
+  <button id="tail-btn" style="position:fixed;right:24px;bottom:24px;padding:12px 20px;z-index:10"
+    onclick="document.getElementById('tail-status').textContent='Tail Clicked OK'">Unique Tail Button</button>
+</body></html>"##
+    );
+    a.web.page("/large", Page::html(html));
+    a.shim.open(&a.web.url("/large"));
+
+    // 1. Back-to-back read_screen + controls(find=...) works cleanly (reuses short-TTL AX snapshot).
+    let read = a.shim.call("read_screen", json!({}));
+    assert!(
+        !read.is_error() && read.text().contains("Tail Idle"),
+        "{}",
+        read.raw
+    );
+
+    // 2. controls(find="Unique Tail Button") finds control past #500 AND includes live @x,y coords
+    //    (proving DOM.getContentQuads runs AFTER filtering, not only on the first 80 unfiltered nodes).
+    let tail_ctrl = a
+        .shim
+        .call("controls", json!({"find": "Unique Tail Button"}));
+    assert!(
+        !tail_ctrl.is_error(),
+        "controls(find) past #500 failed: {}",
+        tail_ctrl.raw
+    );
+    let tail_text = tail_ctrl.text();
+    let tail_id = find_control_id(&tail_text, "Unique Tail Button")
+        .unwrap_or_else(|| panic!("Unique Tail Button missing past #500:\n{tail_text}"));
+    assert!(
+        tail_id > 500,
+        "expected Unique Tail Button to have id > 500, got #{tail_id}:\n{tail_text}"
+    );
+    let tail_coords = parse_coords(&tail_text);
+    assert!(
+        !tail_coords.is_empty(),
+        "filtered control past #80 is missing @x,y coordinates:\n{tail_text}"
+    );
+
+    // 3. press_control(name="Unique Tail Button") finds and clicks control past #500.
+    let pressed_tail = a
+        .shim
+        .call("press_control", json!({"name": "Unique Tail Button"}));
+    assert!(
+        !pressed_tail.is_error(),
+        "press_control(name) past #500 failed: {}",
+        pressed_tail.raw
+    );
+    let after_tail = a.shim.call("read_screen", json!({}));
+    assert!(
+        after_tail.text().contains("Tail Clicked OK"),
+        "Unique Tail Button click did not fire:\n{}",
+        after_tail.text()
+    );
+
+    // 4. NBSP (\u{a0}) in link text is normalized to regular space and matched by press_control(name=...).
+    let nbsp_ctrl = a.shim.call("controls", json!({"find": "174 comments"}));
+    assert!(
+        !nbsp_ctrl.is_error()
+            && nbsp_ctrl.text().contains("174 comments")
+            && !nbsp_ctrl.text().contains('\u{a0}'),
+        "NBSP was not normalized cleanly in controls:\n{}",
+        nbsp_ctrl.text()
+    );
+    let press_nbsp = a
+        .shim
+        .call("press_control", json!({"name": "174 comments"}));
+    assert!(
+        !press_nbsp.is_error(),
+        "press_control failed to match NBSP label with normal space: {}",
+        press_nbsp.raw
+    );
+    let after_nbsp = a.shim.call("read_screen", json!({}));
+    assert!(
+        after_nbsp.text().contains("NBSP Clicked"),
+        "NBSP link click did not fire:\n{}",
+        after_nbsp.text()
+    );
+
+    // 5. <input readonly> is NOT marked [editable], whereas normal <input> IS [editable].
+    let ro_ctrl = a.shim.call("controls", json!({"find": "License Code"}));
+    assert!(
+        !ro_ctrl.is_error() && ro_ctrl.text().contains("License Code"),
+        "readonly input missing from controls:\n{}",
+        ro_ctrl.text()
+    );
+    assert!(
+        !ro_ctrl.text().contains("editable"),
+        "<input readonly> was falsely marked [editable]:\n{}",
+        ro_ctrl.text()
+    );
+    let rw_ctrl = a.shim.call("controls", json!({"find": "Editable Note"}));
+    assert!(
+        !rw_ctrl.is_error() && rw_ctrl.text().contains("editable"),
+        "normal <input> should be marked [editable]:\n{}",
+        rw_ctrl.text()
+    );
+}
+
+#[test]
+fn issue_247_js_download_redirect_returns_fast() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+
+    a.web.page("/warm", Page::solid("Warm", ORANGE, ""));
+    a.web.page(
+        "/redirect-download",
+        Page::html(
+            r#"<!doctype html>
+<html><head><title>Redirecting</title></head>
+<body><script>location.replace('/download');</script></body></html>"#,
+        ),
+    );
+    a.web.page(
+        "/download",
+        Page::html("downloaded-bytes")
+            .header("Content-Type: application/octet-stream")
+            .header("Content-Disposition: attachment; filename=\"report.txt\""),
+    );
+
+    // Warm up browser first.
+    a.shim.open(&a.web.url("/warm"));
+
+    let t0 = Instant::now();
+    let reply = a.shim.call(
+        "open_url",
+        json!({"url": a.web.url("/redirect-download"), "screenshot": false}),
+    );
+    let elapsed = t0.elapsed();
+    assert!(!reply.is_error(), "open_url failed: {}", reply.raw);
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "open_url stalled on JS download redirect ({elapsed:?}): {}",
+        reply.text()
+    );
+}
+
+#[test]
+fn issue_247_crashed_renderer_returns_fast_and_recovers_on_open_url() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+
+    a.web.page(
+        "/healthy",
+        Page::html(
+            r#"<!doctype html>
+<html><head><title>Healthy</title></head>
+<body style="font-family:sans-serif;padding:24px">
+  <h1>Healthy Page</h1>
+  <button>Healthy Button</button>
+</body></html>"#,
+        ),
+    );
+    a.web.page(
+        "/recovered",
+        Page::html(
+            r#"<!doctype html>
+<html><head><title>Recovered</title></head>
+<body style="font-family:sans-serif;padding:24px">
+  <h1>Recovered After Crash</h1>
+</body></html>"#,
+        ),
+    );
+
+    a.shim.open(&a.web.url("/healthy"));
+
+    // Crash the tab's renderer process (simulating Aw, Snap!).
+    let renderers: Vec<u32> = spec26::procs::browser_procs(a.browser.mark(), &a.browser.launches())
+        .into_iter()
+        .map(|p| p.pid)
+        .filter(|pid| spec26::procs::cmdline(*pid).contains("--type=renderer"))
+        .collect();
+    assert!(!renderers.is_empty(), "found no renderer process to crash");
+    for pid in renderers {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+    thread::sleep(Duration::from_millis(300));
+
+    for (tool, args) in [
+        ("controls", json!({})),
+        ("read_screen", json!({})),
+        ("press_control", json!({"name": "Healthy Button"})),
+    ] {
+        let start = Instant::now();
+        let reply = a.shim.call(tool, args);
+        let took = start.elapsed();
+        assert!(
+            took < Duration::from_millis(1500),
+            "{tool} stalled on crashed renderer ({took:?}): {}",
+            reply.text()
+        );
+        assert!(
+            reply.is_error(),
+            "{tool} should report crashed tab as an error: {}",
+            reply.raw
+        );
+        let msg = reply.text().to_lowercase();
+        assert!(
+            msg.contains("crashed") || msg.contains("aw, snap"),
+            "{tool} gave unclear message for crashed tab: {}",
+            reply.text()
+        );
+    }
+
+    // Navigating with open_url recovers the crashed tab cleanly.
+    a.shim.open(&a.web.url("/recovered"));
+    let read_recovered = a.shim.call("read_screen", json!({}));
+    assert!(
+        !read_recovered.is_error() && read_recovered.text().contains("Recovered After Crash"),
+        "tab did not recover cleanly after open_url: {}",
+        read_recovered.text()
+    );
+}
