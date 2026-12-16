@@ -39,10 +39,22 @@ const DRAG_PIXEL_STEP: u32 = 20;
 /// How many drag motion points go in one compositor request before waiting
 /// for the app to read them (small enough that mid-drag stops still halt early).
 const MOVE_CHUNK: usize = 3;
-/// Minimum spacing between waypoints of a multi-point drag (~1.5 frames at
+/// Minimum spacing between waypoints of a multi-point drag (> 16.67 ms at
 /// 60 Hz) so GTK4's frame clock and Chromium's vsync do not coalesce curve
-/// points into a single frame even under modest frame jitter.
-const CURVE_FRAME_PACE: Duration = Duration::from_millis(24);
+/// points into a single frame.
+const CURVE_FRAME_PACE: Duration = Duration::from_millis(20);
+/// Short settle after the first drag movement past threshold so async Wayland
+/// clients (e.g. Chromium HTML5 `dragstart` -> `wl_data_device.start_drag`)
+/// install their DnD grab before the pointer reaches the drop target.
+const DRAG_START_SETTLE: Duration = Duration::from_millis(15);
+/// Brief pause between arriving at the drop target (`wl_data_device.enter`)
+/// and sending a follow-up target motion so Chromium dispatches `dragover`
+/// before calling `wl_data_offer.set_actions` / `accept`.
+const DROP_CONFIRM_PACE: Duration = Duration::from_millis(10);
+/// Short dwell at the drag target after the follow-up target motion so async
+/// Wayland drag-and-drop clients finish `wl_data_offer.set_actions` and
+/// `accept` before `wl_pointer.button(Released)` arrives.
+const DROP_DWELL: Duration = Duration::from_millis(30);
 
 /// One compositor request in an action's sequence, plus an optional minimum
 /// interval before sending the following part.
@@ -129,10 +141,12 @@ pub(crate) fn parts(action: Action) -> Result<Vec<Part>, ScreenError> {
                 }
                 let last_idx = segs.len().saturating_sub(1);
                 for (i, seg) in segs.into_iter().enumerate() {
-                    let pace = if i < last_idx {
-                        CURVE_FRAME_PACE
+                    let pace = if i == last_idx {
+                        DROP_CONFIRM_PACE
+                    } else if i == 0 {
+                        DRAG_START_SETTLE
                     } else {
-                        Duration::ZERO
+                        CURVE_FRAME_PACE
                     };
                     out.push(Part::paced(Request::Moves(seg), pace));
                 }
@@ -141,11 +155,24 @@ pub(crate) fn parts(action: Action) -> Result<Vec<Part>, ScreenError> {
                 if moves.is_empty() {
                     moves.push(last);
                 }
-                for chunk in moves.chunks(MOVE_CHUNK) {
-                    out.push(Part::immediate(Request::Moves(chunk.to_vec())));
+                let chunks: Vec<_> = moves.chunks(MOVE_CHUNK).collect();
+                let last_idx = chunks.len().saturating_sub(1);
+                for (i, chunk) in chunks.into_iter().enumerate() {
+                    let pace = if i == last_idx {
+                        DROP_CONFIRM_PACE
+                    } else if i == 0 {
+                        DRAG_START_SETTLE
+                    } else {
+                        Duration::ZERO
+                    };
+                    out.push(Part::paced(Request::Moves(chunk.to_vec()), pace));
                 }
             }
 
+            // Send a follow-up motion at `last` once `dragenter`/`dragover` has
+            // run, then dwell so `wl_data_offer.accept`/`set_actions` arrives
+            // before `Release`.
+            out.push(Part::paced(Request::Moves(vec![last]), DROP_DWELL));
             out.push(Part::immediate(Request::Release(last)));
             out
         }
