@@ -294,20 +294,38 @@ impl State {
     }
 
     /// The live view is closing (user closed it or the desktop disconnected).
-    /// Suppresses any pending inputs from that view, and if the user currently
-    /// holds the screen, releases held keys/buttons, parts clipboards, clears
-    /// `has_screen`, and asks the daemon to hand the screen back (via the
-    /// double-Escape protocol signal) before the view is dropped.
+    /// Suppresses any pending inputs from that view, notifies the daemon that
+    /// the view closed (#253), and if the user currently holds the screen,
+    /// releases held keys/buttons, parts clipboards, clears `has_screen`, and
+    /// asks the daemon to hand the screen back (via the double-Escape protocol
+    /// signal) before the view is dropped (#245).
     pub fn view_closed(&mut self) {
         for raw in &mut self.user.undecided {
             *raw = Raw::Ignore;
         }
+        self.notify_view_closed();
         if std::mem::replace(&mut self.user.has_screen, false) {
             self.part_clipboards();
             self.user.handed_back = Some(Instant::now());
             self.release_user();
             self.request_hand_back();
             self.answer_deferred();
+        }
+    }
+
+    /// Tells the daemon the live view closed so a subsequent tool call on this
+    /// session can silently reopen it on the views workspace. Does not push to
+    /// `undecided` because the daemon does not answer `ViewClosed` with
+    /// `Forward`/`Drop`.
+    fn notify_view_closed(&mut self) {
+        let Some(link) = &mut self.user.link else {
+            return;
+        };
+        if link
+            .write_all(input_line(UserInput::ViewClosed).as_bytes())
+            .is_err()
+        {
+            self.unlink_user();
         }
     }
 
