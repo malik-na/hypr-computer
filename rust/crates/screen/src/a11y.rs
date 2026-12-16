@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use domain::limits::is_browser;
 use ports::{
@@ -31,7 +31,9 @@ const TEXT_IFACE: &str = "org.a11y.atspi.Text";
 const EDITABLE_TEXT_IFACE: &str = "org.a11y.atspi.EditableText";
 
 const WALK_TIMEOUT: Duration = Duration::from_secs(3);
+const AX_CACHE_TTL: Duration = Duration::from_millis(500);
 const MAX_NODES: usize = 500;
+const MAX_CDP_SCAN_NODES: usize = 5000;
 const MAX_ATSPI_NODES: usize = 1500;
 const MAX_DEPTH: usize = 32;
 const MAX_VALUE_CHARS: usize = 160;
@@ -77,6 +79,18 @@ pub(crate) struct A11yCache {
     front_pid: Option<u32>,
     tab_session: Option<String>,
     entries: Vec<CachedControl>,
+    ax_snapshot: Option<CachedAxSnapshot>,
+}
+
+#[derive(Clone)]
+struct CachedAxSnapshot {
+    front_pid: Option<u32>,
+    tab_session: String,
+    commits: u64,
+    fetched_at: Instant,
+    trees: Arc<Vec<FrameTreeNodes>>,
+    viewport: PageViewport,
+    pw_labels: Arc<HashSet<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,7 +220,44 @@ impl ScreenChild {
             cache.front_pid = None;
             cache.tab_session = None;
             cache.entries.clear();
+            cache.ax_snapshot = None;
         }
+    }
+
+    fn clear_ax_snapshot(&self) {
+        if let Ok(mut cache) = self.a11y.lock() {
+            cache.ax_snapshot = None;
+        }
+    }
+
+    async fn cdp_ax_snapshot(&self, devtools: &DevTools, tab: &Tab) -> Option<CachedAxSnapshot> {
+        let status = self.status().await.ok()?;
+        if let Ok(cache) = self.a11y.lock()
+            && let Some(snap) = &cache.ax_snapshot
+            && snap.front_pid == status.front
+            && snap.tab_session == tab.session
+            && snap.commits == status.commits
+            && snap.fetched_at.elapsed() < AX_CACHE_TTL
+        {
+            return Some(snap.clone());
+        }
+        let (trees, (viewport, pw_labels)) = tokio::join!(
+            cdp_fetch_frame_trees(devtools, &tab.session),
+            cdp_page_meta(devtools, &tab.session),
+        );
+        let snap = CachedAxSnapshot {
+            front_pid: status.front,
+            tab_session: tab.session.clone(),
+            commits: status.commits,
+            fetched_at: Instant::now(),
+            trees: Arc::new(trees?),
+            viewport,
+            pw_labels: Arc::new(pw_labels),
+        };
+        if let Ok(mut cache) = self.a11y.lock() {
+            cache.ax_snapshot = Some(snap.clone());
+        }
+        Some(snap)
     }
 
     pub(crate) async fn list_controls(
@@ -214,23 +265,58 @@ impl ScreenChild {
         find: Option<String>,
         role: Option<String>,
     ) -> Result<Option<Vec<Control>>, ScreenError> {
-        let Some((front_pid, tab_session, entries)) = self.scan_controls().await? else {
+        let Some((front_pid, tab_session, devtools, mut entries)) = self.scan_controls().await?
+        else {
             return Ok(None);
         };
-        let find_lc = find.as_deref().map(str::to_lowercase);
-        let filtered: Vec<Control> = entries
+        let find_lc = find
+            .as_deref()
+            .map(|q| normalize_ws(q).to_lowercase())
+            .filter(|q| !q.is_empty());
+        let matched_indices: Vec<usize> = entries
             .iter()
-            .map(|e| &e.control)
-            .filter(|c| {
+            .enumerate()
+            .filter(|(_, e)| {
+                let c = &e.control;
                 role.as_deref().is_none_or(|r| role_matches(&c.role, r))
                     && find_lc.as_deref().is_none_or(|q| {
                         c.name.to_lowercase().contains(q)
                             || c.value
                                 .as_deref()
-                                .is_some_and(|v| v.to_lowercase().contains(q))
+                                .is_some_and(|v| normalize_ws(v).to_lowercase().contains(q))
                     })
             })
-            .cloned()
+            .map(|(idx, _)| idx)
+            .collect();
+
+        // Populate CDP screen coordinates AFTER filtering so we don't waste up
+        // to 80 CDP round trips on discarded nodes and filtered matches past #80
+        // always get live `@x,y` bounds.
+        if let Some(devtools) = &devtools {
+            for &idx in matched_indices.iter().take(MAX_CDP_BOUNDS) {
+                if let Some(entry) = entries.get_mut(idx)
+                    && let ControlBackend::Cdp {
+                        session,
+                        backend_node_id,
+                        viewport,
+                        in_child_frame,
+                    } = &entry.backend
+                {
+                    entry.control.center = cdp_node_center(
+                        devtools,
+                        session,
+                        *backend_node_id,
+                        *viewport,
+                        *in_child_frame,
+                    )
+                    .await;
+                }
+            }
+        }
+
+        let filtered: Vec<Control> = matched_indices
+            .into_iter()
+            .filter_map(|idx| entries.get(idx).map(|e| e.control.clone()))
             .collect();
         if let Ok(mut cache) = self.a11y.lock() {
             cache.front_pid = front_pid;
@@ -242,8 +328,9 @@ impl ScreenChild {
 
     pub(crate) async fn read_screen_text(&self) -> Result<Option<String>, ScreenError> {
         if let Some((devtools, tab)) = self.front_browser_tab().await?
-            && let Some(lines) = cdp_read_text(&devtools, &tab).await
+            && let Some(snap) = self.cdp_ax_snapshot(&devtools, &tab).await
         {
+            let lines = cdp_read_text_from_snapshot(&snap);
             return Ok(format_lines(lines));
         }
         let Some((conn, app_bus, app_path)) = self.front_accessible().await? else {
@@ -265,7 +352,7 @@ impl ScreenChild {
         let chosen = match target {
             ControlTarget::Id(id) => {
                 // Sync active browser tab and fail fast if a JS dialog is open
-                // (also clears stale cached IDs when the active tab changed).
+                // or renderer crashed (also clears stale cached IDs on tab change).
                 let _ = self.front_browser_tab().await?;
                 let current_front = self.status().await?.front;
                 self.a11y
@@ -283,7 +370,7 @@ impl ScreenChild {
                     })?
             }
             ControlTarget::Name(query) => {
-                let Some((front_pid, tab_session, entries)) = self.scan_controls().await? else {
+                let Some((front_pid, tab_session, _, entries)) = self.scan_controls().await? else {
                     return Err(ScreenError(
                         "the front app exposes no accessibility controls; use `click` or `type`"
                             .to_owned(),
@@ -318,7 +405,7 @@ impl ScreenChild {
             return Err(secret_err(&chosen.control));
         }
 
-        match chosen.backend {
+        let res = match chosen.backend {
             ControlBackend::Cdp {
                 session,
                 backend_node_id,
@@ -354,7 +441,10 @@ impl ScreenChild {
                 )
                 .await
             }
-        }
+        };
+        // Pressing/filling may mutate the DOM even without a full navigation.
+        self.clear_ax_snapshot();
+        res
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -619,7 +709,7 @@ impl ScreenChild {
         let Some(browser) = guard.as_mut() else {
             return Ok(None);
         };
-        let Some((devtools, tab, dialog)) = browser.sync_active_tab().await else {
+        let Some((devtools, tab, block)) = browser.sync_active_tab().await else {
             return Ok(None);
         };
         drop(guard);
@@ -629,9 +719,10 @@ impl ScreenChild {
             cache.front_pid = None;
             cache.tab_session = None;
             cache.entries.clear();
+            cache.ax_snapshot = None;
         }
-        if let Some(dialog) = dialog {
-            return Err(ScreenError(dialog.agent_message()));
+        if let Some(block) = block {
+            return Err(ScreenError(block.agent_message()));
         }
         Ok(Some((devtools, tab)))
     }
@@ -692,14 +783,29 @@ impl ScreenChild {
             .flatten())
     }
 
+    #[allow(clippy::type_complexity)]
     async fn scan_controls(
         &self,
-    ) -> Result<Option<(Option<u32>, Option<String>, Vec<CachedControl>)>, ScreenError> {
+    ) -> Result<
+        Option<(
+            Option<u32>,
+            Option<String>,
+            Option<Arc<DevTools>>,
+            Vec<CachedControl>,
+        )>,
+        ScreenError,
+    > {
         let front_pid = self.status().await?.front;
         if let Some((devtools, tab)) = self.front_browser_tab().await?
-            && let Some(entries) = cdp_scan_controls(&devtools, &tab).await
+            && let Some(snap) = self.cdp_ax_snapshot(&devtools, &tab).await
         {
-            return Ok(Some((front_pid, Some(tab.session), entries)));
+            let entries = cdp_scan_controls_from_snapshot(&tab, &snap);
+            return Ok(Some((
+                front_pid,
+                Some(tab.session),
+                Some(devtools),
+                entries,
+            )));
         }
         let Some((conn, app_bus, app_path)) = self.front_accessible().await? else {
             return Ok(None);
@@ -707,7 +813,7 @@ impl ScreenChild {
         let found = timeout(WALK_TIMEOUT, collect_controls(&conn, app_bus, app_path))
             .await
             .unwrap_or_default();
-        Ok(Some((front_pid, None, found)))
+        Ok(Some((front_pid, None, None, found)))
     }
 }
 
@@ -787,6 +893,13 @@ async fn cdp_same_origin_child_frame_ids(devtools: &DevTools, session: &str) -> 
     ids
 }
 
+fn take_nodes(mut reply: Value) -> Option<Vec<Value>> {
+    match reply.as_object_mut()?.remove("nodes")? {
+        Value::Array(nodes) => Some(nodes),
+        _ => None,
+    }
+}
+
 async fn cdp_fetch_frame_trees(devtools: &DevTools, session: &str) -> Option<Vec<FrameTreeNodes>> {
     let (main_reply, child_ids) = tokio::join!(
         timeout(
@@ -795,7 +908,7 @@ async fn cdp_fetch_frame_trees(devtools: &DevTools, session: &str) -> Option<Vec
         ),
         cdp_same_origin_child_frame_ids(devtools, session),
     );
-    let main_nodes = main_reply.ok()?.ok()?["nodes"].as_array().cloned()?;
+    let main_nodes = take_nodes(main_reply.ok()?.ok()?)?;
     let mut trees = Vec::with_capacity(1 + child_ids.len());
     trees.push(FrameTreeNodes {
         is_child: false,
@@ -811,7 +924,7 @@ async fn cdp_fetch_frame_trees(devtools: &DevTools, session: &str) -> Option<Vec
             ),
         )
         .await
-            && let Some(nodes) = reply["nodes"].as_array().cloned()
+            && let Some(nodes) = take_nodes(reply)
             && !nodes.is_empty()
         {
             trees.push(FrameTreeNodes {
@@ -1409,15 +1522,12 @@ fn cdp_subtree_text_preview(node: &Value, by_id: &HashMap<&str, &Value>) -> Opti
     }
 }
 
-async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedControl>> {
-    let (trees, (viewport, pw_labels)) = tokio::join!(
-        cdp_fetch_frame_trees(devtools, &tab.session),
-        cdp_page_meta(devtools, &tab.session)
-    );
-    let trees = trees?;
+fn cdp_scan_controls_from_snapshot(tab: &Tab, snap: &CachedAxSnapshot) -> Vec<CachedControl> {
+    let viewport = snap.viewport;
+    let pw_labels = &snap.pw_labels;
     let mut raw = Vec::new();
     let mut seen_backend_ids = HashSet::new();
-    for frame in &trees {
+    for frame in snap.trees.iter() {
         let Some(root) = frame.nodes.first() else {
             continue;
         };
@@ -1429,7 +1539,7 @@ async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedC
         let mut stack: Vec<(&Value, bool)> = vec![(root, false)];
         let mut seen_nodes = HashSet::new();
         while let Some((node, in_contenteditable)) = stack.pop() {
-            if raw.len() >= MAX_NODES {
+            if raw.len() >= MAX_CDP_SCAN_NODES {
                 break;
             }
             let Some(nid) = node["nodeId"].as_str().filter(|id| seen_nodes.insert(*id)) else {
@@ -1440,13 +1550,11 @@ async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedC
             let mut child_in_contenteditable = in_contenteditable;
             if !node["ignored"].as_bool().unwrap_or(false) {
                 let role_raw = node["role"]["value"].as_str().unwrap_or_default();
-                let name = node["name"]["value"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
+                let name = normalize_ws(node["name"]["value"].as_str().unwrap_or_default());
+                let readonly = cdp_prop_bool(node, "readonly");
                 let is_prop_editable = cdp_prop_bool(node, "editable");
                 let is_plain_contenteditable = !in_contenteditable
+                    && !readonly
                     && is_prop_editable
                     && matches!(
                         role_raw,
@@ -1464,7 +1572,7 @@ async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedC
                     if is_plain_contenteditable {
                         child_in_contenteditable = true;
                     }
-                    let editable = matches!(
+                    let is_value_role = matches!(
                         role_raw,
                         "textbox"
                             | "searchbox"
@@ -1473,14 +1581,15 @@ async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedC
                             | "PopUpButton"
                             | "spinbutton"
                     ) || is_prop_editable;
+                    let editable = !readonly && is_value_role;
                     let is_searchbox = role_raw == "searchbox";
-                    let secret = editable
+                    let secret = is_value_role
                         && (is_secret_editable_name(&name, is_searchbox)
                             || (!name.is_empty() && pw_labels.contains(&name.to_lowercase()))
                             || node["value"]["value"].as_str().is_some_and(|v| {
                                 !v.is_empty() && v.chars().all(|c| c == '•' || c == '*')
                             }));
-                    let value = (!secret && editable)
+                    let value = (!secret && is_value_role)
                         .then(|| {
                             node["value"]["value"]
                                 .as_str()
@@ -1541,36 +1650,14 @@ async fn cdp_scan_controls(devtools: &DevTools, tab: &Tab) -> Option<Vec<CachedC
             }
         }
     }
-    for entry in raw.iter_mut().take(MAX_CDP_BOUNDS) {
-        if let ControlBackend::Cdp {
-            session,
-            backend_node_id,
-            viewport,
-            in_child_frame,
-        } = &entry.backend
-        {
-            entry.control.center = cdp_node_center(
-                devtools,
-                session,
-                *backend_node_id,
-                *viewport,
-                *in_child_frame,
-            )
-            .await;
-        }
-    }
-    Some(raw)
+    raw
 }
 
-async fn cdp_read_text(devtools: &DevTools, tab: &Tab) -> Option<Vec<String>> {
-    let (trees, (_, pw_labels)) = tokio::join!(
-        cdp_fetch_frame_trees(devtools, &tab.session),
-        cdp_page_meta(devtools, &tab.session)
-    );
-    let trees = trees?;
+fn cdp_read_text_from_snapshot(snap: &CachedAxSnapshot) -> Vec<String> {
+    let pw_labels = &snap.pw_labels;
     let mut lines: Vec<String> = Vec::new();
     let mut seen_backend_ids = HashSet::new();
-    for frame in &trees {
+    for frame in snap.trees.iter() {
         let Some(root) = frame.nodes.first() else {
             continue;
         };
@@ -1589,12 +1676,13 @@ async fn cdp_read_text(devtools: &DevTools, tab: &Tab) -> Option<Vec<String>> {
             let ignored = node["ignored"].as_bool().unwrap_or(false);
             if !ignored {
                 let role = node["role"]["value"].as_str().unwrap_or_default();
-                let name = node["name"]["value"].as_str().unwrap_or_default().trim();
+                let raw_name = node["name"]["value"].as_str().unwrap_or_default();
+                let name = clean_text_line(raw_name);
                 let is_editable_input =
                     matches!(role, "textbox" | "searchbox" | "combobox" | "spinbutton")
                         || cdp_prop_bool(node, "editable");
                 let is_secret_input = is_editable_input
-                    && (is_secret_editable_name(name, role == "searchbox")
+                    && (is_secret_editable_name(&name, role == "searchbox")
                         || (!name.is_empty() && pw_labels.contains(&name.to_lowercase()))
                         || node["value"]["value"].as_str().is_some_and(|v| {
                             !v.is_empty() && v.chars().all(|c| c == '•' || c == '*')
@@ -1613,9 +1701,9 @@ async fn cdp_read_text(devtools: &DevTools, tab: &Tab) -> Option<Vec<String>> {
                     if unique
                         && !name.is_empty()
                         && !name.chars().all(|c| c == '•')
-                        && lines.last().map(String::as_str) != Some(name)
+                        && lines.last().map(String::as_str) != Some(name.as_str())
                     {
-                        lines.push(name.to_owned());
+                        lines.push(name);
                     }
                 }
             }
@@ -1628,7 +1716,7 @@ async fn cdp_read_text(devtools: &DevTools, tab: &Tab) -> Option<Vec<String>> {
             }
         }
     }
-    Some(lines)
+    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -1937,13 +2025,14 @@ async fn collect_controls(
                     states.push(label.to_owned());
                 }
             }
-            if !node.name.trim().is_empty() || value.is_some() || editable || secret {
+            let clean_name = normalize_ws(&node.name);
+            if !clean_name.is_empty() || value.is_some() || editable || secret {
                 let id = u32::try_from(out.len() + 1).unwrap_or(u32::MAX);
                 out.push(CachedControl {
                     control: Control {
                         id,
                         role: meta.name.to_owned(),
-                        name: node.name.trim().to_owned(),
+                        name: clean_name,
                         value,
                         center,
                         states,
@@ -1999,11 +2088,11 @@ async fn collect_text(
             get_text(conn, &bus, path.as_str())
                 .await
                 .ok()
-                .map(|t| t.trim().to_owned())
+                .map(|t| clean_text_line(&t))
                 .filter(|t| !t.is_empty())
         } else if role_meta(node.role).text {
-            let trimmed = node.name.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            let cleaned = clean_text_line(&node.name);
+            (!cleaned.is_empty()).then_some(cleaned)
         } else {
             None
         };
@@ -2025,6 +2114,32 @@ async fn collect_text(
 // ---------------------------------------------------------------------------
 // Shared Matching, Formatting & D-Bus Helpers
 // ---------------------------------------------------------------------------
+
+fn normalize_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut pending_space = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn clean_text_line(s: &str) -> String {
+    s.replace(['\u{2029}', '\u{2028}'], "\n")
+        .replace('\u{a0}', " ")
+        .trim()
+        .to_owned()
+}
 
 fn normalize_role(s: &str) -> String {
     s.chars()
@@ -2066,7 +2181,7 @@ fn format_lines(lines: Vec<String>) -> Option<String> {
 }
 
 fn match_by_name(entries: &[CachedControl], query: &str) -> Result<CachedControl, ScreenError> {
-    let q = query.trim().to_lowercase();
+    let q = normalize_ws(query).to_lowercase();
     if q.is_empty() {
         return Err(ScreenError("`name` must not be empty".to_owned()));
     }
