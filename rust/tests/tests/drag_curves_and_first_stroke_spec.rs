@@ -275,6 +275,112 @@ window.addEventListener('pointerup', (e) => {
     );
 }
 
+/// Regression test for #248: HTML5 `draggable="true"` Kanban drop works for
+/// both 2-point `drag(x1,y1,x2,y2)` and multi-point `drag(points)` without
+/// racing Chromium's async `dragover -> wl_data_offer.accept` IPC before drop.
+#[test]
+fn chromium_html5_draggable_kanban_fires_drop_for_2pt_and_multipoint_drag() {
+    let mut a = Agent::start();
+    if !a.has_browser() {
+        return;
+    }
+
+    a.web.page(
+        "/kanban",
+        Page::html(
+            r#"<!doctype html>
+<html><head><title>Kanban DnD</title></head>
+<body style="margin:0;padding:40px;font-family:sans-serif;background:#f5f5f5;display:flex;gap:80px">
+  <div id="todo" style="width:320px;height:420px;background:#e0e7ff;padding:20px;box-sizing:border-box">
+    <h2>To Do</h2>
+    <div id="card1" draggable="true" style="width:240px;height:80px;background:#4f46e5;color:#fff;padding:16px;margin-bottom:20px;cursor:grab;box-sizing:border-box">Card 1</div>
+    <div id="card2" draggable="true" style="width:240px;height:80px;background:#0891b2;color:#fff;padding:16px;cursor:grab;box-sizing:border-box">Card 2</div>
+  </div>
+  <div id="done" style="width:320px;height:420px;background:#dcfce7;padding:20px;box-sizing:border-box">
+    <h2>Done</h2>
+  </div>
+  <div id="log" style="position:fixed;bottom:8px;left:8px;font:12px monospace">EVENTS:[]</div>
+<script>
+const events = [];
+const logEl = document.getElementById('log');
+const done = document.getElementById('done');
+function record(ev) {
+  events.push(ev);
+  logEl.textContent = 'EVENTS:' + JSON.stringify(events);
+}
+for (const id of ['card1', 'card2']) {
+  const el = document.getElementById(id);
+  el.addEventListener('dragstart', (e) => {
+    e.dataTransfer.setData('text/plain', id);
+    e.dataTransfer.effectAllowed = 'move';
+    record('dragstart:' + id);
+  });
+  el.addEventListener('dragend', (e) => {
+    record('dragend:' + id + ':' + e.dataTransfer.dropEffect);
+  });
+}
+done.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  record('dragenter');
+});
+done.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+});
+done.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const id = e.dataTransfer.getData('text/plain');
+  const card = document.getElementById(id);
+  if (card) done.appendChild(card);
+  record('drop:' + id);
+});
+</script>
+</body></html>"#,
+        ),
+    );
+
+    a.shim.open(&a.web.url("/kanban"));
+
+    let shot = a.shim.screenshot();
+    let card1_box = shot
+        .bbox([0x4f, 0x46, 0xe5])
+        .expect("couldn't locate Card 1 on Kanban page");
+    let card2_box = shot
+        .bbox([0x08, 0x91, 0xb2])
+        .expect("couldn't locate Card 2 on Kanban page");
+    let done_box = shot
+        .bbox([0xdc, 0xfc, 0xe7])
+        .expect("couldn't locate Done column on Kanban page");
+    let (c1x, c1y) = spec26::centre(card1_box);
+    let (c2x, c2y) = spec26::centre(card2_box);
+    let (dx, dy) = spec26::centre(done_box);
+
+    // 1. 2-point drag(x1, y1, x2, y2): Card 2 (bottom card) -> Done.
+    // Dragging the bottom card first keeps Card 1 at its own coordinates
+    // instead of shifting into the exact pixel pressed <400ms earlier.
+    a.shim
+        .ok("drag", json!({"x1": c2x, "y1": c2y, "x2": dx, "y2": dy}));
+    let text1 = a.shim.ok("read_screen", json!({})).text();
+    assert!(
+        text1.contains("drop:card2") && text1.contains("dragend:card2:move"),
+        "2-point drag failed to fire HTML5 drop for card2! Events: {text1}"
+    );
+
+    // 2. Multi-point drag(points): Card 1 (top card) -> Done via an arched path.
+    let mid_x = (c1x + dx) / 2;
+    let mid_y = c1y.min(dy).saturating_sub(40);
+    a.shim.ok(
+        "drag",
+        json!({"points": [[c1x, c1y], [mid_x, mid_y], [dx, dy]]}),
+    );
+    let text2 = a.shim.ok("read_screen", json!({})).text();
+    assert!(
+        text2.contains("drop:card1") && text2.contains("dragend:card1:move"),
+        "multi-point drag failed to fire HTML5 drop for card1! Events: {text2}"
+    );
+}
+
 /// Real GTK4/Pinta verification:
 /// 1. First drag right after `launch_app("pinta")` draws no stray line from the canvas top-left corner.
 /// 2. A 40-point sine wave preserves its full vertical amplitude (~160px) instead of collapsing.
