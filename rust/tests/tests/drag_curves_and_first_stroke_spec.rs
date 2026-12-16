@@ -293,10 +293,10 @@ fn chromium_html5_draggable_kanban_fires_drop_for_2pt_and_multipoint_drag() {
 <body style="margin:0;padding:40px;font-family:sans-serif;background:#f5f5f5;display:flex;gap:80px">
   <div id="todo" style="width:320px;height:420px;background:#e0e7ff;padding:20px;box-sizing:border-box">
     <h2>To Do</h2>
-    <div id="card1" draggable="true" style="width:240px;height:80px;background:#4f46e5;color:#fff;padding:16px;margin-bottom:20px;cursor:grab;box-sizing:border-box">Card 1</div>
-    <div id="card2" draggable="true" style="width:240px;height:80px;background:#0891b2;color:#fff;padding:16px;cursor:grab;box-sizing:border-box">Card 2</div>
+    <div id="card1" draggable="true" style="width:240px;height:80px;background:#ff00ff;color:#000;padding:16px;margin-bottom:20px;cursor:grab;box-sizing:border-box">Card 1</div>
+    <div id="card2" draggable="true" style="width:240px;height:80px;background:#ff8000;color:#000;padding:16px;cursor:grab;box-sizing:border-box">Card 2</div>
   </div>
-  <div id="done" style="width:320px;height:420px;background:#dcfce7;padding:20px;box-sizing:border-box">
+  <div id="done" style="width:320px;height:420px;background:#00ff80;padding:20px;box-sizing:border-box">
     <h2>Done</h2>
   </div>
   <div id="log" style="position:fixed;bottom:8px;left:8px;font:12px monospace">EVENTS:[]</div>
@@ -344,13 +344,13 @@ done.addEventListener('drop', (e) => {
 
     let shot = a.shim.screenshot();
     let card1_box = shot
-        .bbox([0x4f, 0x46, 0xe5])
+        .bbox([0xff, 0x00, 0xff])
         .expect("couldn't locate Card 1 on Kanban page");
     let card2_box = shot
-        .bbox([0x08, 0x91, 0xb2])
+        .bbox([0xff, 0x80, 0x00])
         .expect("couldn't locate Card 2 on Kanban page");
     let done_box = shot
-        .bbox([0xdc, 0xfc, 0xe7])
+        .bbox([0x00, 0xff, 0x80])
         .expect("couldn't locate Done column on Kanban page");
     let (c1x, c1y) = spec26::centre(card1_box);
     let (c2x, c2y) = spec26::centre(card2_box);
@@ -377,7 +377,8 @@ done.addEventListener('drop', (e) => {
     let text2 = a.shim.ok("read_screen", json!({})).text();
     assert!(
         text2.contains("drop:card1") && text2.contains("dragend:card1:move"),
-        "multi-point drag failed to fire HTML5 drop for card1! Events: {text2}"
+        "multi-point drag failed to fire HTML5 drop for card1! card1_box={card1_box:?} \
+         card2_box={card2_box:?} done_box={done_box:?} Events: {text2}"
     );
 }
 
