@@ -649,6 +649,13 @@ impl Screen for FastScreen<'_> {
         self.0.screenshot()
     }
 
+    fn screenshot_region(
+        &self,
+        region: ports::Rect,
+    ) -> BoxFuture<'_, Result<Option<Png>, ports::ScreenError>> {
+        self.0.screenshot_region(region)
+    }
+
     fn act(&self, action: ports::Action) -> BoxFuture<'_, Result<(), ports::ScreenError>> {
         self.0.act_fast(action)
     }
