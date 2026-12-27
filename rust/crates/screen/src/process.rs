@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use domain::SessionId;
 use ports::{
     Action, AppCommand, BoxFuture, Control, ControlTarget, CropPatch, InputGate, Launched,
-    OpenedPage, Png, PressedControl, Screen, ScreenError, ScreenProcess, Screens, UserInput,
+    OpenedPage, Png, PressedControl, Rect, Screen, ScreenError, ScreenProcess, Screens, UserInput,
     ViewNotice, WebPage,
 };
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
@@ -221,7 +221,9 @@ impl Pipe {
             .map_err(|e| ScreenError(format!("can't write to the screen: {e}")))?;
         let line = self.read_line().await?;
         match (request, Reply::parse(&line)) {
-            (Request::Screenshot, Some(Reply::Png(len))) if len <= MAX_REPLY => {
+            (Request::Screenshot | Request::ScreenshotRegion { .. }, Some(Reply::Png(len)))
+                if len <= MAX_REPLY =>
+            {
                 let mut bytes = vec![0; len];
                 self.stdout
                     .read_exact(&mut bytes)
@@ -301,6 +303,24 @@ impl ScreenChild {
     async fn png(&self) -> Result<Vec<u8>, ScreenError> {
         match self
             .ask_on(&mut *self.pipe.lock().await, &Request::Screenshot)
+            .await?
+        {
+            Answer::Png(png) => Ok(png),
+            _ => Err(mismatch()),
+        }
+    }
+
+    async fn png_region(&self, region: Rect) -> Result<Vec<u8>, ScreenError> {
+        match self
+            .ask_on(
+                &mut *self.pipe.lock().await,
+                &Request::ScreenshotRegion {
+                    x: region.x,
+                    y: region.y,
+                    width: region.width,
+                    height: region.height,
+                },
+            )
             .await?
         {
             Answer::Png(png) => Ok(png),
@@ -576,6 +596,10 @@ impl ScreenChild {
 impl Screen for ScreenChild {
     fn screenshot(&self) -> BoxFuture<'_, Result<Png, ScreenError>> {
         Box::pin(async move { self.png().await.map(Png) })
+    }
+
+    fn screenshot_region(&self, region: Rect) -> BoxFuture<'_, Result<Option<Png>, ScreenError>> {
+        Box::pin(async move { self.png_region(region).await.map(Png).map(Some) })
     }
 
     fn act(&self, action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {

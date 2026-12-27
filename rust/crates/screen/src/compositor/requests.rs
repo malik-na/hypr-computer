@@ -77,6 +77,18 @@ pub fn answer(state: &mut State, request: Incoming, out: &mut impl Write) -> io:
             }
             Err(why) => out.write_all(Reply::Error(why).line().as_bytes())?,
         },
+        Ok(Request::ScreenshotRegion {
+            x,
+            y,
+            width,
+            height,
+        }) => match state.screenshot_region(x, y, width, height) {
+            Ok(png) => {
+                out.write_all(Reply::Png(png.len()).line().as_bytes())?;
+                out.write_all(&png)?;
+            }
+            Err(why) => out.write_all(Reply::Error(why).line().as_bytes())?,
+        },
         Ok(Request::Status) => {
             let status = Status {
                 windows: state.windows_drawn,

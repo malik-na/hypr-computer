@@ -82,6 +82,13 @@ pub const READY: &str = "ready";
 pub enum Request {
     /// The whole screen, as a PNG.
     Screenshot,
+    /// A rectangular region of the screen, as a PNG.
+    ScreenshotRegion {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
     /// The screen's [`Status`].
     Status,
     /// Do this with the pointer or keyboard; answered with [`Reply::Done`].
@@ -124,6 +131,12 @@ impl Request {
     pub fn line(&self) -> String {
         match self {
             Request::Screenshot => "screenshot\n".to_owned(),
+            Request::ScreenshotRegion {
+                x,
+                y,
+                width,
+                height,
+            } => format!("screenshot-region {x} {y} {width} {height}\n"),
             Request::Status => "status\n".to_owned(),
             Request::Act(Action::Move(to)) => format!("move {} {}\n", to.x, to.y),
             Request::Act(Action::Click { at, button, count }) => {
@@ -169,6 +182,15 @@ impl Request {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         match (word, rest) {
             ("screenshot", "") => Some(Request::Screenshot),
+            ("screenshot-region", _) => {
+                let [x, y, width, height] = words(rest)?;
+                Some(Request::ScreenshotRegion {
+                    x: x.parse().ok()?,
+                    y: y.parse().ok()?,
+                    width: width.parse().ok()?,
+                    height: height.parse().ok()?,
+                })
+            }
             ("status", "") => Some(Request::Status),
             ("move", _) => {
                 let [x, y] = words(rest)?;

@@ -17,6 +17,9 @@ use crate::state::{HEIGHT, State, WIDTH};
 /// What shows where no app has drawn.
 const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 
+/// Minimum width and height in pixels for a cropped region screenshot.
+const MIN_REGION_SIDE: u32 = 16;
+
 impl State {
     fn native_format(&self) -> (Fourcc, bool) {
         // Pixman targets Argb8888 (BGRA in memory); GLES reads Abgr8888 (RGBA) natively.
@@ -42,6 +45,44 @@ impl State {
         let png = encoded?;
         self.last_png = Some((self.frame, png.clone()));
         Ok(png)
+    }
+
+    /// A rectangular region of the screen as a PNG, read directly from the
+    /// framebuffer via [`Self::with_region_pixels`].
+    pub fn screenshot_region(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
+        let (screen_w, screen_h) = screen::SIZE;
+        if width < MIN_REGION_SIDE || height < MIN_REGION_SIDE {
+            return Err(format!(
+                "region must be at least {MIN_REGION_SIDE}x{MIN_REGION_SIDE}, got {width}x{height}"
+            ));
+        }
+        let fits_x = x.checked_add(width).is_some_and(|right| right <= screen_w);
+        let fits_y = y
+            .checked_add(height)
+            .is_some_and(|bottom| bottom <= screen_h);
+        if !fits_x || !fits_y {
+            return Err(format!(
+                "region ({x}, {y}, {width}x{height}) exceeds the {screen_w}x{screen_h} screen"
+            ));
+        }
+        self.render()?;
+        let (format, is_bgra) = self.native_format();
+        let region = Rectangle::new(
+            (x as i32, y as i32).into(),
+            (width as i32, height as i32).into(),
+        );
+        let mut rgb = std::mem::take(&mut self.rgb_scratch);
+        let encoded = self.with_region_pixels(region, format, |raw| {
+            encode_png_region(raw, width, height, is_bgra, &mut rgb)
+        });
+        self.rgb_scratch = rgb;
+        encoded?
     }
 
     /// Reads a `side`×`side` 8-bit RGBA patch directly from the framebuffer at
@@ -216,10 +257,26 @@ where
 /// so alpha would only add bytes.
 fn encode_png(raw: &[u8], is_bgra: bool, rgb: &mut Vec<u8>) -> Result<Vec<u8>, String> {
     let (width, height) = screen::SIZE;
-    let pixels = (width * height) as usize;
+    encode_png_region(raw, width, height, is_bgra, rgb)
+}
+
+/// Encodes a `width`×`height` slice of 4-byte pixels as an RGB PNG.
+fn encode_png_region(
+    raw: &[u8],
+    width: u32,
+    height: u32,
+    is_bgra: bool,
+    rgb: &mut Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| format!("region {width}x{height} overflows pixel count"))?;
+    let expected = pixels
+        .checked_mul(4)
+        .ok_or_else(|| format!("region {width}x{height} overflows byte count"))?;
     let slice = raw
-        .get(..pixels * 4)
-        .ok_or_else(|| format!("read {} bytes of the screen, not {}", raw.len(), pixels * 4))?;
+        .get(..expected)
+        .ok_or_else(|| format!("read {} bytes of the screen, not {expected}", raw.len()))?;
     rgb.clear();
     rgb.reserve(pixels * 3);
     if is_bgra {
@@ -231,7 +288,7 @@ fn encode_png(raw: &[u8], is_bgra: bool, rgb: &mut Vec<u8>) -> Result<Vec<u8>, S
             rgb.extend_from_slice(&[r, g, b]);
         }
     }
-    let mut png = Vec::with_capacity(256 * 1024);
+    let mut png = Vec::with_capacity((pixels / 4).clamp(4096, 256 * 1024));
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
