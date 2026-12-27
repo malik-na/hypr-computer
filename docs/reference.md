@@ -125,7 +125,7 @@ These are the tools your agent gets. All work on its own screen. Coordinates are
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `screenshot` | none | Returns the screen as a 1280x800 PNG |
+| `screenshot` | `region` | Returns the screen as a 1280x800 PNG, or pass optional `region` (`{x, y, width, height}`, integers at least 16x16 within `0..1280` × `0..800`) for a cropped PNG with a coordinate anchor |
 | `launch_app` | `app`, `args` | Starts a program on the screen, by name on `PATH` or by path, with its arguments as a list. Returns once its window is there |
 | `click` | `x`, `y`, `button`, `count` | Clicks. `button` is `left` (default), `right` or `middle`. `count` is 1 (default), 2 or 3 |
 | `move` | `x`, `y` | Moves the pointer without clicking, for example to hover |

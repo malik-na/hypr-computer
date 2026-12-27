@@ -42,7 +42,7 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 
 | Tool | Key parameters (types, defaults, limits) | shot |
 | --- | --- | --- |
-| `screenshot` | `{}` — returns 1280×800 PNG (read-only) | always |
+| `screenshot` | `region` (optional `{x, y, width, height}`, ints within `0..1280` × `0..800`, min `16×16`) — full 1280×800 PNG by default, or cropped PNG + coordinate anchor (read-only) | always |
 | `open_url` | `url`* (`http://` or `https://`), `private` (bool, `false`), `profile` (string, first page only), `screenshot` | `true` |
 | `launch_app` | `app`* (name on PATH or path), `args` (`string[]`) | n/a |
 | `controls` | `find` (case-insensitive substring), `role` (substring e.g. `button`, `text`, `link`), `limit` (`1..500`, default `150`) | n/a |
@@ -77,6 +77,10 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 - **Multi-tab auto-tracking:** `target="_blank"` links and newly opened tabs are
   tracked automatically by `controls`, `read_screen`, and `press_control`. Use
   `ctrl+Tab` to switch tabs and `ctrl+w` to close the current tab.
+- **Zoom in on dense UIs with `screenshot(region)`:** Pass
+  `region: {x, y, width, height}` (at least `16×16`) to inspect small text,
+  dense tables, or fine controls at full resolution with lower vision cost; add
+  `(x, y)` to local crop pixels for screen coordinates.
 - **Skip redundant screenshots:** Pass `screenshot: false` on `open_url` if you
   immediately call `controls` or `read_screen`, and on `batch` when chaining
   another `batch` before inspecting. Never call `screenshot` right after an
