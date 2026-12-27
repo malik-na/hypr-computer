@@ -266,6 +266,20 @@ impl Screen for Pass {
         })
     }
 
+    fn controls_limited(
+        &self,
+        find: Option<String>,
+        role: Option<String>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Option<Vec<Control>>, ScreenError>> {
+        Box::pin(async move {
+            if self.is_stopped() {
+                return Err(self.refused());
+            }
+            self.screen.controls_limited(find, role, limit).await
+        })
+    }
+
     fn read_text(&self) -> BoxFuture<'_, Result<Option<String>, ScreenError>> {
         Box::pin(async move {
             if self.is_stopped() {

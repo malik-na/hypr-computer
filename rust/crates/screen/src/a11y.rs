@@ -39,7 +39,8 @@ const MAX_ATSPI_NODES: usize = 1500;
 const MAX_DEPTH: usize = 32;
 const MAX_VALUE_CHARS: usize = 160;
 const MAX_COLLECT_BYTES: usize = 256 * 1024;
-const MAX_CDP_BOUNDS: usize = 80;
+const MAX_CDP_BOUNDS: usize = MAX_NODES;
+const CDP_BOUNDS_CONCURRENCY: usize = 16;
 
 // AT-SPI2 state bits & role codes (atspi-constants.h).
 const STATE_ACTIVE: u32 = 1;
@@ -265,6 +266,7 @@ impl ScreenChild {
         &self,
         find: Option<String>,
         role: Option<String>,
+        limit: usize,
     ) -> Result<Option<Vec<Control>>, ScreenError> {
         let Some((front_pid, tab_session, devtools, mut entries)) = self.scan_controls().await?
         else {
@@ -290,27 +292,36 @@ impl ScreenChild {
             .map(|(idx, _)| idx)
             .collect();
 
-        // Populate CDP screen coordinates AFTER filtering so we don't waste up
-        // to 80 CDP round trips on discarded nodes and filtered matches past #80
-        // always get live `@x,y` bounds.
+        // Populate CDP screen coordinates AFTER filtering so we don't waste
+        // CDP round trips on discarded nodes or controls past `limit`, while
+        // resolving all displayed matches concurrently up to MAX_CDP_BOUNDS.
         if let Some(devtools) = &devtools {
-            for &idx in matched_indices.iter().take(MAX_CDP_BOUNDS) {
-                if let Some(entry) = entries.get_mut(idx)
-                    && let ControlBackend::Cdp {
-                        session,
-                        backend_node_id,
-                        viewport,
-                        in_child_frame,
-                    } = &entry.backend
-                {
-                    entry.control.center = cdp_node_center(
-                        devtools,
-                        session,
-                        *backend_node_id,
-                        *viewport,
-                        *in_child_frame,
-                    )
-                    .await;
+            let bounds_limit = limit.min(MAX_CDP_BOUNDS);
+            let targets: Vec<CdpBoundTarget> = matched_indices
+                .iter()
+                .take(bounds_limit)
+                .filter_map(|&idx| {
+                    let entry = entries.get(idx)?;
+                    match &entry.backend {
+                        ControlBackend::Cdp {
+                            session,
+                            backend_node_id,
+                            viewport,
+                            in_child_frame,
+                        } => Some(CdpBoundTarget {
+                            idx,
+                            session: session.clone(),
+                            backend_node_id: *backend_node_id,
+                            viewport: *viewport,
+                            in_child_frame: *in_child_frame,
+                        }),
+                        ControlBackend::AtSpi { .. } => None,
+                    }
+                })
+                .collect();
+            for (idx, center) in resolve_cdp_centers(devtools, targets).await {
+                if let Some(entry) = entries.get_mut(idx) {
+                    entry.control.center = center;
                 }
             }
         }
@@ -1457,6 +1468,82 @@ async fn cdp_dom_click(devtools: &DevTools, session: &str, backend_node_id: i64)
     .await
     .and_then(|v| v.as_bool())
     .unwrap_or(false)
+}
+
+struct CdpBoundTarget {
+    idx: usize,
+    session: String,
+    backend_node_id: i64,
+    viewport: PageViewport,
+    in_child_frame: bool,
+}
+
+async fn resolve_cdp_centers(
+    devtools: &Arc<DevTools>,
+    targets: Vec<CdpBoundTarget>,
+) -> Vec<(usize, Option<Point>)> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(targets.len());
+    let mut pending = targets.into_iter();
+    let mut set = tokio::task::JoinSet::new();
+    let deadline = tokio::time::Instant::now() + WALK_TIMEOUT;
+
+    let spawn_one = |set: &mut tokio::task::JoinSet<(usize, Option<Point>)>,
+                     devtools: &Arc<DevTools>,
+                     target: CdpBoundTarget| {
+        let devtools = Arc::clone(devtools);
+        set.spawn(async move {
+            let center = cdp_node_center(
+                &devtools,
+                &target.session,
+                target.backend_node_id,
+                target.viewport,
+                target.in_child_frame,
+            )
+            .await;
+            (target.idx, center)
+        });
+    };
+
+    for target in pending.by_ref().take(CDP_BOUNDS_CONCURRENCY) {
+        if devtools.closed() {
+            break;
+        }
+        spawn_one(&mut set, devtools, target);
+    }
+
+    while !set.is_empty() {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            set.abort_all();
+            break;
+        }
+        match timeout(remaining, set.join_next()).await {
+            Ok(Some(Ok((idx, center)))) => {
+                out.push((idx, center));
+                if !devtools.closed()
+                    && let Some(next) = pending.next()
+                {
+                    spawn_one(&mut set, devtools, next);
+                }
+            }
+            Ok(Some(Err(_))) => {
+                if !devtools.closed()
+                    && let Some(next) = pending.next()
+                {
+                    spawn_one(&mut set, devtools, next);
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                set.abort_all();
+                break;
+            }
+        }
+    }
+    out
 }
 
 async fn cdp_node_center(

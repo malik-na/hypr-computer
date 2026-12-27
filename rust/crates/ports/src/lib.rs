@@ -402,6 +402,17 @@ pub trait Screen: Send + Sync {
         let _ = (find, role);
         Box::pin(async { Ok(None) })
     }
+    /// Like [`Screen::controls`], hinting that the caller will display at most
+    /// `limit` matched controls (so coordinate resolution need not exceed it).
+    fn controls_limited(
+        &self,
+        find: Option<String>,
+        role: Option<String>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Option<Vec<Control>>, ScreenError>> {
+        let _ = limit;
+        self.controls(find, role)
+    }
     /// Reads visible text of the front window via accessibility; `Ok(None)`
     /// when the front app exposes no accessibility tree.
     fn read_text(&self) -> BoxFuture<'_, Result<Option<String>, ScreenError>> {

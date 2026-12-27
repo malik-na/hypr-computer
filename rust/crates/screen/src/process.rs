@@ -616,7 +616,16 @@ impl Screen for ScreenChild {
         find: Option<String>,
         role: Option<String>,
     ) -> BoxFuture<'_, Result<Option<Vec<Control>>, ScreenError>> {
-        Box::pin(self.list_controls(find, role))
+        Box::pin(self.list_controls(find, role, usize::MAX))
+    }
+
+    fn controls_limited(
+        &self,
+        find: Option<String>,
+        role: Option<String>,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Option<Vec<Control>>, ScreenError>> {
+        Box::pin(self.list_controls(find, role, limit))
     }
 
     fn read_text(&self) -> BoxFuture<'_, Result<Option<String>, ScreenError>> {
