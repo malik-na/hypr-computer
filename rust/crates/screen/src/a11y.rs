@@ -1357,9 +1357,9 @@ fn describe_node_file_input(node: &Value) -> Option<(i64, bool)> {
     let attrs = node["attributes"].as_array()?;
     let mut is_file = false;
     let mut multiple = false;
-    for pair in attrs.chunks_exact(2) {
-        let key = pair[0].as_str().unwrap_or_default();
-        let val = pair[1].as_str().unwrap_or_default();
+    for [k, v] in attrs.as_chunks::<2>().0 {
+        let key = k.as_str().unwrap_or_default();
+        let val = v.as_str().unwrap_or_default();
         if key.eq_ignore_ascii_case("type") && val.eq_ignore_ascii_case("file") {
             is_file = true;
         }
