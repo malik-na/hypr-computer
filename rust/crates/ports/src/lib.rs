@@ -445,6 +445,17 @@ pub trait Screen: Send + Sync {
             ))
         })
     }
+    /// Like [`Screen::press_control`], skipping post-action settle and
+    /// navigation watches for intermediate non-submitting text fills in a
+    /// `batch`.
+    fn press_control_fast(
+        &self,
+        target: ControlTarget,
+        text: Option<String>,
+        enter: bool,
+    ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
+        self.press_control(target, text, enter)
+    }
     /// The guard is done with this screen for the tool call it was given
     /// for: `Some(why)` if the call was stopped on the way, and the agent
     /// gets `why` instead of the tool's result.
@@ -564,6 +575,17 @@ pub trait ScreenProcess: Screen {
     ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
         let _ = gate;
         self.press_control(target, text, enter)
+    }
+    /// `Screen::press_control_fast`, asking `gate` before any injected input so
+    /// a stop interrupts mid-flight fills or clicks.
+    fn press_control_fast_gated<'a>(
+        &'a self,
+        target: ControlTarget,
+        text: Option<String>,
+        enter: bool,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
+        self.press_control_gated(target, text, enter, gate)
     }
     /// `Effect::Teardown`: kills the screen and everything it started, waits
     /// until they are gone, and removes the files they leave. Needs nothing

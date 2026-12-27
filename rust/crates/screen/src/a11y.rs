@@ -123,6 +123,19 @@ struct CachedControl {
     backend: ControlBackend,
 }
 
+struct PressOptions {
+    text: Option<String>,
+    enter: bool,
+    fast: bool,
+}
+
+struct AtSpiTarget {
+    bus: String,
+    path: OwnedObjectPath,
+    has_action: bool,
+    has_editable: bool,
+}
+
 #[derive(Clone)]
 enum ControlBackend {
     AtSpi {
@@ -362,6 +375,7 @@ impl ScreenChild {
         target: ControlTarget,
         text: Option<String>,
         enter: bool,
+        settle: bool,
         gate: &dyn InputGate,
     ) -> Result<PressedControl, ScreenError> {
         let (chosen, canonical_name) = match target {
@@ -437,6 +451,14 @@ impl ScreenChild {
             return Err(secret_err(&chosen.control));
         }
 
+        // Only intermediate non-submitting text fills may skip post-step settle
+        // and navigation watches; clicks and Enter submissions always settle.
+        let options = PressOptions {
+            fast: !settle && text.is_some() && !enter,
+            text,
+            enter,
+        };
+
         let res = match chosen.backend {
             ControlBackend::Cdp {
                 session,
@@ -449,8 +471,7 @@ impl ScreenChild {
                     &session,
                     backend_node_id,
                     viewport,
-                    text,
-                    enter,
+                    options,
                     gate,
                 )
                 .await
@@ -463,12 +484,13 @@ impl ScreenChild {
             } => {
                 self.press_atspi_control(
                     &chosen.control,
-                    &bus,
-                    &path,
-                    has_action,
-                    has_editable,
-                    text,
-                    enter,
+                    &AtSpiTarget {
+                        bus,
+                        path,
+                        has_action,
+                        has_editable,
+                    },
+                    options,
                     gate,
                 )
                 .await
@@ -482,15 +504,13 @@ impl ScreenChild {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn press_cdp_control(
         &self,
         control: &Control,
         session: &str,
         backend_node_id: i64,
         viewport: PageViewport,
-        text: Option<String>,
-        enter: bool,
+        options: PressOptions,
         gate: &dyn InputGate,
     ) -> Result<String, ScreenError> {
         let Some((devtools, tab)) = self.front_browser_tab().await? else {
@@ -503,7 +523,7 @@ impl ScreenChild {
                 "the active browser tab changed; call `controls` again".to_owned(),
             ));
         }
-        if text.is_some() {
+        if options.text.is_some() {
             match cdp_check_password_node(&devtools, session, backend_node_id).await? {
                 PasswordCheck::Gone => return Err(stale_control_err(control.id)),
                 PasswordCheck::Password => return Err(secret_err(control)),
@@ -514,14 +534,24 @@ impl ScreenChild {
         require_gate(gate).await?;
 
         if control.role == "slider"
-            && let Some(new_text) = text.as_deref()
+            && let Some(new_text) = options.text.as_deref()
         {
-            let watch = self.watch_navigation().await;
-            let before = self.status().await?.commits;
+            let watch = if options.fast {
+                None
+            } else {
+                self.watch_navigation().await
+            };
+            let before = if options.fast {
+                None
+            } else {
+                Some(self.status().await?.commits)
+            };
             let summary =
                 cdp_set_slider_value(&devtools, session, backend_node_id, control, new_text)
                     .await?;
-            let _ = self.settled_since(before, gate).await;
+            if let Some(before) = before {
+                let _ = self.settled_since(before, gate).await;
+            }
             if let Some(watch) = watch {
                 let _ = self.follow_navigation(watch, gate).await;
             }
@@ -531,23 +561,38 @@ impl ScreenChild {
         // Handle `<option>` selection or filling a `<select>` without leaving a
         // dangling native dropdown popup open.
         if matches!(control.role.as_str(), "combo box" | "list item") {
-            match cdp_inspect_select_or_option(&devtools, session, backend_node_id, text.as_deref())
-                .await
+            match cdp_inspect_select_or_option(
+                &devtools,
+                session,
+                backend_node_id,
+                options.text.as_deref(),
+            )
+            .await
             {
                 SelectAction::Gone => return Err(stale_control_err(control.id)),
                 SelectAction::Error(msg) => return Err(ScreenError(msg)),
                 SelectAction::ReadyToApply => {
-                    let watch = self.watch_navigation().await;
-                    let before = self.status().await?.commits;
+                    let watch = if options.fast {
+                        None
+                    } else {
+                        self.watch_navigation().await
+                    };
+                    let before = if options.fast {
+                        None
+                    } else {
+                        Some(self.status().await?.commits)
+                    };
                     let summary = cdp_apply_select_or_option(
                         &devtools,
                         session,
                         backend_node_id,
                         control,
-                        text.as_deref(),
+                        options.text.as_deref(),
                     )
                     .await?;
-                    let _ = self.settled_since(before, gate).await;
+                    if let Some(before) = before {
+                        let _ = self.settled_since(before, gate).await;
+                    }
                     if let Some(watch) = watch {
                         let _ = self.follow_navigation(watch, gate).await;
                     }
@@ -562,13 +607,10 @@ impl ScreenChild {
         // across same-origin iframes). Never fall back to stale cached coordinates.
         let target = cdp_prepare_target(&devtools, session, backend_node_id, viewport).await;
 
-        if let Some(new_text) = text {
-            match target {
+        if let Some(new_text) = options.text {
+            let actions = match target {
                 TargetStatus::Gone => return Err(stale_control_err(control.id)),
-                TargetStatus::Ready(at) => {
-                    self.act_batch_and_settle(fill_actions(Some(at), &new_text, enter), gate)
-                        .await?;
-                }
+                TargetStatus::Ready(at) => fill_actions(Some(at), &new_text, options.enter),
                 TargetStatus::Occluded | TargetStatus::NoBounds => {
                     require_gate(gate).await?;
                     devtools
@@ -584,11 +626,19 @@ impl ScreenChild {
                                 control.id, control.name
                             ))
                         })?;
-                    self.act_batch_and_settle(fill_actions(None, &new_text, enter), gate)
-                        .await?;
+                    fill_actions(None, &new_text, options.enter)
                 }
+            };
+            if options.fast {
+                self.act_batch_fast(actions, gate).await?;
+            } else {
+                self.act_batch_and_settle(actions, gate).await?;
             }
-            let suffix = if enter { " and pressed Return" } else { "" };
+            let suffix = if options.enter {
+                " and pressed Return"
+            } else {
+                ""
+            };
             return Ok(format!(
                 "Filled {} {:?} (#{}, {} chars){suffix}.",
                 control.role,
@@ -642,21 +692,18 @@ impl ScreenChild {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn press_atspi_control(
         &self,
         control: &Control,
-        bus: &str,
-        path: &OwnedObjectPath,
-        has_action: bool,
-        has_editable: bool,
-        text: Option<String>,
-        enter: bool,
+        target: &AtSpiTarget,
+        options: PressOptions,
         gate: &dyn InputGate,
     ) -> Result<String, ScreenError> {
         let conn = self.connect_a11y().await?;
+        let bus = target.bus.as_str();
+        let path = &target.path;
 
-        if let Some(new_text) = text {
+        if let Some(new_text) = options.text {
             if let Some(conn) = &conn
                 && dbus_call(conn, bus, path.as_str(), ACCESSIBLE_IFACE, "GetRole")
                     .await
@@ -666,17 +713,23 @@ impl ScreenChild {
             {
                 return Err(secret_err(control));
             }
-            let before = self.status().await?.commits;
+            let before = if options.fast {
+                None
+            } else {
+                Some(self.status().await?.commits)
+            };
             let mut via_a11y = false;
-            if has_editable && let Some(conn) = &conn {
+            if target.has_editable
+                && let Some(conn) = &conn
+            {
                 require_gate(gate).await?;
                 via_a11y = set_editable_text(conn, bus, path, &new_text).await;
             }
             if via_a11y {
-                if enter {
+                if options.enter {
                     self.act_and_settle(Action::Key("Return".to_owned()), gate)
                         .await?;
-                } else {
+                } else if let Some(before) = before {
                     let _ = self.settled_since(before, gate).await;
                 }
             } else {
@@ -686,15 +739,23 @@ impl ScreenChild {
                         control.id, control.name
                     )));
                 };
-                self.act_batch_and_settle(fill_actions(Some(at), &new_text, enter), gate)
-                    .await?;
+                let actions = fill_actions(Some(at), &new_text, options.enter);
+                if options.fast {
+                    self.act_batch_fast(actions, gate).await?;
+                } else {
+                    self.act_batch_and_settle(actions, gate).await?;
+                }
             }
             let via = if via_a11y {
                 "via AT-SPI"
             } else {
                 "via click and typing"
             };
-            let suffix = if enter { " and pressed Return" } else { "" };
+            let suffix = if options.enter {
+                " and pressed Return"
+            } else {
+                ""
+            };
             return Ok(format!(
                 "Filled {} {:?} (#{}, {} chars) {via}{suffix}.",
                 control.role,
@@ -705,7 +766,9 @@ impl ScreenChild {
         }
 
         let before = self.status().await?.commits;
-        if has_action && let Some(conn) = &conn {
+        if target.has_action
+            && let Some(conn) = &conn
+        {
             require_gate(gate).await?;
             if do_action_zero(conn, bus, path).await {
                 let _ = self.settled_since(before, gate).await;

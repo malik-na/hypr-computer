@@ -321,6 +321,26 @@ impl Screen for Pass {
         })
     }
 
+    fn press_control_fast(
+        &self,
+        target: ControlTarget,
+        text: Option<String>,
+        enter: bool,
+    ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
+        Box::pin(async move {
+            if !self.ask(false).await {
+                self.abort().await;
+                return Err(self.refused());
+            }
+            let pressed = self
+                .screen
+                .press_control_fast_gated(target, text, enter, self)
+                .await;
+            self.abort().await;
+            pressed
+        })
+    }
+
     fn end_call(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async move {
             // A call that failed holding something can't release it any more:
