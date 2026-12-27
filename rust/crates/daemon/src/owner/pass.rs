@@ -16,7 +16,7 @@ use domain::profiles::ProfileName;
 use domain::stop::{Effect, Event};
 use ports::{
     Action, AppCommand, BoxFuture, Control, ControlTarget, CropPatch, InputGate, Launched,
-    OpenedPage, Png, PressedControl, Screen, ScreenError, ScreenProcess, WebPage,
+    OpenedPage, Png, PressedControl, Rect, Screen, ScreenError, ScreenProcess, WebPage,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -157,6 +157,15 @@ impl Screen for Pass {
                 return Err(self.refused());
             }
             self.screen.screenshot().await
+        })
+    }
+
+    fn screenshot_region(&self, region: Rect) -> BoxFuture<'_, Result<Option<Png>, ScreenError>> {
+        Box::pin(async move {
+            if self.is_stopped() {
+                return Err(self.refused());
+            }
+            self.screen.screenshot_region(region).await
         })
     }
 

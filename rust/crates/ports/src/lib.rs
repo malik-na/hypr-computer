@@ -85,6 +85,15 @@ pub struct Point {
     pub y: u32,
 }
 
+/// A rectangular region on a screen, in pixels from its top-left corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// A pointer button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -210,6 +219,12 @@ pub struct CropPatch {
 pub trait Screen: Send + Sync {
     /// The whole screen, as it is now.
     fn screenshot(&self) -> BoxFuture<'_, Result<Png, ScreenError>>;
+    /// A rectangular region of the screen as a PNG; `Ok(None)` falls back to
+    /// cropping a full [`Screen::screenshot`].
+    fn screenshot_region(&self, region: Rect) -> BoxFuture<'_, Result<Option<Png>, ScreenError>> {
+        let _ = region;
+        Box::pin(async { Ok(None) })
+    }
     /// Does `action` with the screen's pointer or keyboard, which nothing
     /// else drives, and returns once the app has drawn what it did in
     /// response, so the next screenshot shows it.
