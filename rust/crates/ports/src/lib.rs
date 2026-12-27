@@ -329,6 +329,41 @@ fn slice_with_footer(text: &str, offset: usize, max_chars: usize) -> String {
     }
 }
 
+/// State of a tracked browser download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    InProgress,
+    Completed,
+    Canceled,
+}
+
+impl DownloadState {
+    pub fn word(self) -> &'static str {
+        match self {
+            DownloadState::InProgress => "in_progress",
+            DownloadState::Completed => "completed",
+            DownloadState::Canceled => "canceled",
+        }
+    }
+}
+
+/// One browser download tracked in this session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadInfo {
+    /// Suggested filename from the server or URL.
+    pub filename: String,
+    /// Current download state.
+    pub state: DownloadState,
+    /// Bytes received so far (or final file size when completed).
+    pub received_bytes: u64,
+    /// Total expected bytes, if reported by the browser.
+    pub total_bytes: Option<u64>,
+    /// Readable local path on disk once completed.
+    pub path: Option<String>,
+    /// Redacted source URL (userinfo and query stripped), if available.
+    pub url: Option<String>,
+}
+
 /// A square 8-bit RGBA crop read directly from a screen's framebuffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CropPatch {
@@ -468,6 +503,12 @@ pub trait Screen: Send + Sync {
                 "this screen does not support direct file upload".to_owned(),
             ))
         })
+    }
+    /// Lists browser downloads tracked in this session, optionally waiting up
+    /// to `wait` for any in-flight downloads to finish.
+    fn downloads(&self, wait: Duration) -> BoxFuture<'_, Result<Vec<DownloadInfo>, ScreenError>> {
+        let _ = wait;
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// The guard is done with this screen for the tool call it was given
     /// for: `Some(why)` if the call was stopped on the way, and the agent
@@ -609,6 +650,16 @@ pub trait ScreenProcess: Screen {
     ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
         let _ = gate;
         self.upload_files(target, files)
+    }
+    /// `Screen::downloads`, stopping any wait promptly once `gate` says the
+    /// call was stopped.
+    fn downloads_gated<'a>(
+        &'a self,
+        wait: Duration,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<Vec<DownloadInfo>, ScreenError>> {
+        let _ = gate;
+        self.downloads(wait)
     }
     /// `Effect::Teardown`: kills the screen and everything it started, waits
     /// until they are gone, and removes the files they leave. Needs nothing
