@@ -37,7 +37,7 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 6. **Canvas, drawing, visual layout, or custom widgets?** Use `screenshot` +
    `batch` with `click`, `drag` (`points` for curves), and `key`.
 
-## Tool Cheat-Sheet (All 18 Tools)
+## Tool Cheat-Sheet (All 19 Tools)
 
 `shot` column = whether `screenshot` defaults to `true`, `false`, `always`, or
 `n/a` (not accepted).
@@ -52,6 +52,7 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 | `press_control` | `id` (int `>=1` from `controls`) or `name` (case-insensitive string), `text` (string, `""` clears; refused on passwords), `files` (`string[]` of absolute file paths for web `<input type="file">`, mutually exclusive with `text`), `enter` (bool, `false`), `screenshot` | `false` |
 | `release_screen` | `{}` — release your Workspace 10 live-view slot when done so waiting agents can be shown (read-only, idempotent) | n/a |
 | `downloads` | `wait_ms` (`0..30000`, default `0`) — list tracked browser downloads with filename, state, bytes, and persistent local `path` (read-only) | n/a |
+| `wait_for` | `text`, `text_gone`, `control`, `control_gone`, `url_contains` (case-insensitive substrings), `screen_change` (bool, `false`), `timeout_ms` (`500..30000`, `5000`), `screenshot` — wait until condition(s) hold (read-only; skips passwords) | `false` |
 | `click` | `x`*, `y`* (non-negative ints), `button` (`left`\|`right`\|`middle`, `left`), `count` (`1..3`, `1`), `screenshot` | `false` |
 | `move` | `x`*, `y`* (non-negative ints), `screenshot` | `false` |
 | `type` | `text`* (non-empty string; `\n` Enter, `\t` Tab; no other control chars), `screenshot` | `false` |
@@ -94,6 +95,10 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 - **Multi-tab auto-tracking:** `target="_blank"` links and newly opened tabs are
   tracked automatically by `controls`, `read_screen`, and `press_control`. Use
   `ctrl+Tab` to switch tabs and `ctrl+w` to close the current tab.
+- **Wait for async UI in one call:** After triggering an AJAX search, spinner,
+  SPA route change, or CLI build, call `wait_for` (`text`, `text_gone`,
+  `control`, `control_gone`, `url_contains`, `screen_change`, `timeout_ms` up
+  to 30s, optional `screenshot: true`) instead of polling across extra turns.
 - **Skip redundant screenshots:** Pass `screenshot: false` on `open_url` if you
   immediately call `controls` or `read_screen`, and on `batch` when chaining
   another `batch` before inspecting. Pass `screenshot: true` on `launch_app`
@@ -169,9 +174,10 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 - **Automatic settling & async AJAX:** `open_url`, `click`, `key`,
   `press_control`, and `batch` automatically wait for the app/navigation to
   settle before returning — no dummy sleeps needed. However, `press_control(...,
-  enter: true)` settles the keystroke/navigation only; client-side AJAX/SPA
-  search dropdowns may arrive ~1 s later, so re-call `controls(find=...)` once
-  if results haven't rendered yet.
+  enter: true)` settles the keystroke/navigation only; for client-side AJAX/SPA
+  dropdowns, spinners, or delayed updates, call `wait_for` (e.g.
+  `wait_for(text="Results", text_gone="Loading", screenshot=true)`) instead of
+  polling in extra turns.
 - **`profile` is first-call-only:** A session keeps one browser profile (named
   or fresh) until it ends. Always pass `profile` on the very first `open_url`.
 - **Web URLs only:** `open_url` accepts only `http://` and `https://` URLs with
