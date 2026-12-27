@@ -597,16 +597,22 @@ fn e2e_read_screen_utf8_and_password_exclusion() {
         "read_screen leaked secret/password field value:\n{all_text}"
     );
 
-    // 2. Searching for the secret value must not leak it.
+    // 2. Searching for the secret value (or a prefix of it) must not match or leak it.
     let find_pw = a
         .shim
         .call("read_screen", json!({"find": "UltraSecretPass99"}));
     assert!(!find_pw.is_error(), "{}", find_pw.raw);
+    assert_eq!(
+        find_pw.text().trim(),
+        "No lines matching \"UltraSecretPass99\".",
+        "read_screen(find) must not match password values"
+    );
+    let find_prefix = a.shim.call("read_screen", json!({"find": "UltraSecret"}));
+    assert!(!find_prefix.is_error(), "{}", find_prefix.raw);
     assert!(
-        find_pw.text().contains("No lines matching")
-            && !find_pw.text().contains("UltraSecretPass99"),
-        "read_screen(find) must not expose password values:\n{}",
-        find_pw.text()
+        find_prefix.text().contains("No lines matching") && !find_prefix.text().contains("Pass99"),
+        "read_screen(find) with secret prefix must not leak password value:\n{}",
+        find_prefix.text()
     );
 
     // 3. Case-insensitive Unicode search and UTF-8-safe offset slicing.
