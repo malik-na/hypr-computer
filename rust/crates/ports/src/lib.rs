@@ -220,6 +220,13 @@ pub trait Screen: Send + Sync {
     fn act_fast(&self, action: Action) -> BoxFuture<'_, Result<(), ScreenError>> {
         self.act(action)
     }
+    /// Whether this screen's action methods (`act`, `press_control`,
+    /// `open_page`, `launch`) already wait for the app and compositor to
+    /// settle before returning. When `true`, `run_workflow` skips its
+    /// redundant post-step PNG polling loop.
+    fn settles_actions(&self) -> bool {
+        false
+    }
     /// Reads a `side`×`side` 8-bit RGBA patch centred on `(x, y)` (clamped
     /// inside the screen), returning `((left, top), rgba)`; `Ok(None)` falls
     /// back to cropping a full [`Screen::screenshot`].
