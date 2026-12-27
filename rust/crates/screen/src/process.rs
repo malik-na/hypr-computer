@@ -669,6 +669,14 @@ impl Screen for ScreenChild {
     ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
         Box::pin(self.press_a11y_control(target, text, enter, false, &Open))
     }
+
+    fn upload_files(
+        &self,
+        target: ControlTarget,
+        files: Vec<String>,
+    ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
+        Box::pin(self.upload_a11y_files(target, files, &Open))
+    }
 }
 
 impl ScreenProcess for ScreenChild {
@@ -787,6 +795,15 @@ impl ScreenProcess for ScreenChild {
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
         Box::pin(self.press_a11y_control(target, text, enter, false, gate))
+    }
+
+    fn upload_files_gated<'a>(
+        &'a self,
+        target: ControlTarget,
+        files: Vec<String>,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
+        Box::pin(self.upload_a11y_files(target, files, gate))
     }
 
     fn user_input(&self) -> BoxFuture<'_, Option<UserInput>> {

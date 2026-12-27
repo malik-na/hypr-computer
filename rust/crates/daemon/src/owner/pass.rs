@@ -341,6 +341,22 @@ impl Screen for Pass {
         })
     }
 
+    fn upload_files(
+        &self,
+        target: ControlTarget,
+        files: Vec<String>,
+    ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
+        Box::pin(async move {
+            if !self.ask(false).await {
+                self.abort().await;
+                return Err(self.refused());
+            }
+            let uploaded = self.screen.upload_files_gated(target, files, self).await;
+            self.abort().await;
+            uploaded
+        })
+    }
+
     fn end_call(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async move {
             // A call that failed holding something can't release it any more:

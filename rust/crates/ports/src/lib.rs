@@ -456,6 +456,19 @@ pub trait Screen: Send + Sync {
     ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
         self.press_control(target, text, enter)
     }
+    /// Sets local file paths on a browser `<input type="file">` control.
+    fn upload_files(
+        &self,
+        target: ControlTarget,
+        files: Vec<String>,
+    ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
+        let _ = (target, files);
+        Box::pin(async {
+            Err(ScreenError(
+                "this screen does not support direct file upload".to_owned(),
+            ))
+        })
+    }
     /// The guard is done with this screen for the tool call it was given
     /// for: `Some(why)` if the call was stopped on the way, and the agent
     /// gets `why` instead of the tool's result.
@@ -586,6 +599,16 @@ pub trait ScreenProcess: Screen {
         gate: &'a dyn InputGate,
     ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
         self.press_control_gated(target, text, enter, gate)
+    }
+    /// `Screen::upload_files`, asking `gate` before mutating the file input.
+    fn upload_files_gated<'a>(
+        &'a self,
+        target: ControlTarget,
+        files: Vec<String>,
+        gate: &'a dyn InputGate,
+    ) -> BoxFuture<'a, Result<PressedControl, ScreenError>> {
+        let _ = gate;
+        self.upload_files(target, files)
     }
     /// `Effect::Teardown`: kills the screen and everything it started, waits
     /// until they are gone, and removes the files they leave. Needs nothing
