@@ -196,6 +196,10 @@ pub enum ControlTarget {
 pub struct PressedControl {
     /// Short human-readable description for the agent.
     pub summary: String,
+    /// Unambiguous accessible name of the activated control, when
+    /// `press_control(name=...)` would uniquely resolve to it. Used by
+    /// workflow recording to replace volatile `id`s with a durable name.
+    pub canonical_name: Option<String>,
 }
 
 /// A square 8-bit RGBA crop read directly from a screen's framebuffer.
