@@ -217,8 +217,10 @@ impl State {
     }
 
     /// Brings the user to the views workspace (reopening the view if closed)
-    /// when they click "Take over" on a takeover notification.
+    /// and focuses session `id`'s live view when they click "Take over" on a
+    /// takeover notification.
     pub(super) fn show_view_for_takeover(&mut self, id: SessionId) {
+        let view_title = self.title(id);
         let reopen = self.sessions.data_mut(id).and_then(|live| {
             let was_closed = std::mem::take(&mut live.view_closed);
             if !was_closed {
@@ -229,10 +231,10 @@ impl State {
         let desktop = self.desktop.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            if let Some((view_title, screen)) = reopen {
+            if let Some((reopen_title, screen)) = reopen {
                 let reopened = match desktop.place_views().await {
                     Ok(()) => screen
-                        .open_view(view_title)
+                        .open_view(reopen_title)
                         .await
                         .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
@@ -242,7 +244,7 @@ impl State {
                     let _ = tx.send(Msg::Screen(id, News::ViewReopenFailed));
                 }
             }
-            if let Err(e) = desktop.show_views().await {
+            if let Err(e) = desktop.focus_view(&view_title).await {
                 warn!("{id}: couldn't show live views for takeover: {e}");
             }
         });
