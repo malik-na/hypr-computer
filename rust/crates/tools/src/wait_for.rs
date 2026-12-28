@@ -11,6 +11,7 @@ pub struct WaitFor;
 const MIN_TIMEOUT_MS: u32 = 500;
 const MAX_TIMEOUT_MS: u32 = 30_000;
 const DEFAULT_TIMEOUT_MS: u32 = 5_000;
+const TIMED_OUT_PREFIX: &str = "Timed out ";
 
 fn optional_non_empty(args: &Map<String, Value>, name: &str) -> Result<Option<String>, CallError> {
     match args.get(name) {
@@ -20,6 +21,36 @@ fn optional_non_empty(args: &Map<String, Value>, name: &str) -> Result<Option<St
             "`{name}` must be a non-empty string, not {other}"
         ))),
     }
+}
+
+/// Parses and validates `wait_for` arguments into a [`WaitCondition`].
+pub(crate) fn parse_condition(args: &Map<String, Value>) -> Result<WaitCondition, CallError> {
+    let condition = WaitCondition {
+        text: optional_non_empty(args, "text")?,
+        text_gone: optional_non_empty(args, "text_gone")?,
+        control: optional_non_empty(args, "control")?,
+        control_gone: optional_non_empty(args, "control_gone")?,
+        url_contains: optional_non_empty(args, "url_contains")?,
+        screen_change: args::flag(args, "screen_change")?,
+        timeout_ms: args::count(
+            args,
+            "timeout_ms",
+            DEFAULT_TIMEOUT_MS,
+            (MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+        )?,
+    };
+    if !condition.has_condition() {
+        return Err(invalid(
+            "at least one condition is required: `text`, `text_gone`, `control`, \
+             `control_gone`, `url_contains`, or `screen_change: true`",
+        ));
+    }
+    Ok(condition)
+}
+
+/// Whether `text` is a timeout summary returned by [`WaitFor`].
+pub(crate) fn timed_out(text: &str) -> bool {
+    text.starts_with(TIMED_OUT_PREFIX)
 }
 
 impl Tool for WaitFor {
@@ -71,7 +102,8 @@ impl Tool for WaitFor {
             "Wait until a condition holds on your screen (text or control appears/disappears, \
              browser URL contains a substring, or the screen changes) or until `timeout_ms` \
              elapses (default 5000ms, max 30000ms). Pass at least one condition; when several \
-             are passed, all must hold. Pass `screenshot: true` to include a screenshot after.",
+             are passed, all must hold. Pass `screenshot: true` to include a screenshot after, \
+             or use as a step inside `batch`.",
             schema,
         )
     }
@@ -90,33 +122,14 @@ impl Tool for WaitFor {
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
         Box::pin(async move {
-            let condition = WaitCondition {
-                text: optional_non_empty(&args, "text")?,
-                text_gone: optional_non_empty(&args, "text_gone")?,
-                control: optional_non_empty(&args, "control")?,
-                control_gone: optional_non_empty(&args, "control_gone")?,
-                url_contains: optional_non_empty(&args, "url_contains")?,
-                screen_change: args::flag(&args, "screen_change")?,
-                timeout_ms: args::count(
-                    &args,
-                    "timeout_ms",
-                    DEFAULT_TIMEOUT_MS,
-                    (MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
-                )?,
-            };
-            if !condition.has_condition() {
-                return Err(invalid(
-                    "at least one condition is required: `text`, `text_gone`, `control`, \
-                     `control_gone`, `url_contains`, or `screen_change: true`",
-                ));
-            }
+            let condition = parse_condition(&args)?;
             Ok(match screen.wait_for(condition).await {
                 Ok(outcome) if outcome.matched => ToolOutput::text(format!(
                     "Matched {} after {}ms.",
                     outcome.detail, outcome.elapsed_ms
                 )),
                 Ok(outcome) => ToolOutput::text(format!(
-                    "Timed out after {}ms waiting for {}.",
+                    "{TIMED_OUT_PREFIX}after {}ms waiting for {}.",
                     outcome.elapsed_ms, outcome.detail
                 )),
                 Err(e) => ToolOutput::error(format!("Couldn't wait: {e}")),

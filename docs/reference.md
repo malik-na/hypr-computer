@@ -171,10 +171,11 @@ Apps are told to use Wayland: `XDG_SESSION_TYPE`, `GDK_BACKEND`, `QT_QPA_PLATFOR
 - Password field values are never matched by `text` or `control`.
 - `timeout_ms` is 500 to 30000 ms (default 5000). A timeout returns a concise summary (not an error); pass `screenshot: true` (default `false`) to include a screenshot after either a match or a timeout.
 - Read-only (`readOnlyHint: true`), so it works under `allow --read-only` and app limits. `hypr-computer stop` cancels an in-progress wait immediately.
+- Can also be used as a step inside `batch` (without per-step `screenshot`) to chain input, waiting, and follow-up actions in one call.
 
-**`batch`.** Each step is an object whose `action` is `click`, `move`, `type`, `key`, `scroll`, `drag` or `press_control`, with that tool's own arguments, for example `{"action": "type", "text": "Ada"}` or `{"action": "press_control", "id": 3, "text": "Ada"}`.
+**`batch`.** Each step is an object whose `action` is `click`, `move`, `type`, `key`, `scroll`, `drag`, `press_control` or `wait_for`, with that tool's own arguments, for example `{"action": "type", "text": "Ada"}`, `{"action": "press_control", "id": 3, "text": "Ada"}` or `{"action": "wait_for", "text": "Saved"}`.
 - All steps are checked before any runs. A bad step is an error that names it.
-- Steps run in order and stop at the first that fails. The result says which failed and how many steps weren't run.
+- Steps run in order and stop at the first that fails (including a `wait_for` step that times out). The result says which failed and how many steps weren't run.
 - Intermediate non-submitting `press_control` text fills (`text` given and `enter` not `true`) run on the fast path, skipping full post-step settle and navigation watches until the final or submitting step, while preserving all password, limit, stop and recording checks.
 - Each step is checked by your limits and the stop switch, and logged, as a call of its own. A limit set or a stop made during a batch takes effect at the next step.
 - Ends with a screenshot of the screen after the last step by default (`screenshot: false` leaves it out), if every step worked.

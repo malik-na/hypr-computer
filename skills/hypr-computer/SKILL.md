@@ -59,7 +59,7 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 | `key` | `keys`* (e.g. `Return`, `Escape`, `Tab`, `BackSpace`, `Delete`, `Up`, `Page_Down`, `F5`, `ctrl+l`, `ctrl+shift+t`, `alt+Left`, `super+Return`), `repeat` (`1..50`, `1`), `screenshot` | `false` |
 | `scroll` | `x`*, `y`*, `direction` (`down`\|`up`\|`left`\|`right`, `down`), `amount` (`1..50`, `3`), `screenshot` | `false` |
 | `drag` | `x1`, `y1`, `x2`, `y2` **or** `points` (`2..200` items of `{"x":x,"y":y}` or `[x,y]`, never both), `screenshot` | `false` |
-| `batch` | `steps`* (`1..50` objects, each `action` in `click`\|`move`\|`type`\|`key`\|`scroll`\|`drag`\|`press_control` + that tool's args; **no** per-step `screenshot`), `screenshot` | `true` |
+| `batch` | `steps`* (`1..50` objects, each `action` in `click`\|`move`\|`type`\|`key`\|`scroll`\|`drag`\|`press_control`\|`wait_for` + that tool's args; **no** per-step `screenshot`), `screenshot` | `true` |
 | `run_workflow` | `name`*, `inputs` (`{name: string}`; every workflow input required) — replays & ends with screenshot | always |
 | `save_workflow` | `name`* (`1..64` `[A-Za-z0-9][A-Za-z0-9._-]*`), `description`* (`1..200` chars, 1 line), `from_step` (int `>=1`, `1`), `fixed` (`string[]`), `secret` (`string[]`), `inputs` (`[{text, name, description?}]`) | n/a |
 | `forget_workflow` | `name`* — permanently deletes the workflow and its reference images | n/a |
@@ -95,10 +95,13 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 - **Multi-tab auto-tracking:** `target="_blank"` links and newly opened tabs are
   tracked automatically by `controls`, `read_screen`, and `press_control`. Use
   `ctrl+Tab` to switch tabs and `ctrl+w` to close the current tab.
-- **Wait for async UI in one call:** After triggering an AJAX search, spinner,
-  SPA route change, or CLI build, call `wait_for` (`text`, `text_gone`,
-  `control`, `control_gone`, `url_contains`, `screen_change`, `timeout_ms` up
-  to 30s, optional `screenshot: true`) instead of polling across extra turns.
+- **Wait for async UI in one call (or inline in `batch`):** After triggering an
+  AJAX search, spinner, SPA route change, or CLI build, call `wait_for` (`text`,
+  `text_gone`, `control`, `control_gone`, `url_contains`, `screen_change`,
+  `timeout_ms` up to 30s, optional `screenshot: true`) — or put `wait_for`
+  directly as a step inside `batch` (e.g. click -> `wait_for` -> next click) to
+  run multi-stage async flows in a single turn. A `wait_for` timeout inside
+  `batch` stops the remaining steps cleanly.
 - **Skip redundant screenshots:** Pass `screenshot: false` on `open_url` if you
   immediately call `controls` or `read_screen`, and on `batch` when chaining
   another `batch` before inspecting. Pass `screenshot: true` on `launch_app`
@@ -137,6 +140,13 @@ accessibility controls over pixel guessing, and replaying saved workflows.
   {"action": "press_control", "id": 3, "text": "Ada Lovelace"},
   {"action": "press_control", "id": 4, "text": "ada@example.com"},
   {"action": "press_control", "name": "Submit"}
+]}
+
+// Trigger an async update, wait for it, and click the follow-up in one batch:
+{"steps": [
+  {"action": "press_control", "name": "Save"},
+  {"action": "wait_for", "text": "Saved", "timeout_ms": 5000},
+  {"action": "press_control", "name": "Continue"}
 ]}
 
 // Draw two continuous strokes in one fast batch (no settle between drags):
