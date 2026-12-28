@@ -460,6 +460,59 @@ fn notification_take_over_button_shows_views_takes_over_and_returns_screenshot()
 }
 
 #[test]
+fn notification_take_over_from_another_workspace_switches_to_ws10_and_focuses_requesting_agent() {
+    let mut lab = Lab::start(&[]);
+    let _alpha = lab.agent("alpha");
+    let mut beta = lab.agent("beta");
+    let alpha_view = lab.wait_view(1);
+    let beta_view = lab.wait_view(beta.session);
+
+    // User looks at alpha on WS10, then switches away to workspace 2.
+    lab.desk.hypr.user_shows_workspace(VIEWS_WORKSPACE);
+    assert!(lab.desk.hypr.world().user_clicks(&alpha_view));
+    lab.desk.hypr.user_shows_workspace("2");
+    assert_eq!(lab.desk.hypr.world().shown_workspace, "2");
+
+    // Beta requests takeover while the user is on workspace 2.
+    let call = beta.begin("request_takeover", json!({"reason": "Approve login"}));
+    let (note_id, _) = lab.wait_takeover_notice("Agent needs your help: Approve login");
+
+    // Clicking "Take over" switches from workspace 2 to WS10 AND focuses beta's view (not alpha).
+    lab.notifications.press(note_id, "take_over");
+    assert!(
+        spec30::wait_until(TIMEOUT, || {
+            let w = lab.desk.hypr.world();
+            w.shown_workspace == VIEWS_WORKSPACE && w.focused.as_deref() == Some(beta_view.as_str())
+        }),
+        "Take over must switch from workspace 2 to {VIEWS_WORKSPACE} and focus beta ({beta_view}); \
+         state: {}",
+        lab.desk.hypr.report()
+    );
+    assert!(
+        lab.desk.hypr.world().not_understood.is_empty(),
+        "Hyprland must understand every Lua dispatch: {:?}",
+        lab.desk.hypr.world().not_understood
+    );
+    lab.wait_status_contains("beta (session 2): taken over");
+
+    // Handing back via double Escape on beta's view completes the call.
+    lab.desk
+        .host
+        .click(&beta_view, (100.0, 100.0), view_support::host::BTN_LEFT)
+        .unwrap();
+    lab.desk
+        .host
+        .keys(&beta_view, &["Escape", "Escape"])
+        .unwrap();
+
+    let reply = beta.finish(call, TIMEOUT);
+    assert!(!reply.is_error(), "expected handback ok: {}", reply.raw);
+    assert!(reply.says_taken_over(), "{}", reply.raw);
+    let shot = reply.image();
+    assert_eq!((shot.width, shot.height), (1280, 800));
+}
+
+#[test]
 fn notification_cancel_button_declines_immediately_without_screenshot() {
     let mut lab = Lab::start(&[]);
     let mut agent = lab.agent("alpha");
