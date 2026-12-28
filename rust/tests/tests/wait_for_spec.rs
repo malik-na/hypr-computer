@@ -17,13 +17,19 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use domain::limits::{Action as LimitAction, Refusal as LimitRefusal};
+use ports::{
+    Action as ScreenAction, AppCommand, BoxFuture, ControlTarget, Launched, Png, PressedControl,
+    Screen, ScreenError, WaitCondition, WaitOutcome,
+};
+use serde_json::{Map, Value, json};
 use spec31::{BLUE, GREEN, HEIGHT, Image, WIDTH, World};
+use tools::{Admit, Call, CallError, Content, Outcome, Registry, ToolOutput};
 
 /// Counts image content blocks in a raw JSON-RPC `tools/call` response.
 fn image_count(raw: &Value) -> usize {
@@ -169,6 +175,17 @@ fn wait_for_is_listed_before_batch_as_read_only_with_expected_schema() {
     assert_eq!(props["timeout_ms"]["default"], json!(5000), "{props}");
     assert_eq!(props["screenshot"]["type"], "boolean", "{props}");
     assert_eq!(props["screenshot"]["default"], json!(false), "{props}");
+    let batch_actions: Vec<&str> = tools[batch_pos]["inputSchema"]["properties"]["steps"]["items"]
+        ["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("batch action enum missing: {}", tools[batch_pos]))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        batch_actions.contains(&"wait_for"),
+        "batch action enum must include wait_for: {batch_actions:?}"
+    );
 }
 
 #[test]
@@ -472,5 +489,488 @@ fn wait_for_browser_conditions_and_password_redaction() {
         miss_url.text().contains("Timed out") && miss_url.text().contains("/never-exists"),
         "expected url_contains timeout: {}",
         miss_url.raw
+    );
+}
+
+fn json_obj(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().expect("JSON object")
+}
+
+fn output_text(out: &ToolOutput) -> String {
+    out.content
+        .iter()
+        .filter_map(|c| match c {
+            Content::Text(t) => Some(t.as_str()),
+            Content::Image(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn output_images(out: &ToolOutput) -> usize {
+    out.content
+        .iter()
+        .filter(|c| matches!(c, Content::Image(_)))
+        .count()
+}
+
+struct MockBatchScreen {
+    events: Arc<Mutex<Vec<String>>>,
+    seen_wait: Arc<Mutex<Option<WaitCondition>>>,
+    wait_outcome: WaitOutcome,
+    stop_on_wait: bool,
+    stopped_this_call: AtomicBool,
+}
+
+impl Screen for MockBatchScreen {
+    fn screenshot(&self) -> BoxFuture<'_, Result<Png, ScreenError>> {
+        Box::pin(async move {
+            self.events.lock().unwrap().push("screenshot".to_owned());
+            Ok(Png(vec![137, 80, 78, 71]))
+        })
+    }
+
+    fn act(&self, _action: ScreenAction) -> BoxFuture<'_, Result<(), ScreenError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn launch(&self, _app: AppCommand) -> BoxFuture<'_, Result<Launched, ScreenError>> {
+        Box::pin(async { Err(ScreenError("mock screen cannot launch".to_owned())) })
+    }
+
+    fn press_control(
+        &self,
+        target: ControlTarget,
+        _text: Option<String>,
+        _enter: bool,
+    ) -> BoxFuture<'_, Result<PressedControl, ScreenError>> {
+        Box::pin(async move {
+            let label = match target {
+                ControlTarget::Id(id) => format!("#{id}"),
+                ControlTarget::Name(name) => name,
+            };
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("press_control:{label}"));
+            Ok(PressedControl {
+                summary: format!("Pressed {label}."),
+                canonical_name: None,
+            })
+        })
+    }
+
+    fn wait_for(
+        &self,
+        condition: WaitCondition,
+    ) -> BoxFuture<'_, Result<WaitOutcome, ScreenError>> {
+        Box::pin(async move {
+            self.events.lock().unwrap().push("wait_for".to_owned());
+            *self.seen_wait.lock().unwrap() = Some(condition);
+            if self.stop_on_wait {
+                self.stopped_this_call.store(true, Ordering::SeqCst);
+                return Err(ScreenError("the call was stopped".to_owned()));
+            }
+            Ok(self.wait_outcome.clone())
+        })
+    }
+
+    fn end_call(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move {
+            if self.stopped_this_call.swap(false, Ordering::SeqCst) {
+                Some("Stopped by the user.".to_owned())
+            } else {
+                None
+            }
+        })
+    }
+}
+
+struct MockBatchSession {
+    events: Arc<Mutex<Vec<String>>>,
+    seen_wait: Arc<Mutex<Option<WaitCondition>>>,
+    checked_effects: Mutex<Vec<&'static str>>,
+    logged: Mutex<Vec<(String, Outcome)>>,
+    wait_outcome: WaitOutcome,
+    stop_on_wait: bool,
+}
+
+impl MockBatchSession {
+    fn new(wait_outcome: WaitOutcome, stop_on_wait: bool) -> Self {
+        Self {
+            events: Arc::new(Mutex::new(Vec::new())),
+            seen_wait: Arc::new(Mutex::new(None)),
+            checked_effects: Mutex::new(Vec::new()),
+            logged: Mutex::new(Vec::new()),
+            wait_outcome,
+            stop_on_wait,
+        }
+    }
+
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn effects(&self) -> Vec<&'static str> {
+        self.checked_effects.lock().unwrap().clone()
+    }
+
+    fn logged(&self) -> Vec<(String, Outcome)> {
+        self.logged.lock().unwrap().clone()
+    }
+}
+
+impl Admit for MockBatchSession {
+    fn admit(&self) -> BoxFuture<'_, Result<Arc<dyn Screen>, String>> {
+        let screen = Arc::new(MockBatchScreen {
+            events: self.events.clone(),
+            seen_wait: self.seen_wait.clone(),
+            wait_outcome: self.wait_outcome.clone(),
+            stop_on_wait: self.stop_on_wait,
+            stopped_this_call: AtomicBool::new(false),
+        });
+        Box::pin(async move { Ok(screen as Arc<dyn Screen>) })
+    }
+
+    fn allows(&self, action: LimitAction<'_>) -> Result<(), LimitRefusal> {
+        let kind = match action {
+            LimitAction::Look => "look",
+            LimitAction::Input { .. } => "input",
+            LimitAction::Launch { .. } => "launch",
+            LimitAction::Open { .. } => "open",
+        };
+        self.checked_effects.lock().unwrap().push(kind);
+        Ok(())
+    }
+
+    fn log(&self, call: &Call<'_>) {
+        self.logged
+            .lock()
+            .unwrap()
+            .push((call.tool.to_owned(), call.result));
+    }
+}
+
+#[tokio::test]
+async fn batch_wait_for_mock_registry_runs_validates_times_out_and_stops() {
+    let reg = Registry::builtin();
+
+    // 1. Happy path: press_control -> wait_for -> press_control + 1 final screenshot (no intermediate screenshot).
+    let session = MockBatchSession::new(
+        WaitOutcome {
+            matched: true,
+            elapsed_ms: 18,
+            detail: "text \"Saved\"".to_owned(),
+        },
+        false,
+    );
+    let out = reg
+        .call(
+            &session,
+            "batch",
+            json_obj(json!({
+                "steps": [
+                    {"action": "press_control", "name": "Save"},
+                    {"action": "wait_for", "text": "Saved", "timeout_ms": 2000},
+                    {"action": "press_control", "name": "Continue"},
+                ],
+                "screenshot": true,
+            })),
+        )
+        .await
+        .expect("batch should succeed");
+    assert!(!out.is_error, "{out:?}");
+    let text = output_text(&out);
+    assert!(
+        text.contains("Step 1 (press_control): Pressed Save.")
+            && text.contains("Step 2 (wait_for): Matched text \"Saved\" after 18ms.")
+            && text.contains("Step 3 (press_control): Pressed Continue."),
+        "unexpected batch summary: {text}"
+    );
+    assert_eq!(output_images(&out), 1, "expected 1 final screenshot only");
+    assert_eq!(
+        session.events(),
+        [
+            "press_control:Save",
+            "wait_for",
+            "press_control:Continue",
+            "screenshot"
+        ],
+        "wait_for inside batch must not take an intermediate screenshot"
+    );
+    assert_eq!(
+        session.seen_wait.lock().unwrap().clone(),
+        Some(WaitCondition {
+            text: Some("Saved".to_owned()),
+            timeout_ms: 2000,
+            ..WaitCondition::default()
+        })
+    );
+    // Batch (input) -> press_control (input) -> wait_for (look) -> press_control (input) -> screenshot (look).
+    assert_eq!(
+        session.effects(),
+        ["input", "input", "look", "input", "look"]
+    );
+
+    // 2. Invalid wait_for steps are rejected up-front BEFORE step 1 runs.
+    let invalid_session = MockBatchSession::new(
+        WaitOutcome {
+            matched: true,
+            elapsed_ms: 1,
+            detail: String::new(),
+        },
+        false,
+    );
+    for bad_step in [
+        json!({"action": "wait_for"}),
+        json!({"action": "wait_for", "text": "   "}),
+        json!({"action": "wait_for", "text": "Saved", "timeout_ms": 499}),
+        json!({"action": "wait_for", "text": "Saved", "timeout_ms": 30001}),
+        json!({"action": "wait_for", "text": "Saved", "screenshot": true}),
+    ] {
+        let err = reg
+            .call(
+                &invalid_session,
+                "batch",
+                json_obj(json!({
+                    "steps": [
+                        {"action": "press_control", "name": "Save"},
+                        bad_step,
+                    ],
+                    "screenshot": false,
+                })),
+            )
+            .await
+            .expect_err("invalid wait_for step must be rejected up-front");
+        assert!(
+            matches!(err, CallError::InvalidArguments(ref msg) if msg.contains("step 2")),
+            "expected InvalidArguments naming step 2, got {err:?}"
+        );
+    }
+    assert!(
+        invalid_session.events().is_empty(),
+        "no step may execute when a wait_for step is invalid: {:?}",
+        invalid_session.events()
+    );
+
+    // 3. Timeout on wait_for inside batch stops subsequent steps and returns an error.
+    let timeout_session = MockBatchSession::new(
+        WaitOutcome {
+            matched: false,
+            elapsed_ms: 600,
+            detail: "text \"Never\"".to_owned(),
+        },
+        false,
+    );
+    let timed_out = reg
+        .call(
+            &timeout_session,
+            "batch",
+            json_obj(json!({
+                "steps": [
+                    {"action": "press_control", "name": "Save"},
+                    {"action": "wait_for", "text": "Never", "timeout_ms": 600},
+                    {"action": "press_control", "name": "Continue"},
+                ],
+                "screenshot": true,
+            })),
+        )
+        .await
+        .expect("timed-out batch returns ToolOutput::error");
+    assert!(timed_out.is_error, "{timed_out:?}");
+    let text = output_text(&timed_out);
+    assert!(
+        text.contains("Step 2 (wait_for): Timed out after 600ms waiting for text \"Never\".")
+            && text.contains("The 1 step after step 2 wasn't run."),
+        "unexpected timeout batch text: {text}"
+    );
+    assert_eq!(output_images(&timed_out), 0);
+    assert_eq!(timeout_session.events(), ["press_control:Save", "wait_for"]);
+
+    // 4. User stop during wait_for inside batch aborts immediately and logs Outcome::Stopped.
+    let stop_session = MockBatchSession::new(
+        WaitOutcome {
+            matched: true,
+            elapsed_ms: 1,
+            detail: String::new(),
+        },
+        true,
+    );
+    let stopped = reg
+        .call(
+            &stop_session,
+            "batch",
+            json_obj(json!({
+                "steps": [
+                    {"action": "press_control", "name": "Save"},
+                    {"action": "wait_for", "text": "Saved", "timeout_ms": 5000},
+                    {"action": "press_control", "name": "Continue"},
+                ],
+                "screenshot": false,
+            })),
+        )
+        .await
+        .expect("stopped batch returns ToolOutput::error");
+    assert!(stopped.is_error, "{stopped:?}");
+    let text = output_text(&stopped);
+    assert!(
+        text.contains("Step 2 (wait_for): Stopped by the user.")
+            && text.contains("The 1 step after step 2 wasn't run."),
+        "unexpected stopped batch text: {text}"
+    );
+    assert_eq!(stop_session.events(), ["press_control:Save", "wait_for"]);
+    assert_eq!(
+        stop_session.logged().last(),
+        Some(&("batch".to_owned(), Outcome::Stopped))
+    );
+}
+
+#[test]
+fn wait_for_inside_batch_runs_end_to_end_in_browser() {
+    if !has_browser() {
+        return;
+    }
+
+    const HTML: &str = r#"<!doctype html>
+<html><head><title>Batch Wait For Test</title></head>
+<body style="font-family:sans-serif;padding:24px;background:#fff;color:#111">
+  <h1>Batch Async Panel</h1>
+  <p id="status">Idle</p>
+  <div id="actions">
+    <button id="go">Start Async</button>
+    <button id="reset">Reset</button>
+  </div>
+  <script>
+    document.getElementById('go').addEventListener('click', () => {
+      document.getElementById('status').textContent = 'Working...';
+      setTimeout(() => {
+        document.getElementById('status').textContent = 'Async Ready!';
+        if (!document.getElementById('continue')) {
+          const next = document.createElement('button');
+          next.id = 'continue';
+          next.textContent = 'Continue';
+          next.addEventListener('click', () => {
+            document.getElementById('status').textContent = 'Workflow Complete!';
+          });
+          document.getElementById('actions').appendChild(next);
+        }
+      }, 300);
+    });
+    document.getElementById('reset').addEventListener('click', () => {
+      document.getElementById('status').textContent = 'Reset Done';
+    });
+  </script>
+</body></html>"#;
+
+    let server = HtmlServer::start(HTML);
+    let mut world = World::new();
+    let mut agent = world.agent("alpha");
+
+    agent
+        .shim
+        .ok("open_url", json!({"url": server.url, "screenshot": false}));
+
+    // Invalid wait_for steps inside batch must be rejected up-front before Start Async runs.
+    for bad_step in [
+        json!({"action": "wait_for"}),
+        json!({"action": "wait_for", "text": "Async Ready!", "timeout_ms": 100}),
+        json!({"action": "wait_for", "text": "Async Ready!", "screenshot": true}),
+    ] {
+        let reply = agent.shim.call(
+            "batch",
+            json!({
+                "steps": [
+                    {"action": "press_control", "name": "Start Async"},
+                    bad_step,
+                ],
+                "screenshot": false,
+            }),
+        );
+        assert_eq!(
+            reply.raw["error"]["code"],
+            json!(-32602),
+            "invalid wait_for step inside batch must return -32602: {}",
+            reply.raw
+        );
+    }
+    let screen_before = agent.shim.ok("read_screen", json!({}));
+    assert!(
+        screen_before.text().contains("Idle") && !screen_before.text().contains("Working"),
+        "invalid batch must not have clicked Start Async: {}",
+        screen_before.raw
+    );
+
+    // Full multi-stage flow in ONE batch call: click -> wait_for -> follow-up click + final screenshot.
+    let started = Instant::now();
+    let reply = agent.shim.ok(
+        "batch",
+        json!({
+            "steps": [
+                {"action": "press_control", "name": "Start Async"},
+                {"action": "wait_for", "text": "Async Ready!", "control": "Continue", "timeout_ms": 5000},
+                {"action": "press_control", "name": "Continue"},
+            ],
+            "screenshot": true,
+        }),
+    );
+    let elapsed = started.elapsed();
+    let summary = reply.text();
+    assert!(
+        summary.contains("Step 1 (press_control):")
+            && summary.contains("Step 2 (wait_for): Matched")
+            && summary.contains("Step 3 (press_control):"),
+        "expected all 3 batch steps to succeed: {}",
+        reply.raw
+    );
+    assert!(
+        elapsed < Duration::from_millis(4500),
+        "batched wait_for flow took too long ({elapsed:?}): {summary}"
+    );
+    assert_eq!(
+        image_count(&reply.raw),
+        1,
+        "expected exactly 1 final screenshot from batch: {}",
+        reply.raw
+    );
+    let shot = Image::from_result(&reply.raw["result"]);
+    assert_eq!((shot.width, shot.height), (WIDTH, HEIGHT));
+
+    let screen_after = agent.shim.ok("read_screen", json!({}));
+    assert!(
+        screen_after.text().contains("Workflow Complete!"),
+        "expected step 3 to complete workflow after wait_for matched: {}",
+        screen_after.raw
+    );
+
+    // Timed-out wait_for inside batch stops subsequent steps and returns isError: true with 0 images.
+    let timed_out = agent.shim.call(
+        "batch",
+        json!({
+            "steps": [
+                {"action": "press_control", "name": "Reset"},
+                {"action": "wait_for", "text": "Never Appears", "timeout_ms": 600},
+                {"action": "press_control", "name": "Start Async"},
+            ],
+            "screenshot": true,
+        }),
+    );
+    assert!(
+        timed_out.raw.get("error").is_none() && timed_out.raw["result"]["isError"] == json!(true),
+        "expected isError: true when wait_for times out inside batch: {}",
+        timed_out.raw
+    );
+    let timeout_text = timed_out.text();
+    assert!(
+        timeout_text.contains("Step 2 (wait_for): Timed out")
+            && timeout_text.contains("The 1 step after step 2 wasn't run."),
+        "expected timeout summary stopping step 3: {}",
+        timed_out.raw
+    );
+    assert_eq!(image_count(&timed_out.raw), 0, "{}", timed_out.raw);
+    let after_timeout = agent.shim.ok("read_screen", json!({}));
+    assert!(
+        after_timeout.text().contains("Reset Done") && !after_timeout.text().contains("Working"),
+        "step 3 must not have run after step 2 wait_for timed out: {}",
+        after_timeout.raw
     );
 }
