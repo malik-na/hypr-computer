@@ -14,8 +14,7 @@ use domain::SessionId;
 use ports::{
     Action, AppCommand, BoxFuture, Control, ControlTarget, CropPatch, DownloadInfo, InputGate,
     Launched, OpenedPage, Png, PressedControl, ReadTextQuery, Screen, ScreenError, ScreenProcess,
-    Screens,
-    UserInput, ViewNotice, WebPage,
+    Screens, UserInput, ViewNotice, WebPage,
 };
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
