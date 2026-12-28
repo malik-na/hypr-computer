@@ -217,7 +217,6 @@ enum Answer {
     Json(Vec<u8>),
     Status(Status),
     Done(u64),
-    Json(Vec<u8>),
 }
 
 /// The screen answered, but not what was asked; `Pipe::ask` rules it out.
