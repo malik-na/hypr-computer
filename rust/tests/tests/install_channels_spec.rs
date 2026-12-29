@@ -455,6 +455,18 @@ fn install_sh_rc_and_pre_pick_highest_semver_across_rc_and_stable() {
             "body": "edge prerelease tag must be ignored on rc"
         },
         {
+            "tag_name": "v1.8.0-alpha.1",
+            "draft": false,
+            "prerelease": true,
+            "body": "non-rc prerelease must be ignored on rc"
+        },
+        {
+            "tag_name": "v1.8.0-edge1",
+            "draft": false,
+            "prerelease": true,
+            "body": "edge1 prerelease must be ignored on rc"
+        },
+        {
             "tag_name": "v1.2.0-rc.2",
             "draft": false,
             "prerelease": true,
@@ -816,6 +828,98 @@ fn install_sh_failed_update_rolls_back_channel_file_and_build_version() {
         fs::read(lab.lib().join("hypr-computer-daemon")).unwrap(),
         fs::read(edge_ok.join("hypr-computer-daemon")).unwrap(),
         "previous edge binary must be restored"
+    );
+}
+
+#[test]
+fn install_sh_relative_xdg_config_home_falls_back_to_home_config() {
+    let lab = Lab::for_installer();
+    let server = FakeReleasesServer::start();
+    let cwd = lab.env.path("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let rel_xdg = Path::new("relative-xdg-cfg");
+
+    let edge1 = server.publish(
+        &lab,
+        "edge",
+        &[],
+        "edge_rel1",
+        Some("1.6.0-edge.e59af91"),
+        false,
+    );
+
+    let mut cmd = lab.installer_command(Path::new("bash"));
+    cmd.current_dir(&cwd)
+        .env("HYPR_COMPUTER_RELEASES", server.releases_url())
+        .env("HYPR_COMPUTER_RELEASES_API", server.api_url())
+        .env("XDG_CONFIG_HOME", rel_xdg)
+        .arg(repo().join("install.sh"))
+        .args(["--yes", "--no-system", "--clients=none", "--channel=edge"]);
+    lab.run(cmd, INSTALL_TIMEOUT)
+        .assert_ok("install with relative XDG_CONFIG_HOME");
+
+    assert_eq!(
+        fs::read(lab.lib().join("hypr-computer-daemon")).unwrap(),
+        fs::read(edge1.join("hypr-computer-daemon")).unwrap()
+    );
+    let home_channel = lab.home().join(".config/hypr-computer/channel");
+    assert_eq!(
+        fs::read_to_string(&home_channel).unwrap().trim(),
+        "edge",
+        "relative XDG_CONFIG_HOME must fall back to $HOME/.config/hypr-computer/channel"
+    );
+    assert!(
+        !cwd.join(rel_xdg).join("hypr-computer/channel").exists(),
+        "install.sh must not write channel file under a relative XDG_CONFIG_HOME"
+    );
+
+    let link = lab.home().join(".local/bin/hypr-computer");
+    let mut ver_cmd = lab.command(&link);
+    ver_cmd
+        .current_dir(&cwd)
+        .env("XDG_CONFIG_HOME", rel_xdg)
+        .arg("version");
+    let ver = lab.run(ver_cmd, Duration::from_secs(10));
+    ver.assert_ok("version with relative XDG_CONFIG_HOME");
+    assert_eq!(ver.stdout.trim(), "1.6.0-edge.e59af91 (edge)");
+
+    let edge2 = server.publish(
+        &lab,
+        "edge",
+        &[],
+        "edge_rel2",
+        Some("1.6.0-edge.abcdef0"),
+        false,
+    );
+    let mut upd_cmd = lab.installer_command(Path::new("bash"));
+    upd_cmd
+        .current_dir(&cwd)
+        .env("HYPR_COMPUTER_RELEASES", server.releases_url())
+        .env("HYPR_COMPUTER_RELEASES_API", server.api_url())
+        .env("XDG_CONFIG_HOME", rel_xdg)
+        .arg(lab.lib().join("install.sh"))
+        .args(["--update"]);
+    lab.run(upd_cmd, INSTALL_TIMEOUT)
+        .assert_ok("update with relative XDG_CONFIG_HOME");
+    assert_eq!(
+        fs::read(lab.lib().join("hypr-computer-daemon")).unwrap(),
+        fs::read(edge2.join("hypr-computer-daemon")).unwrap(),
+        "--update with relative XDG_CONFIG_HOME must read persisted channel from $HOME/.config"
+    );
+
+    let mut un_cmd = lab.installer_command(Path::new("bash"));
+    un_cmd
+        .current_dir(&cwd)
+        .env("HYPR_COMPUTER_RELEASES", server.releases_url())
+        .env("HYPR_COMPUTER_RELEASES_API", server.api_url())
+        .env("XDG_CONFIG_HOME", rel_xdg)
+        .arg(lab.lib().join("install.sh"))
+        .args(["--uninstall", "--yes"]);
+    lab.run(un_cmd, INSTALL_TIMEOUT)
+        .assert_ok("uninstall with relative XDG_CONFIG_HOME");
+    assert!(
+        !home_channel.exists(),
+        "--uninstall with relative XDG_CONFIG_HOME must remove $HOME/.config/hypr-computer/channel"
     );
 }
 
