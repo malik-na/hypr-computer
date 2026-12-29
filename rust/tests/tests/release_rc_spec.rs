@@ -172,14 +172,18 @@ exit 1
         git_cmd(&self.work(), &["rev-parse", "HEAD"])
     }
 
-    fn mark_head_green(&self) {
+    fn set_head_run(&self, wf: &str, status_line: &str) {
         let sha = self.head();
+        fs::write(
+            self.dir.path().join("gh/runs").join(wf).join(&sha),
+            format!("{status_line}\n"),
+        )
+        .unwrap();
+    }
+
+    fn mark_head_green(&self) {
         for wf in ["rust", "ci"] {
-            fs::write(
-                self.dir.path().join("gh/runs").join(wf).join(&sha),
-                format!("{GREEN}\n"),
-            )
-            .unwrap();
+            self.set_head_run(wf, GREEN);
         }
     }
 
@@ -390,4 +394,79 @@ fn release_sh_promote_transitions_rc_to_stable_reuses_rc_ci_and_ignores_edge_tag
             None => assert!(!out.status.success(), "{kind} on {start} must fail"),
         }
     }
+}
+
+#[test]
+fn release_sh_promote_handles_moved_edge_tag_and_strict_ci_gates() {
+    // 1. Origin force-pushes rolling `edge` ahead of local `edge` tag before promote:
+    //    `git fetch --tags --force` must update local `edge` instead of aborting.
+    let h_edge = ReleaseHarness::new("1.6.0");
+    git_cmd(&h_edge.work(), &["tag", "-a", "v1.6.0", "-m", "v1.6.0"]);
+    git_cmd(&h_edge.work(), &["tag", "-f", "edge", "HEAD"]);
+    git_cmd(&h_edge.work(), &["push", "-q", "origin", "v1.6.0", "edge"]);
+    h_edge.mark_head_green();
+    let rc1 = h_edge.run(&["rc"]);
+    assert!(rc1.status.success(), "rc 1:\n{}", fmt_output(&rc1));
+    let rc_sha = h_edge.head();
+    // Move `edge` on origin only, leaving local `refs/tags/edge` on the older base commit.
+    git_cmd(
+        &h_edge.dir.path().join("origin.git"),
+        &["tag", "-f", "edge", &rc_sha],
+    );
+    let prom = h_edge.run(&["promote"]);
+    assert!(
+        prom.status.success(),
+        "promote with moved origin edge tag:\n{}",
+        fmt_output(&prom)
+    );
+    h_edge.assert_version_at("v1.7.0", "1.7.0");
+
+    // 2. A non-version edit inside an allowed file (Cargo.toml) after `rc` without green CI
+    //    must NOT be treated as a version-bump-only commit.
+    let h_toml = ReleaseHarness::new("1.6.0");
+    h_toml.mark_head_green();
+    assert!(h_toml.run(&["rc"]).status.success());
+    let toml_path = h_toml.work().join("rust/Cargo.toml");
+    let mut toml_body = fs::read_to_string(&toml_path).unwrap();
+    toml_body.push_str("rust-version = \"1.85\"\n");
+    fs::write(&toml_path, toml_body).unwrap();
+    git_cmd(&h_toml.work(), &["add", "rust/Cargo.toml"]);
+    git_cmd(
+        &h_toml.work(),
+        &["commit", "-qm", "change rust-version in Cargo.toml"],
+    );
+    git_cmd(&h_toml.work(), &["push", "-q", "origin", "main"]);
+    assert!(
+        !h_toml.run(&["promote"]).status.success(),
+        "promote must refuse non-version changes in Cargo.toml without green CI"
+    );
+
+    // 3. An explicit failed or in-progress workflow run on the version-bump-only HEAD must
+    //    NOT be overridden by falling back to the parent commit's green run.
+    let h_gate = ReleaseHarness::new("1.6.0");
+    h_gate.mark_head_green();
+    assert!(h_gate.run(&["rc"]).status.success());
+
+    h_gate.set_head_run("rust", "completed\tfailure");
+    assert!(
+        !h_gate.run(&["promote"]).status.success(),
+        "promote must not override failed rust run on HEAD"
+    );
+
+    h_gate.set_head_run("rust", "in_progress\tnull");
+    assert!(
+        !h_gate.run(&["promote"]).status.success(),
+        "promote must not override in-progress rust run on HEAD"
+    );
+
+    // Once HEAD's rust run is green (while ci has no run on HEAD and inherits parent's green run),
+    // promote succeeds.
+    h_gate.set_head_run("rust", GREEN);
+    let prom_ok = h_gate.run(&["promote"]);
+    assert!(
+        prom_ok.status.success(),
+        "promote with green HEAD rust + inherited parent ci:\n{}",
+        fmt_output(&prom_ok)
+    );
+    h_gate.assert_version_at("v1.7.0", "1.7.0");
 }
