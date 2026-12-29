@@ -36,7 +36,10 @@ RELEASES="${HYPR_COMPUTER_RELEASES:-https://github.com/malik-na/hypr-computer/re
 RELEASES_API="${HYPR_COMPUTER_RELEASES_API:-https://api.github.com/repos/malik-na/hypr-computer/releases?per_page=25}"
 DOCS="https://github.com/malik-na/hypr-computer/blob/main/docs/clients.md"
 LIB="$HOME/.local/lib/hypr-computer"
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr-computer"
+case "${XDG_CONFIG_HOME:-}" in
+  /*) CONFIG_DIR="$XDG_CONFIG_HOME/hypr-computer" ;;
+  *) CONFIG_DIR="$HOME/.config/hypr-computer" ;;
+esac
 CHANNEL_FILE="$CONFIG_DIR/channel"
 UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 BIN="$HOME/.local/bin"
@@ -194,7 +197,7 @@ tar xzf "$TMP/$ASSET" -C "$TMP/new" || handback "$ASSET isn't a release archive"
 for f in "${BINARIES[@]}" install.sh; do
   [ -f "$TMP/new/$f" ] || handback "$ASSET has no $f; please report it at https://github.com/malik-na/hypr-computer/issues"
 done
-info "$("$TMP/new/hypr-computer" version 2>/dev/null || echo "an unknown version") for $ARCH"
+info "$(XDG_CONFIG_HOME="$TMP/no-cfg" "$TMP/new/hypr-computer" version 2>/dev/null || echo "an unknown version") for $ARCH"
 
 if [ "$UPDATE" = 1 ] && [ "$PYTHON" = 0 ] && same_files "$TMP/new"; then
   save_channel
@@ -305,8 +308,8 @@ save_channel() {
   chmod 0644 "$tmp" && mv -f "$tmp" "$CHANNEL_FILE" || { rm -f "$tmp"; die "can't write $CHANNEL_FILE"; }
 }
 
-# Parses GitHub Releases JSON in `$1` and prints the highest non-draft SemVer
-# tag (ignoring `edge` and `-edge` pre-releases) using pure POSIX awk.
+# Parses GitHub Releases JSON in `$1` and prints the highest non-draft stable
+# or rc (`vX.Y.Z-rc.N`) SemVer tag using pure POSIX awk.
 pick_rc_tag() {
   LC_ALL=C awk '
     function valid_num(x) {
@@ -344,11 +347,7 @@ pick_rc_tag() {
       if (!valid_num(c[1]) || !valid_num(c[2]) || !valid_num(c[3])) return 0
       if (pre != "") {
         n = split(pre, pr, ".")
-        for (k = 1; k <= n; k++) {
-          if (pr[k] == "" || pr[k] !~ /^[0-9A-Za-z-]+$/) return 0
-          if (pr[k] == "edge") return 0
-          if (pr[k] ~ /^[0-9]+$/ && !valid_num(pr[k])) return 0
-        }
+        if (n != 2 || pr[1] != "rc" || !valid_num(pr[2])) return 0
       }
       out["maj"] = c[1]; out["min"] = c[2]; out["pat"] = c[3]; out["pre"] = pre
       return 1
@@ -444,7 +443,7 @@ pick_rc_tag() {
               tok = ""
               while (pos <= len) {
                 ch = substr(buf, pos, 1)
-                if (ch ~ /[,}\][ \t\r\n]/) break
+                if (ch ~ /[],} \t\r\n]/) break
                 tok = tok ch
                 pos++
               }
