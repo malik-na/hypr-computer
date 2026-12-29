@@ -42,12 +42,12 @@ esac
 command -v gh >/dev/null || die "needs the GitHub CLI (gh), logged in"
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die "switch to main first"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "commit or stash your changes first"
-git fetch -q origin main --tags
+git fetch -q origin main --tags --force
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main is not the same as origin/main; pull or push first"
 
 current=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' .claude-plugin/plugin.json | head -1)
 [ -n "$current" ] || die "can't read the version in .claude-plugin/plugin.json"
-if [[ "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-rc\.([0-9]+))?$ ]]; then
+if [[ "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$ ]]; then
   major="${BASH_REMATCH[1]}"
   minor="${BASH_REMATCH[2]}"
   patch="${BASH_REMATCH[3]}"
@@ -85,9 +85,9 @@ case "$kind" in
       fi
     else
       case "$kind" in
-        patch) next="$major.$minor.$((patch + 1))" ;;
-        minor) next="$major.$((minor + 1)).0" ;;
-        major) next="$((major + 1)).0.0" ;;
+        patch) next="$major.$minor.$((10#$patch + 1))" ;;
+        minor) next="$major.$((10#$minor + 1)).0" ;;
+        major) next="$((10#$major + 1)).0.0" ;;
       esac
     fi
     ;;
@@ -95,76 +95,120 @@ case "$kind" in
     is_prerelease=1
     if [ -n "$rc_num" ]; then
       if [ -z "$rc_bump" ] || [ "$rc_bump" = "$rc_base_kind" ]; then
-        next="$major.$minor.$patch-rc.$((rc_num + 1))"
+        next="$major.$minor.$patch-rc.$((10#$rc_num + 1))"
       else
         case "$rc_bump" in
-          major) next="$((major + 1)).0.0-rc.1" ;;
+          major) next="$((10#$major + 1)).0.0-rc.1" ;;
           minor)
             if [ "$patch" -gt 0 ]; then
-              next="$major.$((minor + 1)).0-rc.1"
+              next="$major.$((10#$minor + 1)).0-rc.1"
             else
-              die "current version is $current; run 'scripts/release.sh rc' for $major.$minor.$patch-rc.$((rc_num + 1))"
+              die "current version is $current; run 'scripts/release.sh rc' for $major.$minor.$patch-rc.$((10#$rc_num + 1))"
             fi
             ;;
           patch)
-            die "current version is $current; run 'scripts/release.sh rc' for $major.$minor.$patch-rc.$((rc_num + 1))"
+            die "current version is $current; run 'scripts/release.sh rc' for $major.$minor.$patch-rc.$((10#$rc_num + 1))"
             ;;
         esac
       fi
     else
       rc_bump=${rc_bump:-minor}
       case "$rc_bump" in
-        patch) next="$major.$minor.$((patch + 1))-rc.1" ;;
-        minor) next="$major.$((minor + 1)).0-rc.1" ;;
-        major) next="$((major + 1)).0.0-rc.1" ;;
+        patch) next="$major.$minor.$((10#$patch + 1))-rc.1" ;;
+        minor) next="$major.$((10#$minor + 1)).0-rc.1" ;;
+        major) next="$((10#$major + 1)).0.0-rc.1" ;;
       esac
     fi
     ;;
 esac
 
-wf_green_on() {
-  local wf=$1 commit=$2 latest
-  latest=$(gh run list --workflow "$wf" --commit "$commit" --limit 1 --json status,conclusion \
-    --jq '.[0] | "\(.status)\t\(.conclusion)"' 2>/dev/null | head -n 1 || true)
-  [ "$latest" = "$(printf 'completed\tsuccess')" ]
+wf_latest_on() {
+  local wf=$1 commit=$2
+  gh run list --workflow "$wf" --commit "$commit" --limit 1 --json status,conclusion \
+    --jq '.[0] // empty | "\(.status)\t\(.conclusion)"' 2>/dev/null | head -n 1 || true
+}
+
+normalize_version_file() {
+  case "$1" in
+    .claude-plugin/plugin.json)
+      LC_ALL=C awk '
+        !done && /^[[:space:]]*"version":[[:space:]]*"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?",?$/ {
+          sub(/"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?"/, "\"<VERSION>\"")
+          done = 1
+        }
+        { print }'
+      ;;
+    rust/Cargo.toml)
+      LC_ALL=C awk '
+        /^\[/ { section = $0 }
+        section == "[workspace.package]" && /^version *= *"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?"$/ {
+          $0 = "version = \"<VERSION>\""
+        }
+        { print }'
+      ;;
+    rust/Cargo.lock)
+      LC_ALL=C awk '
+        function flush() {
+          for (i = 1; i <= n; i++) {
+            if (member && lines[i] ~ /^version = "(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?"$/) {
+              lines[i] = "version = \"<VERSION>\""
+            }
+            print lines[i]
+          }
+          n = 0
+        }
+        /^\[\[package\]\]$/ { flush(); member = 1 }
+        /^source = / { member = 0 }
+        { lines[++n] = $0 }
+        END { flush() }'
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 is_version_bump_only() {
-  local commit=$1 files f
+  local commit=$1 raw meta path old_mode new_mode status
   git rev-parse -q --verify "$commit^" >/dev/null 2>&1 || return 1
   git rev-parse -q --verify "$commit^2" >/dev/null 2>&1 && return 1
-  files=$(git diff-tree --no-commit-id --name-only -r "$commit")
-  [ -n "$files" ] || return 1
-  while IFS= read -r f; do
-    case "$f" in
+  raw=$(git diff-tree --no-commit-id --raw -r --no-renames "$commit")
+  [ -n "$raw" ] || return 1
+  while IFS=$'\t' read -r meta path; do
+    read -r old_mode new_mode _ _ status <<<"$meta"
+    [ "$status" = M ] || return 1
+    [ "${old_mode#:}" = "$new_mode" ] || return 1
+    case "$path" in
       .claude-plugin/plugin.json|rust/Cargo.toml|rust/Cargo.lock) ;;
       *) return 1 ;;
     esac
-  done <<<"$files"
+    if git diff --no-color -U0 "$commit^" "$commit" -- "$path" | grep -q '^\\ No newline'; then
+      return 1
+    fi
+    cmp -s <(git show "$commit^:$path" | normalize_version_file "$path") \
+      <(git show "$commit:$path" | normalize_version_file "$path") || return 1
+  done <<<"$raw"
   return 0
 }
 
 # rust and ci must already be green on this commit (#184); the latest run of each counts.
+# On promote, a workflow with no run on HEAD may inherit the green run from the commit
+# beneath version-bump-only commits, but an explicit non-green run on HEAD is never overridden.
 head_sha=$(git rev-parse HEAD)
+green_status=$(printf 'completed\tsuccess')
 not_green=()
 for wf in rust ci; do
-  wf_green_on "$wf" "$head_sha" || not_green+=("$wf")
-done
-if [ ${#not_green[@]} -gt 0 ] && [ "$is_promote" = 1 ]; then
-  candidate="$head_sha"
-  while is_version_bump_only "$candidate"; do
-    candidate=$(git rev-parse "$candidate^")
-  done
-  if [ "$candidate" != "$head_sha" ]; then
-    retry_bad=()
-    for wf in rust ci; do
-      wf_green_on "$wf" "$candidate" || retry_bad+=("$wf")
-    done
-    if [ ${#retry_bad[@]} -eq 0 ]; then
-      not_green=()
-    fi
+  st=$(wf_latest_on "$wf" "$head_sha")
+  if [ "$st" = "$green_status" ]; then
+    continue
   fi
-fi
+  if [ -z "$st" ] && [ "$is_promote" = 1 ]; then
+    cur="$head_sha"
+    while [ -z "$st" ] && is_version_bump_only "$cur"; do
+      cur=$(git rev-parse "$cur^")
+      st=$(wf_latest_on "$wf" "$cur")
+    done
+  fi
+  [ "$st" = "$green_status" ] || not_green+=("$wf")
+done
 if [ ${#not_green[@]} -gt 0 ]; then
   for wf in "${not_green[@]}"; do
     printf '%s has no successful run on %s. Start it with: gh workflow run %s --ref main\n' "$wf" "${head_sha:0:10}" "$wf" >&2
