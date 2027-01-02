@@ -1,6 +1,6 @@
 //! `tab`: switch to or close an open browser tab by id or substring match.
 
-use ports::{BoxFuture, BrowserTab, Screen, TabSelector};
+use ports::{BoxFuture, BrowserTab, ReadTextQuery, Screen, TabSelector};
 use serde_json::{Map, Value, json};
 
 use crate::args::{self, invalid};
@@ -35,6 +35,13 @@ impl Tool for Tab {
                     "default": "switch",
                     "description": "Action to perform on the matched tab: `switch` (default) \
                                     or `close`."
+                },
+                "read_screen": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also include the switched tab's visible accessibility text \
+                                    in the reply (skipping password fields; ignored on close). \
+                                    Default false."
                 },
                 "screenshot": args::screenshot_schema(),
             }
@@ -79,6 +86,7 @@ impl Tool for Tab {
                 }
             };
             let action = args::choice(&args, "action", "switch", &ACTIONS)?;
+            let include_text = args::flag(&args, "read_screen")?;
             let close = action == "close";
             let selector = match (id, query) {
                 (Some(_), Some(_)) => {
@@ -93,7 +101,24 @@ impl Tool for Tab {
                 }
             };
             Ok(match screen.switch_tab(selector, close).await {
-                Ok(tab) => ToolOutput::text(format_result(&tab, close)),
+                Ok(tab) => {
+                    let mut summary = format_result(&tab, close);
+                    if include_text && !close {
+                        match screen.read_text_query(&ReadTextQuery::default()).await {
+                            Ok(Some(text)) if !text.is_empty() => {
+                                summary.push_str("\n\n");
+                                summary.push_str(&text);
+                            }
+                            Ok(_) => {
+                                summary.push_str("\n\n(No accessibility text published.)");
+                            }
+                            Err(e) => {
+                                summary.push_str(&format!("\n\n(Couldn't read tab text: {e})"));
+                            }
+                        }
+                    }
+                    ToolOutput::text(summary)
+                }
                 Err(e) => {
                     let verb = if close { "close" } else { "switch" };
                     ToolOutput::error(format!("Couldn't {verb} tab: {e}"))
@@ -118,7 +143,7 @@ impl Tool for Tab {
                         Some(a) if ACTIONS.contains(&a) => value.clone(),
                         _ => args::characters(value),
                     },
-                    "screenshot" if value.is_boolean() => value.clone(),
+                    "screenshot" | "read_screen" if value.is_boolean() => value.clone(),
                     _ => args::characters(value),
                 };
                 (name.clone(), kept)

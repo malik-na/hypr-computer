@@ -336,6 +336,7 @@ impl ReadTextQuery {
     pub const DEFAULT_MAX_CHARS: usize = 16_000;
     pub const MIN_MAX_CHARS: usize = 500;
     pub const MAX_MAX_CHARS: usize = 32_000;
+    pub const MAX_MATCHES_LIMIT: usize = 100;
 }
 
 impl Default for ReadTextQuery {
@@ -362,6 +363,16 @@ impl Default for ReadTextQuery {
 /// - Preserves `full_text` verbatim when called with default options on text
 ///   that fits within `max_chars`.
 pub fn apply_read_text_query(full_text: &str, query: &ReadTextQuery) -> String {
+    apply_read_text_query_limited(full_text, query, None)
+}
+
+/// Like [`apply_read_text_query`], optionally capping the number of disjoint
+/// `find` match blocks returned (`max_matches`).
+pub fn apply_read_text_query_limited(
+    full_text: &str,
+    query: &ReadTextQuery,
+    max_matches: Option<usize>,
+) -> String {
     let body = if let Some(needle) = query.find.as_deref().filter(|s| !s.trim().is_empty()) {
         let lines: Vec<&str> = full_text.lines().collect();
         let needle_lc = needle.to_lowercase();
@@ -386,8 +397,11 @@ pub fn apply_read_text_query(full_text: &str, query: &ReadTextQuery) -> String {
         if ranges.is_empty() {
             return format!("No lines matching {needle:?}.");
         }
+        let total_blocks = ranges.len();
+        let capped = max_matches.filter(|&cap| cap > 0 && cap < total_blocks);
+        let show_count = capped.unwrap_or(total_blocks);
         let mut out = String::new();
-        for (block_idx, (start, end)) in ranges.into_iter().enumerate() {
+        for (block_idx, (start, end)) in ranges.into_iter().take(show_count).enumerate() {
             if block_idx > 0 {
                 out.push_str("\n---\n");
             }
@@ -399,6 +413,11 @@ pub fn apply_read_text_query(full_text: &str, query: &ReadTextQuery) -> String {
                     out.push_str(line);
                 }
             }
+        }
+        if let Some(cap) = capped {
+            out.push_str(&format!(
+                "\n[showing first {cap} of {total_blocks} matching blocks; pass a larger max_matches or a more specific find]"
+            ));
         }
         out
     } else {
@@ -669,6 +688,23 @@ pub trait Screen: Send + Sync {
                 .read_text()
                 .await?
                 .map(|text| apply_read_text_query(&text, query)))
+        })
+    }
+    /// Like [`Screen::read_text_query`], optionally capping the number of
+    /// disjoint `find` match blocks returned.
+    fn read_text_query_limited<'a>(
+        &'a self,
+        query: &'a ReadTextQuery,
+        max_matches: Option<usize>,
+    ) -> BoxFuture<'a, Result<Option<String>, ScreenError>> {
+        Box::pin(async move {
+            match max_matches {
+                None => self.read_text_query(query).await,
+                Some(cap) => Ok(self
+                    .read_text()
+                    .await?
+                    .map(|text| apply_read_text_query_limited(&text, query, Some(cap)))),
+            }
         })
     }
     /// Reads UTF-8 text from this screen's isolated clipboard; `Ok(None)` when

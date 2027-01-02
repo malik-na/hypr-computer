@@ -40,6 +40,12 @@ impl Tool for ReadScreen {
                     "maximum": ReadTextQuery::MAX_MAX_CHARS,
                     "default": ReadTextQuery::DEFAULT_MAX_CHARS,
                     "description": "Maximum characters to return (500 to 32000, default 16000)."
+                },
+                "max_matches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": ReadTextQuery::MAX_MATCHES_LIMIT,
+                    "description": "Optional maximum number of disjoint `find` match blocks to return (1 to 100); omit to return all matches."
                 }
             }
         });
@@ -64,19 +70,21 @@ impl Tool for ReadScreen {
         args: Map<String, Value>,
     ) -> BoxFuture<'a, Result<ToolOutput, CallError>> {
         Box::pin(async move {
-            let query = parse_query(&args)?;
-            Ok(match screen.read_text_query(&query).await {
-                Ok(Some(text)) => ToolOutput::text(text),
-                Ok(None) => ToolOutput::text(
-                    "The front app publishes no accessibility text. Use `screenshot` instead.",
-                ),
-                Err(e) => ToolOutput::error(format!("Couldn't read screen text: {e}")),
-            })
+            let (query, max_matches) = parse_query(&args)?;
+            Ok(
+                match screen.read_text_query_limited(&query, max_matches).await {
+                    Ok(Some(text)) => ToolOutput::text(text),
+                    Ok(None) => ToolOutput::text(
+                        "The front app publishes no accessibility text. Use `screenshot` instead.",
+                    ),
+                    Err(e) => ToolOutput::error(format!("Couldn't read screen text: {e}")),
+                },
+            )
         })
     }
 }
 
-fn parse_query(args: &Map<String, Value>) -> Result<ReadTextQuery, CallError> {
+fn parse_query(args: &Map<String, Value>) -> Result<(ReadTextQuery, Option<usize>), CallError> {
     let find = args::optional_string(args, "find")?;
     let context = args::count(
         args,
@@ -94,12 +102,28 @@ fn parse_query(args: &Map<String, Value>) -> Result<ReadTextQuery, CallError> {
             ReadTextQuery::MAX_MAX_CHARS as u32,
         ),
     )? as usize;
-    Ok(ReadTextQuery {
-        find,
-        context,
-        offset,
-        max_chars,
-    })
+    let max_matches = parse_max_matches(args)?;
+    Ok((
+        ReadTextQuery {
+            find,
+            context,
+            offset,
+            max_chars,
+        },
+        max_matches,
+    ))
+}
+
+fn parse_max_matches(args: &Map<String, Value>) -> Result<Option<usize>, CallError> {
+    match args.get("max_matches") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Ok(Some(args::count(
+            args,
+            "max_matches",
+            1,
+            (1, ReadTextQuery::MAX_MATCHES_LIMIT as u32),
+        )? as usize)),
+    }
 }
 
 fn parse_offset(args: &Map<String, Value>) -> Result<usize, CallError> {

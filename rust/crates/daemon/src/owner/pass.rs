@@ -349,6 +349,21 @@ impl Screen for Pass {
         })
     }
 
+    fn read_text_query_limited<'a>(
+        &'a self,
+        query: &'a ReadTextQuery,
+        max_matches: Option<usize>,
+    ) -> BoxFuture<'a, Result<Option<String>, ScreenError>> {
+        Box::pin(async move {
+            if self.is_stopped() {
+                return Err(self.refused());
+            }
+            self.screen
+                .read_text_query_limited(query, max_matches)
+                .await
+        })
+    }
+
     fn read_clipboard(&self) -> BoxFuture<'_, Result<Option<String>, ScreenError>> {
         Box::pin(async move {
             if self.is_stopped() {
