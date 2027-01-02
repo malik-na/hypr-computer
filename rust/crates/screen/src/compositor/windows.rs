@@ -155,6 +155,7 @@ impl State {
                         .map(|data| (data.app_id.clone(), data.title.clone()))
                         .unwrap_or_default()
                 });
+                let loc = self.space.element_location(window).unwrap_or_default();
                 Some(json!({
                     "id": window_id(window),
                     "app_id": app_id.unwrap_or_default(),
@@ -162,6 +163,8 @@ impl State {
                     "front": self.shown.as_ref() == Some(window),
                     "pid": self.toplevel_pid(toplevel),
                     "is_child": toplevel.parent().is_some(),
+                    "x": loc.x,
+                    "y": loc.y,
                 }))
             })
             .collect();

@@ -7,9 +7,10 @@
 //! reaching the user's real session bus.
 //!
 //! Neither bus loads `<standard_session_servicedirs/>`: only the exact service
-//! files written into the screen's private directory (the FileChooser portal
-//! and `at-spi2-registryd`) can be activated, and every spawned daemon joins
-//! the screen's process group so teardown kills them all cleanly.
+//! files written into the screen's private directory (the FileChooser portal,
+//! a narrow allowlist of safe local data daemons such as Evolution Data Server
+//! and dconf, and `at-spi2-registryd`) can be activated, and every spawned
+//! daemon joins the screen's process group so teardown kills them all cleanly.
 
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -29,6 +30,17 @@ use crate::process::ScreenChild;
 /// How long to wait for a private `dbus-daemon` socket to appear.
 const BUS_WAIT: Duration = Duration::from_secs(2);
 const BUS_POLL: Duration = Duration::from_millis(10);
+/// Safe local app-data D-Bus services mirrored (with `SystemdService=`
+/// stripped) into the screen's private session bus when installed on the host.
+/// Password/secret managers (`org.freedesktop.secrets`, `org.gnome.keyring*`,
+/// `UserPrompter0`) and FUSE-mounting daemons (`org.gtk.vfs.*`) are excluded.
+const APP_DATA_SERVICES: &[&str] = &[
+    "ca.desrt.dconf.service",
+    "org.gnome.evolution.dataserver.Sources5.service",
+    "org.gnome.evolution.dataserver.Calendar8.service",
+    "org.gnome.evolution.dataserver.AddressBook10.service",
+];
+const HOST_DBUS_SERVICES_DIR: &str = "/usr/share/dbus-1/services";
 
 /// What a screen's private buses hold while the screen is alive.
 #[derive(Default)]
@@ -100,8 +112,15 @@ async fn start_buses(screen_dir: &Path, wayland_socket: &Path, group: Pid) -> Sc
     let portal_config = screen_dir.join("portal-config");
     let session_services = screen_dir.join("dbus-services");
 
-    if let Err(e) = prepare_portal_services(&session_services, &portal_config) {
-        warn!("can't prepare isolated portal services: {e}");
+    let portal_scoped_exec = match prepare_portal_services(&session_services, &portal_config) {
+        Ok(scoped) => scoped,
+        Err(e) => {
+            warn!("can't prepare isolated portal services: {e}");
+            false
+        }
+    };
+    if let Err(e) = prepare_app_services(&session_services) {
+        warn!("can't prepare isolated app data services: {e}");
     }
 
     let session_conf = screen_dir.join("dbus.conf");
@@ -113,7 +132,7 @@ async fn start_buses(screen_dir: &Path, wayland_socket: &Path, group: Pid) -> Sc
     let env = BusEnv {
         wayland_socket,
         runtime: &runtime,
-        portal_config: Some(&portal_config),
+        portal_config: (!portal_scoped_exec).then_some(portal_config.as_path()),
         bus_addr: &session_addr,
         a11y_addr: None,
         group,
@@ -216,7 +235,10 @@ async fn start_a11y_bus(
 
 /// Writes service files and a minimal `portals.conf` that exposes ONLY
 /// `org.freedesktop.portal.FileChooser` inside the isolated screen.
-fn prepare_portal_services(services_dir: &Path, portal_config: &Path) -> io::Result<()> {
+/// Returns `true` when `XDG_CONFIG_HOME` was scoped directly in the portal
+/// service `Exec=` line so `dbus-daemon` itself does not override
+/// `XDG_CONFIG_HOME` for other allowlisted local data services.
+fn prepare_portal_services(services_dir: &Path, portal_config: &Path) -> io::Result<bool> {
     ensure_private_dir(services_dir)?;
     let xdp_dir = portal_config.join("xdg-desktop-portal");
     fs::create_dir_all(&xdp_dir)?;
@@ -229,7 +251,7 @@ fn prepare_portal_services(services_dir: &Path, portal_config: &Path) -> io::Res
             "/usr/lib/xdg-desktop-portal/xdg-desktop-portal",
         ],
     ) else {
-        return Ok(());
+        return Ok(false);
     };
 
     let mut backends = Vec::new();
@@ -263,15 +285,27 @@ fn prepare_portal_services(services_dir: &Path, portal_config: &Path) -> io::Res
     }
 
     if backends.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+
+    let (portal_exec, scoped_exec) = match (
+        find_program(&["env"], &["/usr/bin/env"]),
+        portal_config.to_str(),
+    ) {
+        (Some(env_bin), Some(cfg_str)) if is_safe_exec_token(cfg_str) => (
+            format!(
+                "{} XDG_CONFIG_HOME={cfg_str} {}",
+                env_bin.display(),
+                portal.display()
+            ),
+            true,
+        ),
+        _ => (portal.display().to_string(), false),
+    };
 
     fs::write(
         services_dir.join("org.freedesktop.portal.Desktop.service"),
-        format!(
-            "[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec={}\n",
-            portal.display()
-        ),
+        format!("[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec={portal_exec}\n"),
     )?;
     fs::write(
         xdp_dir.join("portals.conf"),
@@ -280,7 +314,37 @@ fn prepare_portal_services(services_dir: &Path, portal_config: &Path) -> io::Res
             backends.join(";")
         ),
     )?;
+    Ok(scoped_exec)
+}
+
+/// Mirrors the strict allowlist of safe local data D-Bus services from the host
+/// into `services_dir`, stripping `SystemdService=` so the private `dbus-daemon`
+/// spawns them inside the screen's process group instead of failing without systemd.
+fn prepare_app_services(services_dir: &Path) -> io::Result<()> {
+    ensure_private_dir(services_dir)?;
+    let host_dir = Path::new(HOST_DBUS_SERVICES_DIR);
+    for service in APP_DATA_SERVICES {
+        let src = host_dir.join(service);
+        let contents = match fs::read_to_string(&src) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let sanitized: String = contents
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("SystemdService="))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(services_dir.join(service), sanitized)?;
+    }
     Ok(())
+}
+
+fn is_safe_exec_token(s: &str) -> bool {
+    !s.is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '\n' | '\r' | '\0'))
 }
 
 fn write_bus_config(conf: &Path, socket: &Path, services_dir: &Path) -> io::Result<()> {

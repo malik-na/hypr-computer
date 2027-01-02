@@ -473,6 +473,40 @@ impl ScreenChild {
         Some((is_child, title, same_pid_count))
     }
 
+    /// Screen-space `(x, y)` origin of the currently front window (non-zero for
+    /// centered floating or child modal dialogs).
+    pub(crate) async fn front_window_origin(&self) -> (i32, i32) {
+        let Ok(Answer::Json(bytes)) = self
+            .ask_on(&mut *self.pipe.lock().await, &Request::Windows)
+            .await
+        else {
+            return (0, 0);
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return (0, 0);
+        };
+        let Some(front) = value.as_array().and_then(|entries| {
+            entries.iter().find(|e| {
+                e.get("front")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+            })
+        }) else {
+            return (0, 0);
+        };
+        let x = front
+            .get("x")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(0);
+        let y = front
+            .get("y")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .unwrap_or(0);
+        (x, y)
+    }
+
     async fn focus_window_with_gate(
         &self,
         id: u64,
