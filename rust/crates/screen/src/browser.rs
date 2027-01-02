@@ -1139,6 +1139,15 @@ impl Browser {
         Ok((tab, on_start_page, created_new))
     }
 
+    /// Titles of currently open CDP page targets, for distinguishing real
+    /// browser windows/popups from native toolkit dialogs (e.g. GTK Open File).
+    pub(crate) async fn page_titles(&self) -> Vec<String> {
+        self.pages()
+            .await
+            .map(|pages| pages.into_iter().map(|p| p.title).collect())
+            .unwrap_or_default()
+    }
+
     /// The browser's pages, in every window.
     async fn pages(&self) -> Result<Vec<Page>, ScreenError> {
         let targets = self

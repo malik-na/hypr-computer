@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use domain::limits::is_browser;
 use ports::{
     Action, Button, Control, ControlTarget, InputGate, Point, PressedControl, ReadTextQuery,
-    ScreenError, apply_read_text_query,
+    ScreenError, apply_read_text_query, apply_read_text_query_limited,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -48,6 +48,7 @@ const STATE_DEFUNCT: u32 = 6;
 const STATE_EDITABLE: u32 = 7;
 const STATE_ENABLED: u32 = 8;
 const STATE_EXPANDED: u32 = 10;
+const STATE_FOCUSABLE: u32 = 11;
 const STATE_MODAL: u32 = 16;
 const STATE_SELECTED: u32 = 23;
 const STATE_SENSITIVE: u32 = 24;
@@ -71,6 +72,8 @@ const ROLE_MENU_ITEM: u32 = 35;
 const ROLE_PASSWORD_TEXT: u32 = 40;
 const ROLE_POPUP_MENU: u32 = 41;
 const ROLE_RADIO_MENU_ITEM: u32 = 45;
+const ROLE_STATUS_BAR: u32 = 54;
+const ROLE_TABLE_CELL: u32 = 66;
 const ROLE_WINDOW: u32 = 69;
 const ROLE_APPLICATION: u32 = 75;
 const ROLE_DOCUMENT_TEXT: u32 = 94;
@@ -93,6 +96,8 @@ struct CachedAxSnapshot {
     trees: Arc<Vec<FrameTreeNodes>>,
     viewport: PageViewport,
     pw_labels: Arc<HashSet<String>>,
+    has_file_inputs: bool,
+    has_titled_labels: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -256,7 +261,7 @@ impl ScreenChild {
         {
             return Some(snap.clone());
         }
-        let (trees, (viewport, pw_labels)) = tokio::join!(
+        let (trees, (viewport, pw_labels, has_file_inputs, has_titled_labels)) = tokio::join!(
             cdp_fetch_frame_trees(devtools, &tab.session),
             cdp_page_meta(devtools, &tab.session),
         );
@@ -268,6 +273,8 @@ impl ScreenChild {
             trees: Arc::new(trees?),
             viewport,
             pw_labels: Arc::new(pw_labels),
+            has_file_inputs,
+            has_titled_labels,
         };
         if let Ok(mut cache) = self.a11y.lock() {
             cache.ax_snapshot = Some(snap.clone());
@@ -385,6 +392,17 @@ impl ScreenChild {
             .read_screen_full_text()
             .await?
             .map(|text| apply_read_text_query(&text, query)))
+    }
+
+    pub(crate) async fn read_screen_text_limited(
+        &self,
+        query: &ReadTextQuery,
+        max_matches: Option<usize>,
+    ) -> Result<Option<String>, ScreenError> {
+        Ok(self
+            .read_screen_full_text()
+            .await?
+            .map(|text| apply_read_text_query_limited(&text, query, max_matches)))
     }
 
     async fn resolve_a11y_target(
@@ -957,7 +975,43 @@ impl ScreenChild {
         let Some((devtools, tab, block)) = browser.sync_active_tab().await else {
             return Ok(None);
         };
+        let page_titles = if block.is_none() {
+            browser.page_titles().await
+        } else {
+            Vec::new()
+        };
         drop(guard);
+        if let Some(block) = block {
+            if let Ok(mut cache) = self.a11y.lock()
+                && cache.tab_session.as_deref() != Some(tab.session.as_str())
+            {
+                cache.front_pid = None;
+                cache.tab_session = None;
+                cache.entries.clear();
+                cache.ax_snapshot = None;
+            }
+            return Err(ScreenError(block.agent_message()));
+        }
+        // When the browser's front Wayland window is a native toolkit dialog
+        // (such as GTK Open File / Save File / Print), never query the occluded
+        // background web DOM; let callers fall through to AT-SPI2 (or degrade
+        // cleanly to screenshot if the native dialog publishes none).
+        let is_native_dialog = self.front_window_dialog_info(front).await.is_some_and(
+            |(is_child, title, same_pid_count)| {
+                is_child || is_browser_native_dialog_title(&title, same_pid_count, &page_titles)
+            },
+        );
+        if is_native_dialog {
+            if let Ok(mut cache) = self.a11y.lock()
+                && cache.tab_session.is_some()
+            {
+                cache.front_pid = None;
+                cache.tab_session = None;
+                cache.entries.clear();
+                cache.ax_snapshot = None;
+            }
+            return Ok(None);
+        }
         if let Ok(mut cache) = self.a11y.lock()
             && cache.tab_session.as_deref() != Some(tab.session.as_str())
         {
@@ -965,9 +1019,6 @@ impl ScreenChild {
             cache.tab_session = None;
             cache.entries.clear();
             cache.ax_snapshot = None;
-        }
-        if let Some(block) = block {
-            return Err(ScreenError(block.agent_message()));
         }
         Ok(Some((devtools, tab)))
     }
@@ -1044,7 +1095,16 @@ impl ScreenChild {
         if let Some((devtools, tab)) = self.front_browser_tab().await?
             && let Some(snap) = self.cdp_ax_snapshot(&devtools, &tab).await
         {
-            let entries = cdp_scan_controls_from_snapshot(&tab, &snap);
+            let mut entries = cdp_scan_controls_from_snapshot(&tab, &snap);
+            if snap.has_titled_labels {
+                cdp_enrich_labeled_controls(&devtools, &tab.session, &mut entries).await;
+            }
+            if snap.has_file_inputs {
+                cdp_append_hidden_file_inputs(&devtools, &tab, &snap, &mut entries).await;
+            }
+            for (idx, entry) in entries.iter_mut().enumerate() {
+                entry.control.id = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+            }
             return Ok(Some((
                 front_pid,
                 Some(tab.session),
@@ -1060,6 +1120,33 @@ impl ScreenChild {
             .unwrap_or_default();
         Ok(Some((front_pid, None, None, found)))
     }
+}
+
+fn is_browser_native_dialog_title(
+    title: &str,
+    same_pid_count: usize,
+    page_titles: &[String],
+) -> bool {
+    if same_pid_count < 2 {
+        return false;
+    }
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lc = trimmed.to_lowercase();
+    if [
+        "chromium", "chrome", "brave", "vivaldi", "edge", "opera", "devtools",
+    ]
+    .iter()
+    .any(|brand| lc.contains(brand))
+    {
+        return false;
+    }
+    !page_titles.iter().any(|pt| {
+        let p = pt.trim().to_lowercase();
+        !p.is_empty() && (lc.contains(&p) || p.contains(&lc))
+    })
 }
 
 fn has_ancestor(mut pid: u32, target: u32) -> bool {
@@ -1267,7 +1354,10 @@ async fn cdp_resolve_and_call(
     }
 }
 
-async fn cdp_page_meta(devtools: &DevTools, session: &str) -> (PageViewport, HashSet<String>) {
+async fn cdp_page_meta(
+    devtools: &DevTools,
+    session: &str,
+) -> (PageViewport, HashSet<String>, bool, bool) {
     const JS: &str = r#"(() => {
 const pw=[], isS=e=>{if(!e||!e.getAttribute)return false;
 const t=(e.getAttribute('type')||'').toLowerCase(), a=(e.getAttribute('autocomplete')||'').toLowerCase();
@@ -1277,12 +1367,22 @@ const add=(r,e)=>{const ls=[e.getAttribute('aria-label'),e.labels&&e.labels[0]&&
 const lb=e.getAttribute('aria-labelledby');
 if(lb&&r.getElementById)ls.push(lb.trim().split(/\s+/).map(i=>(r.getElementById(i)||{}).textContent||'').join(' '));
 for(const l of ls){const s=String(l||'').trim().toLowerCase();if(s)pw.push(s);}};
+let hasFile=false, hasTitledLabels=false;
 const walk=r=>{if(!r||!r.querySelectorAll)return;
-for(const e of r.querySelectorAll('input,textarea,[contenteditable]'))if(isS(e))add(r,e);
+for(const e of r.querySelectorAll('input,textarea,[contenteditable]')){
+  if(isS(e))add(r,e);
+  if(e.tagName==='INPUT'){
+    const tp=(e.getAttribute('type')||'').toLowerCase();
+    if(tp==='file')hasFile=true;
+    if(!hasTitledLabels&&(tp==='radio'||tp==='checkbox')&&e.labels&&e.labels.length){
+      for(const l of e.labels){if((l.getAttribute('title')||l.getAttribute('aria-label')||'').trim()){hasTitledLabels=true;break;}}
+    }
+  }
+}
 for(const e of r.querySelectorAll('*')){if(e.shadowRoot)walk(e.shadowRoot);
 if(e.tagName==='IFRAME')try{if(e.contentDocument)walk(e.contentDocument);}catch(_){}}};
 walk(document); const dpr=devicePixelRatio||1;
-return {dpr,vw:innerWidth||1280,vh:innerHeight||800,cx:Math.max(0,outerWidth-innerWidth*dpr),cy:Math.max(0,outerHeight-innerHeight*dpr),pw};
+return {dpr,vw:innerWidth||1280,vh:innerHeight||800,cx:Math.max(0,outerWidth-innerWidth*dpr),cy:Math.max(0,outerHeight-innerHeight*dpr),pw,hasFile,hasTitledLabels};
 })()"#;
     let Ok(Ok(res)) = timeout(
         Duration::from_secs(1),
@@ -1294,7 +1394,7 @@ return {dpr,vw:innerWidth||1280,vh:innerHeight||800,cx:Math.max(0,outerWidth-inn
     )
     .await
     else {
-        return (PageViewport::default(), HashSet::new());
+        return (PageViewport::default(), HashSet::new(), false, false);
     };
     let v = &res["result"]["value"];
     let dpr = v["dpr"]
@@ -1315,7 +1415,9 @@ return {dpr,vw:innerWidth||1280,vh:innerHeight||800,cx:Math.max(0,outerWidth-inn
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
-    (vp, pw)
+    let has_file = v["hasFile"].as_bool().unwrap_or(false);
+    let has_titled_labels = v["hasTitledLabels"].as_bool().unwrap_or(false);
+    (vp, pw, has_file, has_titled_labels)
 }
 
 enum PasswordCheck {
@@ -1442,9 +1544,19 @@ async fn cdp_check_file_input(
     };
     const HOST_JS: &str = r#"function(){
 if(!this||this.isConnected===false)return null;
+const isFile=el=>el&&String(el.tagName||'').toUpperCase()==='INPUT'&&String(el.type||'').toLowerCase()==='file';
 const r=this.getRootNode&&this.getRootNode();
 const h=r&&r.host;
-if(h&&String(h.tagName||'').toUpperCase()==='INPUT'&&String(h.type||'').toLowerCase()==='file')return h;
+if(isFile(h))return h;
+const tag=String(this.tagName||'').toUpperCase();
+if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return null;
+if(tag==='LABEL'&&isFile(this.control))return this.control;
+if(typeof this.querySelectorAll==='function'){
+  const files=this.querySelectorAll('input[type="file"]');
+  if(files.length===1&&isFile(files[0]))return files[0];
+}
+const parentLabel=this.closest&&this.closest('label');
+if(parentLabel&&isFile(parentLabel.control))return parentLabel.control;
 return null;
 }"#;
     let host_res = timeout(
@@ -1570,16 +1682,51 @@ async fn cdp_apply_select_or_option(
 ) -> Result<String, ScreenError> {
     const JS: &str = r#"function(wanted){
 if(!this||this.isConnected===false)return {ok:false,gone:true};
+const isSecret=e=>{
+  if(!e||!e.getAttribute)return true;
+  const t=(e.getAttribute('type')||'').toLowerCase();
+  const a=(e.getAttribute('autocomplete')||'').toLowerCase();
+  if(t==='password'||a==='current-password'||a==='new-password'||a==='one-time-code')return true;
+  try{const s=getComputedStyle(e);if(s&&s.webkitTextSecurity&&s.webkitTextSecurity!=='none')return true;}catch(_){}
+  const lbl=((e.getAttribute('aria-label')||'')+' '+(e.name||'')+' '+(e.id||'')).toLowerCase();
+  return /password|passphrase|passcode|secret|token|api[_ -]?key|credit card|cvv|cvc|\bpin\b/.test(lbl);
+};
+const fieldLabel=e=>{
+  const l=e.getAttribute('aria-label')||(e.labels&&e.labels[0]&&e.labels[0].textContent)||e.name||e.id||'field';
+  return String(l).replace(/\s+/g,' ').trim().slice(0,40)||'field';
+};
+const snapshotSiblings=sel=>{
+  const scope=sel.form||sel.closest('table,section,main')||sel.ownerDocument;
+  if(!scope||!scope.querySelectorAll)return [];
+  const out=[];
+  for(const e of scope.querySelectorAll('input,textarea,select')){
+    if(e===sel||out.length>=40||isSecret(e))continue;
+    const t=(e.getAttribute('type')||'').toLowerCase();
+    if(t==='hidden'||t==='submit'||t==='button'||t==='checkbox'||t==='radio'||t==='file')continue;
+    out.push([e,fieldLabel(e),String(e.value??'')]);
+  }
+  return out;
+};
+const diffSiblings=snap=>{
+  const notes=[];
+  for(const [e,lbl,before] of snap){
+    if(notes.length>=3||!e.isConnected||isSecret(e))continue;
+    const after=String(e.value??'');
+    if(after!==before){notes.push(lbl+': '+JSON.stringify(before)+' -> '+JSON.stringify(after));}
+  }
+  return notes;
+};
 const tag=(this.tagName||'').toUpperCase();
 if(tag==='OPTION'&&wanted===null){
   const sel=this.closest('select');
   if(!sel)return {ok:false,err:'option has no parent select'};
+  const snap=snapshotSiblings(sel);
   if(sel.multiple){this.selected=!this.selected;}
   else{this.selected=true;sel.value=this.value;}
   sel.dispatchEvent(new Event('input',{bubbles:true}));
   sel.dispatchEvent(new Event('change',{bubbles:true}));
   sel.blur();
-  return {ok:true,label:(this.label||this.textContent||this.value||'').trim()};
+  return {ok:true,label:(this.label||this.textContent||this.value||'').trim(),sideEffects:diffSiblings(snap)};
 }
 if(tag==='SELECT'&&wanted!==null){
   const q=String(wanted).trim().toLowerCase();
@@ -1593,12 +1740,13 @@ if(tag==='SELECT'&&wanted!==null){
   });
   const m=findOpt(true)||findOpt(false);
   if(!m)return {ok:false,err:'option disappeared'};
+  const snap=snapshotSiblings(this);
   m.selected=true;
   this.value=m.value;
   this.dispatchEvent(new Event('input',{bubbles:true}));
   this.dispatchEvent(new Event('change',{bubbles:true}));
   this.blur();
-  return {ok:true,label:(m.text||m.label||m.value||'').trim()};
+  return {ok:true,label:(m.text||m.label||m.value||'').trim(),sideEffects:diffSiblings(snap)};
 }
 return {ok:false,err:'target is no longer a select or option'};
 }"#;
@@ -1615,8 +1763,19 @@ return {ok:false,err:'target is no longer a select or option'};
             }
             if v["ok"].as_bool().unwrap_or(false) {
                 let label = v["label"].as_str().unwrap_or(&control.name);
+                let side_effects: Vec<&str> = v["sideEffects"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let note = if side_effects.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (note: page JS also changed {})", side_effects.join("; "))
+                };
                 Ok(format!(
-                    "Selected option {:?} on {} {:?} (#{}).",
+                    "Selected option {:?} on {} {:?} (#{}).{note}",
                     label, control.role, control.name, control.id
                 ))
             } else {
@@ -1718,6 +1877,14 @@ const doc=this.ownerDocument, win=doc&&doc.defaultView;
 if(!doc||!win)return {status:'gone'};
 const getRect=()=>{
   const r=this.getBoundingClientRect();
+  const cs=win.getComputedStyle&&win.getComputedStyle(this);
+  const visuallyHidden=!r||r.width<=2||r.height<=2||(cs&&(cs.pointerEvents==='none'||cs.clip==='rect(0px, 0px, 0px, 0px)'));
+  if(visuallyHidden&&this.labels&&this.labels.length){
+    for(const l of this.labels){
+      const lr=l.getBoundingClientRect();
+      if(lr&&lr.width>2&&lr.height>2)return lr;
+    }
+  }
   return (r&&r.width>0&&r.height>0)?r:null;
 };
 const isHit=(el,hit)=>{
@@ -1943,36 +2110,67 @@ return {vx:x,vy:y};
         ),
     )
     .await
-    .ok()?
-    .ok()?;
-    let q = res["quads"].as_array()?.first()?.as_array()?;
-    if q.len() < 8 {
-        return None;
+    .ok()
+    .and_then(Result::ok);
+    if let Some(q) = res
+        .as_ref()
+        .and_then(|r| r["quads"].as_array()?.first()?.as_array())
+        .filter(|q| q.len() >= 8)
+    {
+        let xs = [
+            q[0].as_f64()?,
+            q[2].as_f64()?,
+            q[4].as_f64()?,
+            q[6].as_f64()?,
+        ];
+        let ys = [
+            q[1].as_f64()?,
+            q[3].as_f64()?,
+            q[5].as_f64()?,
+            q[7].as_f64()?,
+        ];
+        let (min_x, max_x) = (
+            xs.into_iter().fold(f64::INFINITY, f64::min),
+            xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        );
+        let (min_y, max_y) = (
+            ys.into_iter().fold(f64::INFINITY, f64::min),
+            ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        );
+        if max_x - min_x > 2.0 && max_y - min_y > 2.0 {
+            let (vx, vy) = ((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
+            if (0.0..vp.vw).contains(&vx) && (0.0..vp.vh).contains(&vy) {
+                return point_on_screen(
+                    (vx * vp.dpr + vp.cx).round() as i32,
+                    (vy * vp.dpr + vp.cy).round() as i32,
+                );
+            }
+            return None;
+        }
     }
-    let xs = [
-        q[0].as_f64()?,
-        q[2].as_f64()?,
-        q[4].as_f64()?,
-        q[6].as_f64()?,
-    ];
-    let ys = [
-        q[1].as_f64()?,
-        q[3].as_f64()?,
-        q[5].as_f64()?,
-        q[7].as_f64()?,
-    ];
-    let (min_x, max_x) = (
-        xs.into_iter().fold(f64::INFINITY, f64::min),
-        xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
-    );
-    let (min_y, max_y) = (
-        ys.into_iter().fold(f64::INFINITY, f64::min),
-        ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
-    );
-    if max_x <= min_x || max_y <= min_y {
-        return None;
+    // Visually-hidden inputs (e.g. Bootstrap `.btn-check` radios/checkboxes) have
+    // a 0x0 or 1x1 quad; resolve their visible associated `<label>` instead.
+    const LABEL_RECT_JS: &str = r#"function(){
+if(!this||this.isConnected===false)return null;
+const r=this.getBoundingClientRect();
+if(r&&r.width>2&&r.height>2){
+  const cs=getComputedStyle(this);
+  if(!(cs&&(cs.pointerEvents==='none'||cs.clip==='rect(0px, 0px, 0px, 0px)'))){
+    return {vx:r.left+r.width*0.5,vy:r.top+r.height*0.5};
+  }
+}
+if(this.labels&&this.labels.length){
+  for(const l of this.labels){
+    const lr=l.getBoundingClientRect();
+    if(lr&&lr.width>2&&lr.height>2){
+      return {vx:lr.left+lr.width*0.5,vy:lr.top+lr.height*0.5};
     }
-    let (vx, vy) = ((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
+  }
+}
+return null;
+}"#;
+    let v = cdp_resolve_and_call(devtools, session, backend_node_id, LABEL_RECT_JS).await?;
+    let (vx, vy) = (v["vx"].as_f64()?, v["vy"].as_f64()?);
     if !(0.0..vp.vw).contains(&vx) || !(0.0..vp.vh).contains(&vy) {
         return None;
     }
@@ -2209,7 +2407,14 @@ fn cdp_scan_controls_from_snapshot(tab: &Tab, snap: &CachedAxSnapshot) -> Vec<Ca
             let mut child_date_group = date_group.clone();
             if !node["ignored"].as_bool().unwrap_or(false) {
                 let role_raw = node["role"]["value"].as_str().unwrap_or_default();
-                let raw_name = normalize_ws(node["name"]["value"].as_str().unwrap_or_default());
+                let raw_name = {
+                    let primary = normalize_ws(node["name"]["value"].as_str().unwrap_or_default());
+                    if primary.is_empty() {
+                        normalize_ws(node["description"]["value"].as_str().unwrap_or_default())
+                    } else {
+                        primary
+                    }
+                };
                 if matches!(
                     role_raw,
                     "date"
@@ -2290,7 +2495,14 @@ fn cdp_scan_controls_from_snapshot(tab: &Tab, snap: &CachedAxSnapshot) -> Vec<Ca
                                 })
                         })
                         .flatten();
-                    if !name.is_empty() || value.is_some() || editable || secret {
+                    let keep_titled_candidate =
+                        snap.has_titled_labels && matches!(role_raw, "radio" | "checkbox");
+                    if !name.is_empty()
+                        || value.is_some()
+                        || editable
+                        || secret
+                        || keep_titled_candidate
+                    {
                         let disabled = cdp_prop_bool(node, "disabled");
                         let mut states: Vec<String> =
                             ["focused", "checked", "selected", "expanded", "pressed"]
@@ -2353,6 +2565,217 @@ fn cdp_scan_controls_from_snapshot(tab: &Tab, snap: &CachedAxSnapshot) -> Vec<Ca
     raw
 }
 
+/// Fills missing names on unlabeled radio/checkbox controls whose associated
+/// `<label>` carries a `title` or `aria-label` (such as Bootstrap `.btn-check`
+/// icon toggles on OpenStreetMap), dropping any that still have no label.
+async fn cdp_enrich_labeled_controls(
+    devtools: &DevTools,
+    session: &str,
+    entries: &mut Vec<CachedControl>,
+) {
+    const JS: &str = r#"function(){
+if(!this||this.isConnected===false)return '';
+const direct=(this.getAttribute('title')||this.getAttribute('aria-label')||'').trim();
+if(direct)return direct;
+if(this.labels&&this.labels.length){
+  for(const l of this.labels){
+    const t=(l.getAttribute('title')||l.getAttribute('aria-label')||l.textContent||'').trim();
+    if(t)return t;
+  }
+}
+return '';
+}"#;
+    let mut drop_indices = Vec::new();
+    for (idx, entry) in entries.iter_mut().enumerate() {
+        if !entry.control.name.is_empty()
+            || !matches!(entry.control.role.as_str(), "radio button" | "check box")
+        {
+            continue;
+        }
+        let ControlBackend::Cdp {
+            backend_node_id, ..
+        } = &entry.backend
+        else {
+            continue;
+        };
+        if let Some(val) = cdp_resolve_and_call(devtools, session, *backend_node_id, JS).await
+            && let Some(label) = val.as_str()
+        {
+            let clean = normalize_ws(label);
+            if !clean.is_empty() {
+                entry.control.name = clean;
+                continue;
+            }
+        }
+        if entry.control.value.is_none() && !entry.control.secret {
+            drop_indices.push(idx);
+        }
+    }
+    for idx in drop_indices.into_iter().rev() {
+        entries.remove(idx);
+    }
+}
+
+/// Discovers hidden `<input type="file">` elements (e.g. `display: none` or
+/// `opacity: 0` behind custom drop zones) that Blink omits from the AX tree,
+/// so `press_control(files=[...])` can target them in one call.
+async fn cdp_append_hidden_file_inputs(
+    devtools: &DevTools,
+    tab: &Tab,
+    snap: &CachedAxSnapshot,
+    entries: &mut Vec<CachedControl>,
+) {
+    let seen: HashSet<i64> = entries
+        .iter()
+        .filter_map(|e| match &e.backend {
+            ControlBackend::Cdp {
+                backend_node_id, ..
+            } => Some(*backend_node_id),
+            ControlBackend::AtSpi { .. } => None,
+        })
+        .collect();
+    const JS: &str = r#"(() => {
+const out=[];
+const walk=r=>{if(!r||!r.querySelectorAll||out.length>=16)return;
+for(const el of r.querySelectorAll('input[type="file"]')){
+  if(out.length>=16)break;
+  out.push(el);
+}
+for(const el of r.querySelectorAll('*')){
+  if(out.length>=16)break;
+  if(el.shadowRoot)walk(el.shadowRoot);
+}};
+walk(document);
+return out;
+})()"#;
+    let Ok(Ok(eval)) = timeout(
+        Duration::from_secs(1),
+        devtools.call(
+            "Runtime.evaluate",
+            json!({"expression": JS, "returnByValue": false}),
+            Some(&tab.session),
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(array_oid) = eval["result"]["objectId"].as_str() else {
+        return;
+    };
+    let props = timeout(
+        Duration::from_secs(1),
+        devtools.call(
+            "Runtime.getProperties",
+            json!({"objectId": array_oid, "ownProperties": true}),
+            Some(&tab.session),
+        ),
+    )
+    .await;
+    let _ = devtools
+        .call(
+            "Runtime.releaseObject",
+            json!({"objectId": array_oid}),
+            Some(&tab.session),
+        )
+        .await;
+    let Ok(Ok(props)) = props else {
+        return;
+    };
+    let Some(items) = props["result"].as_array() else {
+        return;
+    };
+    const META_JS: &str = r#"function(){
+const lbl=this.getAttribute('aria-label')
+  ||(this.labels&&this.labels[0]&&(this.labels[0].textContent||this.labels[0].getAttribute('title')||this.labels[0].getAttribute('aria-label')))
+  ||this.getAttribute('title')
+  ||this.name
+  ||(this.accept?('File ('+this.accept+')'):'')
+  ||this.id
+  ||'File upload';
+return {name:String(lbl).replace(/\s+/g,' ').trim()||'File upload',disabled:!!this.disabled};
+}"#;
+    for prop in items {
+        if !prop["name"]
+            .as_str()
+            .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        let Some(oid) = prop["value"]["objectId"].as_str() else {
+            continue;
+        };
+        let desc = timeout(
+            Duration::from_millis(500),
+            devtools.call(
+                "DOM.describeNode",
+                json!({"objectId": oid}),
+                Some(&tab.session),
+            ),
+        )
+        .await;
+        let meta = timeout(
+            Duration::from_millis(500),
+            devtools.call(
+                "Runtime.callFunctionOn",
+                json!({"objectId": oid, "functionDeclaration": META_JS, "returnByValue": true}),
+                Some(&tab.session),
+            ),
+        )
+        .await;
+        let _ = devtools
+            .call(
+                "Runtime.releaseObject",
+                json!({"objectId": oid}),
+                Some(&tab.session),
+            )
+            .await;
+        let Some((bid, _)) = desc
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|v| describe_node_file_input(&v["node"]))
+        else {
+            continue;
+        };
+        if seen.contains(&bid) {
+            continue;
+        }
+        let meta_val = meta.ok().and_then(Result::ok);
+        let name = meta_val
+            .as_ref()
+            .and_then(|v| v["result"]["value"]["name"].as_str())
+            .map(normalize_ws)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "File upload".to_owned());
+        let disabled = meta_val
+            .as_ref()
+            .and_then(|v| v["result"]["value"]["disabled"].as_bool())
+            .unwrap_or(false);
+        let mut states = vec!["hidden".to_owned()];
+        if disabled {
+            states.push("disabled".to_owned());
+        }
+        entries.push(CachedControl {
+            control: Control {
+                id: u32::try_from(entries.len() + 1).unwrap_or(u32::MAX),
+                role: "file input".to_owned(),
+                name,
+                value: None,
+                center: None,
+                states,
+                secret: false,
+            },
+            enabled: !disabled,
+            backend: ControlBackend::Cdp {
+                session: tab.session.clone(),
+                backend_node_id: bid,
+                viewport: snap.viewport,
+                in_child_frame: false,
+            },
+        });
+    }
+}
+
 fn cdp_read_text_from_snapshot(snap: &CachedAxSnapshot) -> Vec<String> {
     let pw_labels = &snap.pw_labels;
     let mut lines: Vec<String> = Vec::new();
@@ -2397,6 +2820,16 @@ fn cdp_read_text_from_snapshot(snap: &CachedAxSnapshot) -> Vec<String> {
                     // Never descend into a password/secret input's children.
                     continue;
                 }
+                if role == "row"
+                    && let Some(row_line) =
+                        cdp_format_table_row(node, &by_id, pw_labels, &mut seen_nodes)
+                {
+                    if lines.last().map(String::as_str) != Some(row_line.as_str()) {
+                        total_bytes = total_bytes.saturating_add(row_line.len() + 1);
+                        lines.push(row_line);
+                    }
+                    continue;
+                }
                 let is_self_labeled =
                     matches!(role, "heading" | "link" | "button" | "tab" | "menuitem");
                 if role == "StaticText" || role == "paragraph" || is_self_labeled {
@@ -2431,6 +2864,104 @@ fn cdp_read_text_from_snapshot(snap: &CachedAxSnapshot) -> Vec<String> {
         }
     }
     lines
+}
+
+/// Formats a simple AX table `row` (`cell`, `columnheader`, `rowheader`, `gridcell`)
+/// into a single `" | "`-delimited line so tabular data stays column-aligned.
+/// Returns `None` for layout rows containing nested tables/rows or no cell text.
+fn cdp_format_table_row<'a>(
+    row: &'a Value,
+    by_id: &HashMap<&str, &'a Value>,
+    pw_labels: &HashSet<String>,
+    seen_nodes: &mut HashSet<&'a str>,
+) -> Option<String> {
+    let children = row["childIds"].as_array()?;
+    let mut cell_nodes = Vec::new();
+    for cid in children {
+        let Some(child) = cid.as_str().and_then(|s| by_id.get(s)) else {
+            continue;
+        };
+        if child["ignored"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let r = child["role"]["value"].as_str().unwrap_or_default();
+        if matches!(r, "cell" | "columnheader" | "rowheader" | "gridcell") {
+            cell_nodes.push(*child);
+        }
+    }
+    if cell_nodes.len() < 2 {
+        return None;
+    }
+
+    let mut visited_ids: Vec<&'a str> = Vec::new();
+    let mut cells: Vec<String> = Vec::with_capacity(cell_nodes.len());
+    for cell in cell_nodes {
+        let mut parts: Vec<String> = Vec::new();
+        let mut stack = vec![cell];
+        let mut cell_seen = HashSet::new();
+        while let Some(node) = stack.pop() {
+            let Some(nid) = node["nodeId"].as_str().filter(|id| cell_seen.insert(*id)) else {
+                continue;
+            };
+            visited_ids.push(nid);
+            let ignored = node["ignored"].as_bool().unwrap_or(false);
+            if !ignored {
+                let role = node["role"]["value"].as_str().unwrap_or_default();
+                if matches!(role, "table" | "grid" | "row") {
+                    return None;
+                }
+                let raw_name = node["name"]["value"].as_str().unwrap_or_default();
+                let name = clean_text_line(raw_name);
+                let is_editable_input =
+                    matches!(role, "textbox" | "searchbox" | "combobox" | "spinbutton")
+                        || cdp_prop_bool(node, "editable");
+                let is_secret_input = is_editable_input
+                    && (is_secret_editable_name(&name, role == "searchbox")
+                        || (!name.is_empty() && pw_labels.contains(&name.to_lowercase()))
+                        || node["value"]["value"].as_str().is_some_and(|v| {
+                            !v.is_empty() && v.chars().all(|c| c == '•' || c == '*')
+                        }));
+                if is_secret_input {
+                    continue;
+                }
+                if is_editable_input {
+                    // Let layout tables wrapping form controls fall back to normal line output.
+                    return None;
+                }
+                let is_self_labeled =
+                    matches!(role, "heading" | "link" | "button" | "tab" | "menuitem");
+                if (role == "StaticText" || role == "paragraph" || is_self_labeled)
+                    && !name.is_empty()
+                    && !name.chars().all(|c| c == '•')
+                {
+                    if parts.last().map(String::as_str) != Some(name.as_str()) {
+                        parts.push(name);
+                    }
+                    if is_self_labeled {
+                        continue;
+                    }
+                }
+            }
+            if let Some(kids) = node["childIds"].as_array() {
+                for cid in kids.iter().rev() {
+                    if let Some(kid) = cid.as_str().and_then(|s| by_id.get(s)) {
+                        stack.push(kid);
+                    }
+                }
+            }
+        }
+        let cell_text = normalize_ws(&parts.join(" "));
+        if !cell_text.is_empty() {
+            cells.push(cell_text);
+        }
+    }
+    if cells.is_empty() {
+        return None;
+    }
+    for nid in visited_ids {
+        seen_nodes.insert(nid);
+    }
+    Some(cells.join(" | "))
 }
 
 // ---------------------------------------------------------------------------
@@ -2703,7 +3234,7 @@ async fn collect_controls(
             || editable
             || (has_action
                 && !is_container
-                && !meta.non_interactive_text
+                && (!meta.non_interactive_text || has_state(&node.states, STATE_FOCUSABLE))
                 && !node.name.trim().is_empty());
 
         if interactive && depth > 0 {
@@ -2804,7 +3335,15 @@ async fn collect_text(
                 .ok()
                 .map(|t| clean_text_line(&t))
                 .filter(|t| !t.is_empty())
-        } else if role_meta(node.role).text {
+                .or_else(|| {
+                    (role_meta(node.role).text
+                        || matches!(node.role, 61 | 79 | ROLE_STATUS_BAR | ROLE_TABLE_CELL))
+                    .then(|| clean_text_line(&node.name))
+                    .filter(|t| !t.is_empty())
+                })
+        } else if role_meta(node.role).text
+            || matches!(node.role, 61 | 79 | ROLE_STATUS_BAR | ROLE_TABLE_CELL)
+        {
             let cleaned = clean_text_line(&node.name);
             (!cleaned.is_empty()).then_some(cleaned)
         } else {

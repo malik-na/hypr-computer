@@ -435,6 +435,44 @@ impl ScreenChild {
         Ok(out)
     }
 
+    /// Inspects the compositor's current window list for the front window of
+    /// `pid`, returning `(is_child, front_title, same_pid_count)`.
+    pub(crate) async fn front_window_dialog_info(&self, pid: u32) -> Option<(bool, String, usize)> {
+        let Answer::Json(bytes) = self
+            .ask_on(&mut *self.pipe.lock().await, &Request::Windows)
+            .await
+            .ok()?
+        else {
+            return None;
+        };
+        let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+        let entries = value.as_array()?;
+        let same_pid_count = entries
+            .iter()
+            .filter(|e| {
+                e.get("pid")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|p| u32::try_from(p).ok())
+                    == Some(pid)
+            })
+            .count();
+        let front = entries.iter().find(|e| {
+            e.get("front")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        })?;
+        let is_child = front
+            .get("is_child")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let title = front
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Some((is_child, title, same_pid_count))
+    }
+
     async fn focus_window_with_gate(
         &self,
         id: u64,
@@ -816,6 +854,14 @@ impl Screen for ScreenChild {
         query: &'a ReadTextQuery,
     ) -> BoxFuture<'a, Result<Option<String>, ScreenError>> {
         Box::pin(self.read_screen_text(query))
+    }
+
+    fn read_text_query_limited<'a>(
+        &'a self,
+        query: &'a ReadTextQuery,
+        max_matches: Option<usize>,
+    ) -> BoxFuture<'a, Result<Option<String>, ScreenError>> {
+        Box::pin(self.read_screen_text_limited(query, max_matches))
     }
 
     fn read_clipboard(&self) -> BoxFuture<'_, Result<Option<String>, ScreenError>> {
