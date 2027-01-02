@@ -19,6 +19,11 @@ use crate::protocol::Request;
 const READ_LIMIT: Duration = Duration::from_secs(3);
 /// How long the screen must keep still once the app has read it.
 const STILL: Duration = Duration::from_millis(50);
+/// How long a newly switched/mapped window (modal, file chooser, dismissed
+/// dialog) must keep still after a window transition during settle.
+const WINDOW_STILL: Duration = Duration::from_millis(60);
+/// How long a newly focused window has to commit its first post-transition frame.
+const WINDOW_REACT: Duration = Duration::from_millis(180);
 /// How long an app that drew nothing yet has to start drawing.
 const REACT: Duration = Duration::from_millis(200);
 /// The longest wait once it has read it, for a screen that never keeps still.
@@ -252,9 +257,31 @@ impl ScreenChild {
         let mut anim_commits = 0u64;
         let mut anim_frames = 0u32;
         let mut last_frame_at: Option<Instant> = None;
+        let mut last_front: Option<Option<u32>> = None;
+        let mut last_windows: Option<u64> = None;
+        let mut window_changed_at: Option<Instant> = None;
+        let mut window_change_commits = 0u64;
         while !gate.stopped() {
             let status = self.status_on(pipe).await?;
             let now = Instant::now();
+            match (last_front, last_windows) {
+                (None, None) => {
+                    last_front = Some(status.front);
+                    last_windows = Some(status.windows);
+                }
+                (Some(prev_front), Some(prev_windows))
+                    if status.front != prev_front || status.windows != prev_windows =>
+                {
+                    last_front = Some(status.front);
+                    last_windows = Some(status.windows);
+                    window_changed_at = Some(now);
+                    window_change_commits = status.commits;
+                    anim_commits = status.commits;
+                    anim_frames = 0;
+                    last_frame_at = None;
+                }
+                _ => {}
+            }
             if !status.unread && read.is_none() {
                 read = Some(now);
                 anim_commits = status.commits;
@@ -269,12 +296,18 @@ impl ScreenChild {
                             last_frame_at = Some(now);
                         }
                     }
-                    let still = status.idle.min(now - read);
-                    let drew = status.commits > since;
                     let animating = anim_frames >= ANIM_FRAMES && now - read >= ANIM_MIN_WAIT;
-                    (still >= STILL && (drew || now - read >= REACT))
-                        || animating
-                        || now - read >= DRAW_LIMIT
+                    let base_settled = if let Some(changed_at) = window_changed_at {
+                        let since_switch = now.saturating_duration_since(changed_at);
+                        let still = status.idle.min(since_switch);
+                        let drew_after_switch = status.commits > window_change_commits;
+                        still >= WINDOW_STILL && (drew_after_switch || since_switch >= WINDOW_REACT)
+                    } else {
+                        let still = status.idle.min(now - read);
+                        let drew = status.commits > since;
+                        still >= STILL && (drew || now - read >= REACT)
+                    };
+                    base_settled || animating || now - read >= DRAW_LIMIT
                 }
             };
             if settled {
