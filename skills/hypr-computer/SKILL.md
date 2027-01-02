@@ -47,12 +47,12 @@ accessibility controls over pixel guessing, and replaying saved workflows.
 | Tool | Key parameters (types, defaults, limits) | shot |
 | --- | --- | --- |
 | `screenshot` | `{}` — returns 1280×800 PNG (read-only) | always |
-| `open_url` | `url`* (`http://` or `https://`), `private` (bool, `false`), `new_tab` (bool, `false`), `profile` (string, first page only), `screenshot` | `true` |
+| `open_url` | `url`* (`http://` or `https://`), `private` (bool, `false`), `new_tab` (bool, `false`), `profile` (string, first page only), `read_screen` (bool, `false` — include visible page text in the reply), `screenshot` | `true` |
 | `tabs` | `{}` — lists open browser tabs `[id] [active] "Title" url (private?)` with credentials/tokens redacted (read-only) | n/a |
-| `tab` | `id` (int `>=1` from `tabs`) or `match` (case-insensitive substring of title or URL), `action` (`switch` \| `close`, default `switch`), `screenshot` | `false` |
+| `tab` | `id` (int `>=1` from `tabs`) or `match` (case-insensitive substring of title or URL), `action` (`switch` \| `close`, default `switch`), `read_screen` (bool, `false` — include switched tab text), `screenshot` | `false` |
 | `launch_app` | `app`* (name on PATH or path), `args` (`string[]`), `screenshot` | `false` |
 | `controls` | `find` (case-insensitive substring), `role` (substring e.g. `button`, `text`, `link`), `limit` (`1..500`, default `150`) | n/a |
-| `read_screen` | `find` (case-insensitive substring), `context` (`0..10`, default `2`), `offset` (int `>=0`, default `0`), `max_chars` (`500..32000`, default `16000`) — visible accessibility text; skips passwords & filters to active modal (read-only) | n/a |
+| `read_screen` | `find` (case-insensitive substring), `context` (`0..10`, default `2`), `max_matches` (`1..100`, optional cap on disjoint `find` blocks), `offset` (int `>=0`, default `0`), `max_chars` (`500..32000`, default `16000`) — visible accessibility text (tables formatted as `\|`-separated rows); skips passwords & filters to active modal (read-only) | n/a |
 | `press_control` | `id` (int `>=1` from `controls`) or `name` (case-insensitive string), `text` (string, `""` clears; refused on passwords), `files` (`string[]` of absolute file paths for web `<input type="file">`, mutually exclusive with `text`), `enter` (bool, `false`), `screenshot` | `false` |
 | `release_screen` | `{}` — release your Workspace 10 live-view slot when done so waiting agents can be shown (read-only, idempotent) | n/a |
 | `downloads` | `wait_ms` (`0..30000`, default `0`) — list tracked browser downloads with filename, state, bytes, and persistent local `path` (read-only) | n/a |
@@ -87,12 +87,16 @@ accessibility controls over pixel guessing, and replaying saved workflows.
   non-submitting `press_control(text=...)` fills in a `batch` run on the fast
   path without waiting for full settle between fields. Do not click-and-type
   field by field.
+- **Open or switch and read in 1 call:** Pass `read_screen: true` with
+  `screenshot: false` on `open_url` or `tab` to get the page's visible
+  accessibility text immediately without a second `read_screen` turn.
 - **Search long pages & tables in 1 call:** Use `read_screen(find=...,
-  context=...)` to jump straight to matching rows past the 16 KB default
-  window instead of scrolling and taking screenshots, or paginate with
-  `offset` and `max_chars` when a `[showing chars X..Y of Z; ...]` footer
-  appears. `read_screen` also respects active `aria-modal` / `<dialog>`
-  overlays just like `controls`.
+  context=..., max_matches=...)` to jump straight to matching rows past the
+  16 KB default window without flooding context with footer matches, or
+  paginate with `offset` and `max_chars` when a `[showing chars X..Y of Z; ...]`
+  footer appears. HTML table rows are formatted as `|`-separated lines, and
+  `read_screen` respects active `aria-modal` / `<dialog>` overlays just like
+  `controls`.
 - **One-call file uploads & tracked downloads:** Pass `files: ["/abs/path"]` to
   `press_control` on a browser `<input type="file">` to attach local files
   directly without navigating a GUI file chooser. After clicking a download

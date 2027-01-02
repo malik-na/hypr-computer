@@ -31,6 +31,12 @@ const WINDOW_TIME: Duration = Duration::from_secs(10);
 const AFTER_LAUNCHER: Duration = Duration::from_secs(3);
 /// How often to look for the window meanwhile.
 const POLL: Duration = Duration::from_millis(10);
+/// How long a newly mapped app window must stay still before `launch_app`
+/// returns, so async initial renders (PDF pages, startup modals) finish
+/// painting before a `screenshot: true` frame is captured.
+const LAUNCH_STILL: Duration = Duration::from_millis(80);
+/// Upper bound on post-launch settle so continuously animating apps return promptly.
+const LAUNCH_SETTLE_LIMIT: Duration = Duration::from_millis(450);
 /// How much of what an app printed is kept, to show if it ends at once.
 const OUTPUT_TAIL: usize = 2000;
 /// How long an app that ended may take to hand over the last of its output.
@@ -153,6 +159,9 @@ impl ScreenChild {
                 return Ok(Launched::PasswordManager);
             }
             if now.windows > before.windows {
+                if self.settle_launched_window(now, before.refused).await? {
+                    return Ok(Launched::PasswordManager);
+                }
                 return Ok(Launched::Window { pid });
             }
             if ended.is_none()
@@ -187,6 +196,41 @@ impl ScreenChild {
                     });
                 }
                 None => {}
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Briefly waits after a launched app maps its first window so initial
+    /// async rendering (such as PDF rasterization) or an immediate startup
+    /// modal finishes drawing before `launch_app` returns. Returns `true` if a
+    /// password-manager window was refused while settling.
+    async fn settle_launched_window(
+        &self,
+        initial: crate::protocol::Status,
+        before_refused: u64,
+    ) -> Result<bool, ScreenError> {
+        let start = Instant::now();
+        let mut last_windows = initial.windows;
+        let mut last_front = initial.front;
+        let mut settle_anchor = start;
+        loop {
+            let status = self.status().await?;
+            if status.refused > before_refused {
+                return Ok(true);
+            }
+            let now = Instant::now();
+            if status.windows != last_windows || status.front != last_front {
+                last_windows = status.windows;
+                last_front = status.front;
+                settle_anchor = now;
+            }
+            let still = status
+                .idle
+                .min(now.saturating_duration_since(settle_anchor));
+            if still >= LAUNCH_STILL || now.saturating_duration_since(start) >= LAUNCH_SETTLE_LIMIT
+            {
+                return Ok(false);
             }
             tokio::time::sleep(POLL).await;
         }

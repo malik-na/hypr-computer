@@ -87,6 +87,7 @@ impl State {
             && let Some(front) = self.shown.clone()
             && front.toplevel().is_some_and(|t| t.wl_surface() == surface)
         {
+            clamp_oversized_child_dialog(&front);
             self.sync_stack(&front, false);
         }
     }
@@ -160,6 +161,7 @@ impl State {
                     "title": title.unwrap_or_default(),
                     "front": self.shown.as_ref() == Some(window),
                     "pid": self.toplevel_pid(toplevel),
+                    "is_child": toplevel.parent().is_some(),
                 }))
             })
             .collect();
@@ -321,6 +323,34 @@ fn centered_if_smaller(window: &Window) -> (i32, i32) {
         )
     } else {
         (0, 0)
+    }
+}
+
+/// Clamps any child/modal dialog whose committed geometry exceeds the screen
+/// bounds so action buttons (such as GTK Save/Open) are never clipped off-screen.
+fn clamp_oversized_child_dialog(window: &Window) {
+    let Some(toplevel) = window.toplevel() else {
+        return;
+    };
+    if toplevel.parent().is_none() || !toplevel.is_initial_configure_sent() {
+        return;
+    }
+    let size = window.geometry().size;
+    if size.w <= WIDTH && size.h <= HEIGHT {
+        return;
+    }
+    let clamped = (size.w.min(WIDTH), size.h.min(HEIGHT));
+    let needs_configure = toplevel.with_pending_state(|state| {
+        state.bounds = Some((WIDTH, HEIGHT).into());
+        if state.size == Some(clamped.into()) {
+            false
+        } else {
+            state.size = Some(clamped.into());
+            true
+        }
+    });
+    if needs_configure {
+        toplevel.send_pending_configure();
     }
 }
 

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use domain::profiles::ProfileName;
-use ports::{BoxFuture, Screen, WebPage};
+use ports::{BoxFuture, ReadTextQuery, Screen, WebPage};
 use serde_json::{Map, Value, json};
 
 use crate::args::{self, invalid};
@@ -41,6 +41,13 @@ impl Tool for OpenUrl {
                                     name of, with their logins. Only on your session's first \
                                     page: a session keeps one profile, named or fresh, until \
                                     it ends. Default: a fresh profile.",
+                },
+                "read_screen": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also include the opened page's visible accessibility text \
+                                    in the reply (skipping password fields) without an extra \
+                                    read_screen call. Default false.",
                 },
                 "screenshot": args::screenshot_on_schema(),
             },
@@ -82,6 +89,7 @@ impl Tool for OpenUrl {
             let url = web_url(&args)?;
             let private = args::flag(&args, "private")?;
             let new_tab = args::flag(&args, "new_tab")?;
+            let include_text = args::flag(&args, "read_screen")?;
             let page = WebPage {
                 url: url.clone(),
                 private,
@@ -90,16 +98,36 @@ impl Tool for OpenUrl {
                 lock: None,
             };
             Ok(match screen.open_page(page).await {
-                Ok(page) if page.loaded => ToolOutput::text(format!(
-                    "Opened {} ({:?}); it has loaded and is on your screen.",
-                    redact_userinfo(&page.url),
-                    page.title
-                )),
-                Ok(page) => ToolOutput::text(format!(
-                    "Opened {} ({:?}), still loading when the wait ended.",
-                    redact_userinfo(&page.url),
-                    page.title
-                )),
+                Ok(page) => {
+                    let mut summary = if page.loaded {
+                        format!(
+                            "Opened {} ({:?}); it has loaded and is on your screen.",
+                            redact_userinfo(&page.url),
+                            page.title
+                        )
+                    } else {
+                        format!(
+                            "Opened {} ({:?}), still loading when the wait ended.",
+                            redact_userinfo(&page.url),
+                            page.title
+                        )
+                    };
+                    if include_text {
+                        match screen.read_text_query(&ReadTextQuery::default()).await {
+                            Ok(Some(text)) if !text.is_empty() => {
+                                summary.push_str("\n\n");
+                                summary.push_str(&text);
+                            }
+                            Ok(_) => {
+                                summary.push_str("\n\n(No accessibility text published.)");
+                            }
+                            Err(e) => {
+                                summary.push_str(&format!("\n\n(Couldn't read page text: {e})"));
+                            }
+                        }
+                    }
+                    ToolOutput::text(summary)
+                }
                 Err(e) => {
                     ToolOutput::error(format!("Couldn't open {}: {e}", redact_userinfo(&url)))
                 }
