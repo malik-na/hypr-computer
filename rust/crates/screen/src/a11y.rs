@@ -445,14 +445,97 @@ impl ScreenChild {
                 if gate.stopped() {
                     return Err(ScreenError("the input was stopped".to_owned()));
                 }
-                let matched = match_by_name(&entries, &query)?;
-                let canonical = canonical_control_name(&entries, &matched);
+                let matched_res = match_by_name(&entries, &query);
+                let canonical = matched_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|matched| canonical_control_name(&entries, matched));
+                // Persist the scanned control table even on disambiguation or miss
+                // errors so `#id` values named in the error message work immediately
+                // on the next `press_control(id=...)` call.
                 if let Ok(mut cache) = self.a11y.lock() {
                     cache.front_pid = front_pid;
                     cache.tab_session = tab_session;
                     cache.entries = entries;
                 }
+                let matched = matched_res?;
                 Ok((matched, canonical))
+            }
+        }
+    }
+
+    /// Re-verifies live enabled/sensitive state when a cached control snapshot
+    /// marked the target disabled, so a button enabled dynamically by an earlier
+    /// step in a `batch` (e.g. filling a required field) can be pressed without
+    /// re-running `controls`, while genuinely disabled controls stay refused.
+    async fn verify_control_enabled(
+        &self,
+        chosen: &CachedControl,
+        gate: &dyn InputGate,
+    ) -> Result<(), ScreenError> {
+        if chosen.enabled {
+            return Ok(());
+        }
+        const RETRY_LIMIT: Duration = Duration::from_millis(180);
+        const RETRY_POLL: Duration = Duration::from_millis(30);
+        let disabled_err = || {
+            ScreenError(format!(
+                "control #{} ({} {:?}) is disabled",
+                chosen.control.id, chosen.control.role, chosen.control.name
+            ))
+        };
+        let start = Instant::now();
+        match &chosen.backend {
+            ControlBackend::Cdp {
+                session,
+                backend_node_id,
+                ..
+            } => {
+                let Some((devtools, tab)) = self.front_browser_tab().await? else {
+                    return Err(disabled_err());
+                };
+                if tab.session != *session {
+                    return Err(disabled_err());
+                }
+                loop {
+                    match cdp_check_live_enabled(&devtools, session, *backend_node_id).await {
+                        LiveEnabled::Enabled => return Ok(()),
+                        LiveEnabled::Gone => return Err(stale_control_err(chosen.control.id)),
+                        LiveEnabled::Disabled => {
+                            if gate.stopped() || start.elapsed() >= RETRY_LIMIT {
+                                return Err(disabled_err());
+                            }
+                            tokio::time::sleep(RETRY_POLL).await;
+                        }
+                    }
+                }
+            }
+            ControlBackend::AtSpi { bus, path, .. } => {
+                let Some(conn) = self.connect_a11y().await? else {
+                    return Err(disabled_err());
+                };
+                loop {
+                    let states = dbus_call(
+                        &conn,
+                        bus.as_str(),
+                        path.as_str(),
+                        ACCESSIBLE_IFACE,
+                        "GetState",
+                    )
+                    .await
+                    .and_then(|m| m.body().deserialize::<Vec<u32>>())
+                    .unwrap_or_default();
+                    if has_state(&states, STATE_DEFUNCT) {
+                        return Err(stale_control_err(chosen.control.id));
+                    }
+                    if has_state(&states, STATE_ENABLED) || has_state(&states, STATE_SENSITIVE) {
+                        return Ok(());
+                    }
+                    if gate.stopped() || start.elapsed() >= RETRY_LIMIT {
+                        return Err(disabled_err());
+                    }
+                    tokio::time::sleep(RETRY_POLL).await;
+                }
             }
         }
     }
@@ -467,12 +550,7 @@ impl ScreenChild {
     ) -> Result<PressedControl, ScreenError> {
         let (chosen, canonical_name) = self.resolve_a11y_target(target, gate).await?;
 
-        if !chosen.enabled {
-            return Err(ScreenError(format!(
-                "control #{} ({} {:?}) is disabled",
-                chosen.control.id, chosen.control.role, chosen.control.name
-            )));
-        }
+        self.verify_control_enabled(&chosen, gate).await?;
         if chosen.control.role == "slider" {
             match (&chosen.backend, &text) {
                 (ControlBackend::Cdp { .. }, Some(_)) => {}
@@ -554,12 +632,7 @@ impl ScreenChild {
         gate: &dyn InputGate,
     ) -> Result<PressedControl, ScreenError> {
         let (chosen, canonical_name) = self.resolve_a11y_target(target, gate).await?;
-        if !chosen.enabled {
-            return Err(ScreenError(format!(
-                "control #{} ({} {:?}) is disabled",
-                chosen.control.id, chosen.control.role, chosen.control.name
-            )));
-        }
+        self.verify_control_enabled(&chosen, gate).await?;
         if chosen.control.secret {
             return Err(secret_err(&chosen.control));
         }
@@ -927,6 +1000,35 @@ impl ScreenChild {
             ));
         }
 
+        let is_menu = matches!(
+            control.role.as_str(),
+            "menu" | "menu item" | "check menu item" | "radio menu item"
+        );
+        if !is_menu {
+            let origin = self.front_window_origin().await;
+            let live_center = match &conn {
+                Some(conn) => get_center(conn, bus, path.as_str(), origin)
+                    .await
+                    .or(control.center),
+                None => control.center,
+            };
+            if let Some(at) = live_center {
+                self.act_and_settle(
+                    Action::Click {
+                        at,
+                        button: Button::Left,
+                        count: 1,
+                    },
+                    gate,
+                )
+                .await?;
+                return Ok(format!(
+                    "Clicked {} {:?} (#{}) at ({}, {}).",
+                    control.role, control.name, control.id, at.x, at.y
+                ));
+            }
+        }
+
         let before = self.status().await?.commits;
         if target.has_action
             && let Some(conn) = &conn
@@ -1115,9 +1217,13 @@ impl ScreenChild {
         let Some((conn, app_bus, app_path)) = self.front_accessible().await? else {
             return Ok(None);
         };
-        let found = timeout(WALK_TIMEOUT, collect_controls(&conn, app_bus, app_path))
-            .await
-            .unwrap_or_default();
+        let window_origin = self.front_window_origin().await;
+        let found = timeout(
+            WALK_TIMEOUT,
+            collect_controls(&conn, app_bus, app_path, window_origin),
+        )
+        .await
+        .unwrap_or_default();
         Ok(Some((front_pid, None, None, found)))
     }
 }
@@ -1418,6 +1524,35 @@ return {dpr,vw:innerWidth||1280,vh:innerHeight||800,cx:Math.max(0,outerWidth-inn
     let has_file = v["hasFile"].as_bool().unwrap_or(false);
     let has_titled_labels = v["hasTitledLabels"].as_bool().unwrap_or(false);
     (vp, pw, has_file, has_titled_labels)
+}
+
+enum LiveEnabled {
+    Enabled,
+    Disabled,
+    Gone,
+}
+
+async fn cdp_check_live_enabled(
+    devtools: &DevTools,
+    session: &str,
+    backend_node_id: i64,
+) -> LiveEnabled {
+    const JS: &str = r#"function(){
+if(!this||this.isConnected===false)return 'gone';
+if(this.disabled||this.getAttribute('aria-disabled')==='true')return 'disabled';
+const fs=this.closest&&this.closest('fieldset[disabled]');
+if(fs&&!(this.closest('legend')&&fs.firstElementChild===this.closest('legend')))return 'disabled';
+return 'enabled';
+}"#;
+    match cdp_resolve_and_call_args(devtools, session, backend_node_id, JS, Value::Null).await {
+        ResolveCall::Gone => LiveEnabled::Gone,
+        ResolveCall::Value(v) => match v.as_str() {
+            Some("enabled") => LiveEnabled::Enabled,
+            Some("gone") => LiveEnabled::Gone,
+            _ => LiveEnabled::Disabled,
+        },
+        ResolveCall::Failed => LiveEnabled::Disabled,
+    }
 }
 
 enum PasswordCheck {
@@ -3035,16 +3170,13 @@ fn node_visible(role: u32, states: &[u32], depth: usize) -> bool {
     if is_menu_role(role) {
         return has_state(states, STATE_SHOWING);
     }
+    if depth >= 2 && matches!(role, ROLE_DIALOG | ROLE_ALERT) {
+        return has_state(states, STATE_SHOWING);
+    }
     depth == 1
         || matches!(
             role,
-            ROLE_APPLICATION
-                | ROLE_FRAME
-                | ROLE_WINDOW
-                | ROLE_DIALOG
-                | ROLE_ALERT
-                | ROLE_DOCUMENT_WEB
-                | ROLE_DOCUMENT_TEXT
+            ROLE_APPLICATION | ROLE_FRAME | ROLE_WINDOW | ROLE_DOCUMENT_WEB | ROLE_DOCUMENT_TEXT
         )
         || has_state(states, STATE_SHOWING)
         || has_state(states, STATE_VISIBLE)
@@ -3176,10 +3308,11 @@ async fn prioritize_app_windows(
 }
 
 fn push_children(
-    stack: &mut Vec<(String, OwnedObjectPath, usize)>,
+    stack: &mut Vec<(String, OwnedObjectPath, usize, Option<usize>)>,
     parent_bus: &str,
     children: Vec<(String, OwnedObjectPath)>,
     depth: usize,
+    dialog_id: Option<usize>,
 ) {
     for (cbus, cpath) in children.into_iter().rev() {
         let target = if cbus.is_empty() {
@@ -3187,7 +3320,7 @@ fn push_children(
         } else {
             cbus
         };
-        stack.push((target, cpath, depth + 1));
+        stack.push((target, cpath, depth + 1, dialog_id));
     }
 }
 
@@ -3195,9 +3328,13 @@ async fn collect_controls(
     conn: &Connection,
     root_bus: String,
     root_path: OwnedObjectPath,
+    window_origin: (i32, i32),
 ) -> Vec<CachedControl> {
-    let (mut out, mut stack, mut visited) = (Vec::new(), vec![(root_bus, root_path, 0usize)], 0);
-    while let Some((bus, path, depth)) = stack.pop() {
+    let mut out: Vec<(Option<usize>, CachedControl)> = Vec::new();
+    let mut stack = vec![(root_bus, root_path, 0usize, None::<usize>)];
+    let mut visited = 0usize;
+    let mut next_dialog_id = 0usize;
+    while let Some((bus, path, depth, mut dialog_id)) = stack.pop() {
         if visited >= MAX_ATSPI_NODES || out.len() >= MAX_NODES {
             break;
         }
@@ -3210,6 +3347,17 @@ async fn collect_controls(
         };
         if !node_visible(node.role, &node.states, depth) {
             continue;
+        }
+        // In-window modal dialogs (e.g. GTK4/libadwaita AdwDialog) sit inside
+        // the main frame at depth >= 2 rather than as separate toplevel windows.
+        // Tag each showing in-window dialog subtree so we scope output to the
+        // topmost active dialog when it has content.
+        if depth >= 2
+            && matches!(node.role, ROLE_DIALOG | ROLE_ALERT)
+            && has_state(&node.states, STATE_SHOWING)
+        {
+            dialog_id = Some(next_dialog_id);
+            next_dialog_id += 1;
         }
         let has = |iface: &str| node.ifaces.iter().any(|i| i == iface);
         let (has_action, has_editable, has_text, has_component) = (
@@ -3250,7 +3398,7 @@ async fn collect_controls(
                 None
             };
             let center = if has_component {
-                get_center(conn, &bus, path.as_str()).await
+                get_center(conn, &bus, path.as_str(), window_origin).await
             } else {
                 None
             };
@@ -3273,34 +3421,47 @@ async fn collect_controls(
             let clean_name = normalize_ws(&node.name);
             if !clean_name.is_empty() || value.is_some() || editable || secret {
                 let id = u32::try_from(out.len() + 1).unwrap_or(u32::MAX);
-                out.push(CachedControl {
-                    control: Control {
-                        id,
-                        role: meta.name.to_owned(),
-                        name: clean_name,
-                        value,
-                        center,
-                        states,
-                        secret,
+                out.push((
+                    dialog_id,
+                    CachedControl {
+                        control: Control {
+                            id,
+                            role: meta.name.to_owned(),
+                            name: clean_name,
+                            value,
+                            center,
+                            states,
+                            secret,
+                        },
+                        enabled,
+                        backend: ControlBackend::AtSpi {
+                            bus: bus.clone(),
+                            path: path.clone(),
+                            has_action,
+                            has_editable,
+                        },
                     },
-                    enabled,
-                    backend: ControlBackend::AtSpi {
-                        bus: bus.clone(),
-                        path: path.clone(),
-                        has_action,
-                        has_editable,
-                    },
-                });
+                ));
             }
         }
         if depth == 0 && node.role == ROLE_APPLICATION {
             let ordered = prioritize_app_windows(conn, &bus, node.children).await;
-            push_children(&mut stack, &bus, ordered, depth);
+            push_children(&mut stack, &bus, ordered, depth, dialog_id);
         } else if should_descend_children(conn, &bus, &node).await {
-            push_children(&mut stack, &bus, node.children, depth);
+            push_children(&mut stack, &bus, node.children, depth, dialog_id);
         }
     }
-    out
+    if let Some(top_dialog) = out.iter().filter_map(|(d, _)| *d).max() {
+        let mut scoped: Vec<CachedControl> = out
+            .into_iter()
+            .filter_map(|(d, c)| (d == Some(top_dialog)).then_some(c))
+            .collect();
+        for (idx, entry) in scoped.iter_mut().enumerate() {
+            entry.control.id = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+        }
+        return scoped;
+    }
+    out.into_iter().map(|(_, c)| c).collect()
 }
 
 async fn collect_text(
@@ -3308,9 +3469,11 @@ async fn collect_text(
     root_bus: String,
     root_path: OwnedObjectPath,
 ) -> Vec<String> {
-    let (mut lines, mut stack, mut visited) =
-        (Vec::<String>::new(), vec![(root_bus, root_path, 0usize)], 0);
-    while let Some((bus, path, depth)) = stack.pop() {
+    let mut lines: Vec<(Option<usize>, String)> = Vec::new();
+    let mut stack = vec![(root_bus, root_path, 0usize, None::<usize>)];
+    let mut visited = 0usize;
+    let mut next_dialog_id = 0usize;
+    while let Some((bus, path, depth, mut dialog_id)) = stack.pop() {
         if visited >= MAX_ATSPI_NODES {
             break;
         }
@@ -3328,6 +3491,13 @@ async fn collect_text(
             || (editable && is_secret_editable_name(&node.name, false))
         {
             continue;
+        }
+        if depth >= 2
+            && matches!(node.role, ROLE_DIALOG | ROLE_ALERT)
+            && has_state(&node.states, STATE_SHOWING)
+        {
+            dialog_id = Some(next_dialog_id);
+            next_dialog_id += 1;
         }
         let text = if node.ifaces.iter().any(|i| i == TEXT_IFACE) {
             get_text(conn, &bus, path.as_str())
@@ -3350,18 +3520,26 @@ async fn collect_text(
             None
         };
         if let Some(piece) = text
-            && lines.last().map(String::as_str) != Some(piece.as_str())
+            && lines
+                .last()
+                .is_none_or(|(d, last)| *d != dialog_id || last != &piece)
         {
-            lines.push(piece);
+            lines.push((dialog_id, piece));
         }
         if depth == 0 && node.role == ROLE_APPLICATION {
             let ordered = prioritize_app_windows(conn, &bus, node.children).await;
-            push_children(&mut stack, &bus, ordered, depth);
+            push_children(&mut stack, &bus, ordered, depth, dialog_id);
         } else if should_descend_children(conn, &bus, &node).await {
-            push_children(&mut stack, &bus, node.children, depth);
+            push_children(&mut stack, &bus, node.children, depth, dialog_id);
         }
     }
-    lines
+    if let Some(top_dialog) = lines.iter().filter_map(|(d, _)| *d).max() {
+        return lines
+            .into_iter()
+            .filter_map(|(d, line)| (d == Some(top_dialog)).then_some(line))
+            .collect();
+    }
+    lines.into_iter().map(|(_, line)| line).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -3553,11 +3731,16 @@ async fn get_text(conn: &Connection, dest: &str, path: &str) -> zbus::Result<Str
     .deserialize()
 }
 
-async fn get_center(conn: &Connection, dest: &str, path: &str) -> Option<Point> {
-    // WINDOW (1) first: hypr-computer-screen places the active window at (0, 0),
-    // so WINDOW coords are exact screen coords on GTK4 Wayland (where SCREEN (0)
-    // returns bogus (0, 0, w, h) -> (w/2, h/2)). Fall back to SCREEN (0).
-    for coord_type in [1u32, 0u32] {
+async fn get_center(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    window_origin: (i32, i32),
+) -> Option<Point> {
+    // WINDOW (1) first: add the compositor's front-window origin so coords are
+    // exact screen coords on GTK4 Wayland (both fullscreen at (0, 0) and centered
+    // child dialogs), avoiding GTK4's bogus SCREEN (0) extents. Fall back to SCREEN (0).
+    for (coord_type, (ox, oy)) in [(1u32, window_origin), (0u32, (0, 0))] {
         let Ok(msg) = conn
             .call_method(
                 Some(dest),
@@ -3573,7 +3756,10 @@ async fn get_center(conn: &Connection, dest: &str, path: &str) -> Option<Point> 
         if let Ok((x, y, w, h)) = msg.body().deserialize::<(i32, i32, i32, i32)>()
             && w > 0
             && h > 0
-            && let Some(pt) = point_on_screen(x.saturating_add(w / 2), y.saturating_add(h / 2))
+            && let Some(pt) = point_on_screen(
+                x.saturating_add(ox).saturating_add(w / 2),
+                y.saturating_add(oy).saturating_add(h / 2),
+            )
         {
             return Some(pt);
         }

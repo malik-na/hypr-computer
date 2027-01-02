@@ -8,9 +8,10 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::fs::DirBuilder;
+use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -116,6 +117,20 @@ impl ScreenChild {
         }
         for (name, value) in WAYLAND_VARS.iter().chain(A11Y_VARS) {
             command.env(name, value);
+        }
+        // Disable GTK4/GTK3 slide and fade animations inside the isolated screen
+        // via a prepended XDG_CONFIG_DIRS entry (keeping XDG_CONFIG_HOME intact).
+        if let Ok(gtk_cfg) = prepare_gtk_config(&self.dir) {
+            let mut dirs = vec![gtk_cfg];
+            match std::env::var_os("XDG_CONFIG_DIRS") {
+                Some(existing) if !existing.is_empty() => {
+                    dirs.extend(std::env::split_paths(&existing));
+                }
+                _ => dirs.push(PathBuf::from("/etc/xdg")),
+            }
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                command.env("XDG_CONFIG_DIRS", joined);
+            }
         }
         // Programs that honour these go through the user's site limits;
         // programs that ignore them aren't limited.
@@ -235,6 +250,19 @@ impl ScreenChild {
             tokio::time::sleep(POLL).await;
         }
     }
+}
+
+fn prepare_gtk_config(screen_dir: &Path) -> io::Result<PathBuf> {
+    let root = screen_dir.join("gtk-config");
+    for sub in ["gtk-4.0", "gtk-3.0"] {
+        let dir = root.join(sub);
+        fs::create_dir_all(&dir)?;
+        let ini = dir.join("settings.ini");
+        if !ini.is_file() {
+            fs::write(&ini, "[Settings]\ngtk-enable-animations=0\n")?;
+        }
+    }
+    Ok(root)
 }
 
 fn describe(status: &io::Result<ExitStatus>) -> String {
